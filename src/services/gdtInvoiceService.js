@@ -1,0 +1,946 @@
+/**
+ * gdtInvoiceService.js — Tầng dịch vụ Kho Hóa đơn Điện tử (HĐĐT) 100% Web-native
+ *
+ * Tuân thủ ARCHITECTURE_RULES.md:
+ * - Single Source of Truth trên Supabase (`public.gdt_invoices` + Private Bucket `erp-attachments`)
+ * - Lớp 1: Đồng bộ trực tiếp Cổng TCT qua Edge Function `gdt-invoice-proxy` (chia khung 1–3 ngày + cursor `state`)
+ * - Lớp 2: Dự phòng tải lên lô file `.xml` / `.zip` giải nén ngay trên trình duyệt bằng `fflate` (chỉ upload `.xml`)
+ * - Map chính xác 6 trạng thái `tthai` TCT (`1..6`), tuyệt đối không lưu Base64 hay mật khẩu Cổng thuế xuống DB/localStorage
+ */
+
+import { unzipSync } from 'fflate';
+import { supabase, isSupabaseConfigured } from '../lib/supabaseClient.js';
+import { isSupabaseMode } from '../utils/dataMode.js';
+import { parseGdtXmlToRecord } from '../utils/xmlInvoiceParser.js';
+import {
+  PRIVATE_STORAGE_BUCKET,
+  MAX_ATTACHMENT_BYTES,
+  buildServiceResponse,
+  getPaginationRange,
+  invalidateCachePrefix,
+  rollbackUploadedAttachments,
+  writeAuditLog,
+} from './serviceUtils.js';
+
+export const GDT_EDGE_FUNCTION_NAME = 'gdt-invoice-proxy';
+const GDT_CACHE_PREFIX = 'gdt_invoices:';
+const MAX_PAGES_PER_CHUNK = 200;
+
+export const GDT_INVOICE_SELECT_COLUMNS = [
+  'id',
+  'company_id',
+  'station_id',
+  'direction',
+  'source_type',
+  'is_pos_sco',
+  'seller_tax_code',
+  'seller_name',
+  'buyer_tax_code',
+  'buyer_name',
+  'invoice_form',
+  'invoice_series',
+  'invoice_no',
+  'invoice_date',
+  'lookup_code',
+  'tct_status',
+  'tct_status_raw',
+  'tct_alert_flag',
+  'total_before_tax',
+  'env_tax_amount',
+  'total_tax',
+  'total_amount',
+  'vat_group',
+  'is_cit_deductible',
+  'tax_exclusion_reason',
+  'items',
+  'xml_storage_path',
+  'pdf_storage_path',
+  'accounting_status',
+  'linked_voucher_id',
+  'linked_purchase_invoice_id',
+  'linked_sales_invoice_id',
+  'linked_shift_log_id',
+  'matched_reconciliation_id',
+  'synced_at',
+  'created_by',
+  'version',
+  'created_at',
+  'updated_at',
+].join(', ');
+
+/**
+ * Chuẩn hóa 6 mã trạng thái `tthai` của Tổng cục Thuế:
+ * 1=ORIGINAL, 2=REPLACEMENT (Hợp lệ), 3=ADJUSTMENT (Hợp lệ),
+ * 4=REPLACED (Bị thay thế - Chặn), 5=ADJUSTED (Bị điều chỉnh), 6=CANCELLED (Đã hủy - Chặn)
+ */
+export const TCT_STATUS_META = {
+  ORIGINAL: {
+    code: 'ORIGINAL',
+    rawCode: '1',
+    label: 'Hóa đơn gốc',
+    blocked: false,
+    tone: 'emerald',
+  },
+  REPLACEMENT: {
+    code: 'REPLACEMENT',
+    rawCode: '2',
+    label: 'Hóa đơn thay thế (Hợp lệ)',
+    blocked: false,
+    tone: 'blue',
+  },
+  ADJUSTMENT: {
+    code: 'ADJUSTMENT',
+    rawCode: '3',
+    label: 'Hóa đơn điều chỉnh (Hợp lệ)',
+    blocked: false,
+    tone: 'indigo',
+  },
+  REPLACED: {
+    code: 'REPLACED',
+    rawCode: '4',
+    label: 'Đã bị thay thế (Chặn)',
+    blocked: true,
+    tone: 'rose',
+  },
+  ADJUSTED: {
+    code: 'ADJUSTED',
+    rawCode: '5',
+    label: 'Đã bị điều chỉnh',
+    blocked: false,
+    tone: 'amber',
+  },
+  CANCELLED: {
+    code: 'CANCELLED',
+    rawCode: '6',
+    label: 'Đã bị hủy (Chặn)',
+    blocked: true,
+    tone: 'rose',
+  },
+};
+
+export function mapTctStatusCode(rawTthai) {
+  const raw = String(rawTthai ?? '1').trim().toUpperCase();
+  switch (raw) {
+    case '1':
+    case 'ORIGINAL':
+      return { tct_status: 'ORIGINAL', tct_status_raw: raw };
+    case '2':
+    case 'REPLACEMENT':
+      return { tct_status: 'REPLACEMENT', tct_status_raw: raw };
+    case '3':
+    case 'ADJUSTMENT':
+      return { tct_status: 'ADJUSTMENT', tct_status_raw: raw };
+    case '4':
+    case 'REPLACED':
+      return { tct_status: 'REPLACED', tct_status_raw: raw };
+    case '5':
+    case 'ADJUSTED':
+      return { tct_status: 'ADJUSTED', tct_status_raw: raw };
+    case '6':
+    case 'CANCELLED':
+      return { tct_status: 'CANCELLED', tct_status_raw: raw };
+    default:
+      return { tct_status: 'ORIGINAL', tct_status_raw: raw || '1' };
+  }
+}
+
+export function isTctStatusBlocked(statusOrRaw) {
+  const { tct_status } = mapTctStatusCode(statusOrRaw);
+  return tct_status === 'CANCELLED' || tct_status === 'REPLACED';
+}
+
+export function getTctStatusMeta(statusOrRaw) {
+  const { tct_status } = mapTctStatusCode(statusOrRaw);
+  return TCT_STATUS_META[tct_status] || TCT_STATUS_META.ORIGINAL;
+}
+
+/**
+ * Chia khoảng ngày [fromDate, toDate] (YYYY-MM-DD) thành các khung nhỏ 1–3 ngày
+ * để tránh timeout khi kéo hàng nghìn hóa đơn bán lẻ xăng dầu.
+ */
+export function splitDateRangeIntoChunks(fromDate, toDate, chunkDays = 2) {
+  const startMatch = String(fromDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const endMatch = String(toDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!startMatch || !endMatch) {
+    throw new Error('Khoảng ngày đồng bộ phải có định dạng YYYY-MM-DD.');
+  }
+
+  const startUtc = Date.UTC(Number(startMatch[1]), Number(startMatch[2]) - 1, Number(startMatch[3]));
+  const endUtc = Date.UTC(Number(endMatch[1]), Number(endMatch[2]) - 1, Number(endMatch[3]));
+  if (endUtc < startUtc) {
+    throw new Error('Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.');
+  }
+
+  const stepDays = Math.min(3, Math.max(1, Math.floor(Number(chunkDays) || 2)));
+  const dayMs = 24 * 60 * 60 * 1000;
+  const chunks = [];
+
+  const fmtUtc = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+  let cursor = startUtc;
+  while (cursor <= endUtc) {
+    const chunkEnd = Math.min(endUtc, cursor + (stepDays - 1) * dayMs);
+    chunks.push({
+      fromDate: fmtUtc(cursor),
+      toDate: fmtUtc(chunkEnd),
+    });
+    cursor = chunkEnd + dayMs;
+  }
+
+  return chunks;
+}
+
+function generateSecureUuid() {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  if (typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  throw new Error('Trình duyệt không hỗ trợ Web Crypto API.');
+}
+
+function assertSupabaseReady() {
+  if (!isSupabaseConfigured || !supabase) {
+    throw new Error('Supabase chưa được cấu hình. Không thể kết nối dịch vụ HĐĐT.');
+  }
+}
+
+async function invokeGdtProxy(body) {
+  assertSupabaseReady();
+  const { data, error } = await supabase.functions.invoke(GDT_EDGE_FUNCTION_NAME, {
+    body,
+  });
+
+  if (error) {
+    let parsedMsg = error.message || 'Lỗi kết nối Edge Function gdt-invoice-proxy.';
+    let errorCode = 'EDGE_INVOKE_ERROR';
+    let tokenExpired = false;
+
+    if (error.context && typeof error.context.json === 'function') {
+      try {
+        const errPayload = await error.context.json();
+        if (errPayload?.error) parsedMsg = errPayload.error;
+        if (errPayload?.errorCode) errorCode = errPayload.errorCode;
+        if (errPayload?.tokenExpired) tokenExpired = true;
+      } catch {
+        // giữ nguyên message mặc định
+      }
+    }
+
+    return {
+      ok: false,
+      errorCode,
+      tokenExpired,
+      error: parsedMsg,
+    };
+  }
+
+  return data || { ok: false, errorCode: 'EMPTY_RESPONSE', error: 'Phản hồi rỗng từ gdt-invoice-proxy.' };
+}
+
+// =============================================================================
+// 1. CÁC HÀM GỌI EDGE FUNCTION CỔNG THUẾ (LỚP 1 — 100% WEB-NATIVE)
+// =============================================================================
+
+export async function gdtGetCaptcha() {
+  return await invokeGdtProxy({ action: 'get_captcha' });
+}
+
+export async function gdtAuthenticate({ username, password, ckey, cvalue }) {
+  return await invokeGdtProxy({
+    action: 'authenticate',
+    username: String(username || '').trim(),
+    password: String(password || ''),
+    ckey: String(ckey || '').trim(),
+    cvalue: String(cvalue || '').trim(),
+  });
+}
+
+export async function gdtFetchInvoicePage({
+  gdtToken,
+  direction = 'INBOUND',
+  queryMode = 'REGULAR',
+  fromDate,
+  toDate,
+  size = 50,
+  state = null,
+}) {
+  return await invokeGdtProxy({
+    action: 'fetch_page',
+    gdtToken,
+    direction: direction === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND',
+    queryMode: queryMode === 'POS_SCO' ? 'POS_SCO' : 'REGULAR',
+    fromDate,
+    toDate,
+    size: Math.min(50, Math.max(1, Number(size) || 50)),
+    state: state || null,
+  });
+}
+
+export async function gdtDownloadXml({
+  gdtToken,
+  nbmst,
+  khmshdon = '1',
+  khhdon,
+  shdon,
+  direction = 'INBOUND',
+  invoiceDate,
+  isPosSco = false,
+}) {
+  return await invokeGdtProxy({
+    action: 'download_xml',
+    gdtToken,
+    nbmst,
+    khmshdon,
+    khhdon,
+    shdon,
+    direction: direction === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND',
+    invoiceDate,
+    isPosSco: Boolean(isPosSco),
+  });
+}
+
+/**
+ * Lưu lô hóa đơn lên DB qua RPC `upsert_gdt_invoices_batch_rpc` (chống trùng & cảnh báo TCT).
+ */
+export async function upsertGdtInvoicesBatch(items = []) {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { success: true, inserted: 0, updated: 0, alert_count: 0, alerts: [], ids: [] };
+  }
+  assertSupabaseReady();
+  const { data, error } = await supabase.rpc('upsert_gdt_invoices_batch_rpc', {
+    p_items: items,
+  });
+  if (error) {
+    throw new Error(error.message || 'Lỗi lưu lô hóa đơn vào kho gdt_invoices.');
+  }
+  invalidateCachePrefix(GDT_CACHE_PREFIX);
+  return data || { success: true, inserted: 0, updated: 0, alert_count: 0, alerts: [], ids: [] };
+}
+
+/**
+ * Đồng bộ hóa đơn theo khung ngày 1–3 ngày & phân trang state cursor.
+ * - Lưu từng trang ngay xuống Supabase DB -> không mất dữ liệu nếu giữa chừng hết token hoặc bấm Tạm dừng.
+ * - Hỗ trợ `resumeFrom` để tiếp tục đúng vị trí đã dừng sau khi nhập lại Captcha.
+ */
+export async function syncGdtInvoicesByDateChunks({
+  gdtToken,
+  direction = 'INBOUND',
+  fromDate,
+  toDate,
+  chunkDays = 2,
+  includePosSco = false,
+  pageSize = 50,
+  resumeFrom = null,
+  onProgress = null,
+  abortSignal = null,
+}) {
+  if (!gdtToken) {
+    return {
+      ok: false,
+      tokenExpired: true,
+      errorCode: 'GDT_TOKEN_EXPIRED',
+      error: 'Thiếu phiên đăng nhập Cổng TCT.',
+      fetchedCount: 0,
+      inserted: 0,
+      updated: 0,
+      alerts: [],
+    };
+  }
+
+  const chunks = splitDateRangeIntoChunks(fromDate, toDate, chunkDays);
+  const queryModes = includePosSco ? ['REGULAR', 'POS_SCO'] : ['REGULAR'];
+
+  const startModeIdx = resumeFrom?.queryMode
+    ? Math.max(0, queryModes.indexOf(resumeFrom.queryMode))
+    : 0;
+  const startChunkIdx = Number.isInteger(resumeFrom?.chunkIndex) ? Math.max(0, resumeFrom.chunkIndex) : 0;
+
+  let fetchedCount = 0;
+  let inserted = 0;
+  let updated = 0;
+  const alerts = [];
+  let pagesProcessed = 0;
+
+  const emitProgress = (extra = {}) => {
+    if (typeof onProgress === 'function') {
+      try {
+        onProgress({
+          direction,
+          totalChunks: chunks.length * queryModes.length,
+          fetchedCount,
+          inserted,
+          updated,
+          alertCount: alerts.length,
+          pagesProcessed,
+          ...extra,
+        });
+      } catch {
+        // không làm gián đoạn luồng đồng bộ nếu callback UI lỗi
+      }
+    }
+  };
+
+  for (let mIdx = startModeIdx; mIdx < queryModes.length; mIdx += 1) {
+    const queryMode = queryModes[mIdx];
+    const firstChunk = mIdx === startModeIdx ? startChunkIdx : 0;
+
+    for (let cIdx = firstChunk; cIdx < chunks.length; cIdx += 1) {
+      const chunk = chunks[cIdx];
+      let state =
+        mIdx === startModeIdx && cIdx === firstChunk && resumeFrom?.state
+          ? resumeFrom.state
+          : null;
+      let pageInChunk = 0;
+
+      while (pageInChunk < MAX_PAGES_PER_CHUNK) {
+        if (abortSignal?.aborted) {
+          return {
+            ok: false,
+            aborted: true,
+            tokenExpired: false,
+            resumeCursor: {
+              queryMode,
+              chunkIndex: cIdx,
+              chunkFrom: chunk.fromDate,
+              chunkTo: chunk.toDate,
+              state,
+            },
+            fetchedCount,
+            inserted,
+            updated,
+            alerts,
+            error: 'Đã tạm dừng đồng bộ theo yêu cầu người dùng.',
+          };
+        }
+
+        emitProgress({
+          phase: 'FETCHING',
+          queryMode,
+          chunkIndex: cIdx,
+          completedChunks: mIdx * chunks.length + cIdx,
+          chunkFrom: chunk.fromDate,
+          chunkTo: chunk.toDate,
+          pageInChunk: pageInChunk + 1,
+        });
+
+        const pageRes = await gdtFetchInvoicePage({
+          gdtToken,
+          direction,
+          queryMode,
+          fromDate: chunk.fromDate,
+          toDate: chunk.toDate,
+          size: pageSize,
+          state,
+        });
+
+        if (!pageRes?.ok) {
+          return {
+            ok: false,
+            aborted: false,
+            tokenExpired: Boolean(pageRes?.tokenExpired || pageRes?.errorCode === 'GDT_TOKEN_EXPIRED'),
+            errorCode: pageRes?.errorCode || 'GDT_FETCH_FAILED',
+            error: pageRes?.error || 'Lỗi tải trang hóa đơn từ Cổng TCT.',
+            resumeCursor: {
+              queryMode,
+              chunkIndex: cIdx,
+              chunkFrom: chunk.fromDate,
+              chunkTo: chunk.toDate,
+              state,
+            },
+            fetchedCount,
+            inserted,
+            updated,
+            alerts,
+          };
+        }
+
+        const pageItems = Array.isArray(pageRes.items) ? pageRes.items : [];
+        fetchedCount += pageItems.length;
+        pagesProcessed += 1;
+        pageInChunk += 1;
+
+        if (pageItems.length > 0) {
+          const upsertRes = await upsertGdtInvoicesBatch(pageItems);
+          inserted += Number(upsertRes?.inserted || 0);
+          updated += Number(upsertRes?.updated || 0);
+          if (Array.isArray(upsertRes?.alerts) && upsertRes.alerts.length > 0) {
+            alerts.push(...upsertRes.alerts);
+          }
+        }
+
+        const nextState = pageRes.nextState || null;
+        emitProgress({
+          phase: 'SAVED_PAGE',
+          queryMode,
+          chunkIndex: cIdx,
+          completedChunks: mIdx * chunks.length + cIdx + (nextState ? 0 : 1),
+          chunkFrom: chunk.fromDate,
+          chunkTo: chunk.toDate,
+          pageInChunk,
+        });
+
+        if (!nextState || nextState === state || pageItems.length === 0) {
+          break;
+        }
+        state = nextState;
+      }
+    }
+  }
+
+  emitProgress({
+    phase: 'COMPLETED',
+    completedChunks: chunks.length * queryModes.length,
+  });
+
+  return {
+    ok: true,
+    aborted: false,
+    tokenExpired: false,
+    resumeCursor: null,
+    fetchedCount,
+    inserted,
+    updated,
+    alertCount: alerts.length,
+    alerts,
+  };
+}
+
+// =============================================================================
+// 2. LỚP 2 DỰ PHÒNG: GIẢI NÉN .ZIP / ĐỌC LÔ .XML TRÊN TRÌNH DUYỆT & UPLOAD .XML
+// =============================================================================
+
+/**
+ * Pure helper: trích xuất danh sách `{ fileName, xmlText, xmlBytes }` từ mảng File/Blob `.xml` hoặc `.zip`.
+ */
+export async function extractXmlEntriesFromFiles(files = []) {
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  const encoder = new TextEncoder();
+  const xmlEntries = [];
+  const skipped = [];
+
+  for (const file of Array.from(files || [])) {
+    if (!file) continue;
+    const rawName = String(file.name || 'invoice.xml').trim();
+    const lowerName = rawName.toLowerCase();
+
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuf);
+      const isZip =
+        lowerName.endsWith('.zip') ||
+        (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04);
+
+      if (isZip) {
+        const unzipped = unzipSync(bytes);
+        let foundInZip = 0;
+        for (const [entryName, entryBytes] of Object.entries(unzipped)) {
+          if (!entryName.toLowerCase().endsWith('.xml') || !entryBytes || entryBytes.length === 0) {
+            continue;
+          }
+          // Bỏ qua file ẩn macOS (__MACOSX/._*.xml)
+          if (entryName.includes('__MACOSX/') || entryName.split('/').pop()?.startsWith('._')) {
+            continue;
+          }
+          foundInZip += 1;
+          xmlEntries.push({
+            fileName: `${rawName}::${entryName}`,
+            xmlBytes: entryBytes,
+            xmlText: decoder.decode(entryBytes),
+          });
+        }
+        if (foundInZip === 0) {
+          skipped.push({ fileName: rawName, reason: 'File ZIP không chứa tệp .xml nào.' });
+        }
+      } else if (lowerName.endsWith('.xml') || String(file.type || '').includes('xml')) {
+        const xmlText = decoder.decode(bytes);
+        xmlEntries.push({
+          fileName: rawName,
+          xmlBytes: bytes.length > 0 ? bytes : encoder.encode(xmlText),
+          xmlText,
+        });
+      } else {
+        skipped.push({ fileName: rawName, reason: 'Chỉ hỗ trợ tệp .xml hoặc .zip chứa hóa đơn XML.' });
+      }
+    } catch (err) {
+      skipped.push({ fileName: rawName, reason: err?.message || 'Không thể đọc hoặc giải nén tệp.' });
+    }
+  }
+
+  return { xmlEntries, skipped };
+}
+
+/**
+ * Nhập lô file `.xml` hoặc `.zip` (Lớp 2 dự phòng 100% trên trình duyệt):
+ * - Giải nén `.zip` bằng `fflate`, trích xuất từng `.xml`
+ * - Parse bằng `xmlInvoiceParser.js`
+ * - Upload DUY NHẤT tệp `.xml` lên Private Bucket `erp-attachments/<company_id>/gdt-invoices/<direction>/<yyyy-mm>/<uuid>.xml`
+ * - Gọi `upsert_gdt_invoices_batch_rpc`; tự rollback file XML mồ côi nếu RPC thất bại.
+ */
+export async function importGdtXmlOrZipFiles({
+  files = [],
+  direction = 'INBOUND',
+  companyId,
+  parserOptions = {},
+  onProgress = null,
+}) {
+  const safeDirection = direction === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND';
+  const cleanCompanyId = String(companyId || '').trim();
+  if (isSupabaseMode() && !cleanCompanyId) {
+    throw new Error('MISSING_COMPANY_ID: Thiếu companyId khi nhập lô XML hóa đơn.');
+  }
+
+  const { xmlEntries, skipped } = await extractXmlEntriesFromFiles(files);
+  const errors = [...skipped];
+  const preparedRecords = [];
+  const uploadedPaths = [];
+
+  const totalEntries = xmlEntries.length;
+  for (let i = 0; i < totalEntries; i += 1) {
+    const entry = xmlEntries[i];
+    if (typeof onProgress === 'function') {
+      try {
+        onProgress({ phase: 'PARSING', current: i + 1, total: totalEntries, fileName: entry.fileName });
+      } catch {
+        // ignore UI progress callback error
+      }
+    }
+
+    let parsed;
+    try {
+      parsed = parseGdtXmlToRecord(entry.xmlText, entry.fileName, {
+        ...parserOptions,
+        direction: safeDirection,
+      });
+    } catch (err) {
+      errors.push({ fileName: entry.fileName, reason: err?.message || 'Lỗi phân tích XML.' });
+      continue;
+    }
+
+    if (!parsed.valid) {
+      errors.push({
+        fileName: entry.fileName,
+        reason: parsed.validationError || 'Hóa đơn XML lệch tổng cộng thanh toán (> 1đ).',
+      });
+      continue;
+    }
+
+    const rec = parsed.gdtRecord;
+    if (!rec.seller_tax_code || !rec.invoice_series || !rec.invoice_no) {
+      errors.push({
+        fileName: entry.fileName,
+        reason: 'Thiếu thông tin bắt buộc trong XML (MST người bán / Ký hiệu / Số hóa đơn).',
+      });
+      continue;
+    }
+
+    if (entry.xmlBytes.byteLength > MAX_ATTACHMENT_BYTES) {
+      errors.push({
+        fileName: entry.fileName,
+        reason: 'File XML vượt quá giới hạn tối đa 5 MB của Private Storage.',
+      });
+      continue;
+    }
+
+    let xmlStoragePath = null;
+    if (isSupabaseMode() && isSupabaseConfigured && supabase) {
+      const yyyyMm = String(rec.invoice_date || new Date().toISOString().slice(0, 10)).slice(0, 7);
+      const storagePath = `${cleanCompanyId}/gdt-invoices/${safeDirection.toLowerCase()}/${yyyyMm}/${generateSecureUuid()}.xml`;
+
+      const xmlBlob = new Blob([entry.xmlBytes], { type: 'application/xml' });
+      const { data: upData, error: upErr } = await supabase.storage
+        .from(PRIVATE_STORAGE_BUCKET)
+        .upload(storagePath, xmlBlob, {
+          contentType: 'application/xml',
+          cacheControl: '3600',
+          upsert: false,
+        });
+
+      if (upErr) {
+        errors.push({
+          fileName: entry.fileName,
+          reason: `Lỗi tải XML lên Private Storage: ${upErr.message}`,
+        });
+        continue;
+      }
+
+      xmlStoragePath = upData?.path || storagePath;
+      uploadedPaths.push(xmlStoragePath);
+    }
+
+    preparedRecords.push({
+      ...rec,
+      xml_storage_path: xmlStoragePath,
+    });
+  }
+
+  if (preparedRecords.length === 0) {
+    return {
+      ok: false,
+      totalFiles: totalEntries,
+      inserted: 0,
+      updated: 0,
+      alerts: [],
+      errors,
+      records: [],
+    };
+  }
+
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return {
+      ok: true,
+      mode: 'local',
+      totalFiles: totalEntries,
+      inserted: preparedRecords.length,
+      updated: 0,
+      alerts: [],
+      errors,
+      records: preparedRecords,
+    };
+  }
+
+  try {
+    const rpcRes = await upsertGdtInvoicesBatch(preparedRecords);
+    return {
+      ok: true,
+      mode: 'supabase',
+      totalFiles: totalEntries,
+      inserted: Number(rpcRes?.inserted || 0),
+      updated: Number(rpcRes?.updated || 0),
+      alertCount: Number(rpcRes?.alert_count || 0),
+      alerts: Array.isArray(rpcRes?.alerts) ? rpcRes.alerts : [],
+      ids: Array.isArray(rpcRes?.ids) ? rpcRes.ids : [],
+      errors,
+      records: preparedRecords,
+    };
+  } catch (rpcErr) {
+    await rollbackUploadedAttachments(uploadedPaths);
+    throw rpcErr;
+  }
+}
+
+// =============================================================================
+// 3. TRUY VẤN PHÂN TRANG SERVER, HẠCH TOÁN 1-CHẠM & REALTIME
+// =============================================================================
+
+export async function fetchGdtInvoices({
+  companyId,
+  direction = null,
+  periodFrom = null,
+  periodTo = null,
+  accountingStatus = null,
+  tctStatus = null,
+  onlyAlerts = false,
+  search = '',
+  page = 1,
+  pageSize = 50,
+} = {}) {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return buildServiceResponse({ data: [], page, pageSize, totalCount: 0 });
+  }
+
+  const { page: safePage, pageSize: safeSize, from, to } = getPaginationRange(page, pageSize);
+
+  try {
+    let query = supabase
+      .from('gdt_invoices')
+      .select(GDT_INVOICE_SELECT_COLUMNS, { count: 'exact' })
+      .order('invoice_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .range(from, to);
+
+    if (companyId) query = query.eq('company_id', companyId);
+    if (direction && direction !== 'ALL') query = query.eq('direction', direction);
+    if (periodFrom) query = query.gte('invoice_date', periodFrom);
+    if (periodTo) query = query.lte('invoice_date', periodTo);
+    if (accountingStatus && accountingStatus !== 'ALL') {
+      query = query.eq('accounting_status', accountingStatus);
+    }
+    if (tctStatus && tctStatus !== 'ALL') {
+      query = query.eq('tct_status', tctStatus);
+    }
+    if (onlyAlerts) {
+      query = query.eq('tct_alert_flag', true);
+    }
+
+    const cleanSearch = String(search || '').trim().replace(/[,%()]/g, '');
+    if (cleanSearch) {
+      query = query.or(
+        `invoice_no.ilike.%${cleanSearch}%,invoice_series.ilike.%${cleanSearch}%,seller_tax_code.ilike.%${cleanSearch}%,seller_name.ilike.%${cleanSearch}%,buyer_tax_code.ilike.%${cleanSearch}%,buyer_name.ilike.%${cleanSearch}%`
+      );
+    }
+
+    const { data, count, error } = await query;
+    if (error) {
+      return buildServiceResponse({ error, page: safePage, pageSize: safeSize });
+    }
+
+    return buildServiceResponse({
+      data: Array.isArray(data) ? data : [],
+      page: safePage,
+      pageSize: safeSize,
+      totalCount: Number(count || 0),
+    });
+  } catch (err) {
+    return buildServiceResponse({ error: err, page: safePage, pageSize: safeSize });
+  }
+}
+
+export async function postPurchaseFromGdt(payload) {
+  assertSupabaseReady();
+  const { data, error } = await supabase.rpc('post_purchase_from_gdt_rpc', {
+    p_payload: payload,
+  });
+  if (error) throw new Error(error.message || 'Lỗi hạch toán hóa đơn mua vào.');
+  invalidateCachePrefix(GDT_CACHE_PREFIX);
+  return data;
+}
+
+export async function postSalesFromGdt(payload) {
+  assertSupabaseReady();
+  const { data, error } = await supabase.rpc('post_sales_from_gdt_rpc', {
+    p_payload: payload,
+  });
+  if (error) throw new Error(error.message || 'Lỗi hạch toán hóa đơn bán ra.');
+  invalidateCachePrefix(GDT_CACHE_PREFIX);
+  return data;
+}
+
+export async function matchRetailGdtToM16(payload) {
+  assertSupabaseReady();
+  const { data, error } = await supabase.rpc('match_retail_gdt_invoices_to_m16_rpc', {
+    p_payload: payload,
+  });
+  if (error) throw new Error(error.message || 'Lỗi ghép hóa đơn bán lẻ với Ca M16.');
+  invalidateCachePrefix(GDT_CACHE_PREFIX);
+  return data;
+}
+
+export async function unmatchRetailGdtFromM16(gdtInvoiceIds = [], reason = '') {
+  assertSupabaseReady();
+  const ids = Array.isArray(gdtInvoiceIds) ? gdtInvoiceIds.filter(Boolean) : [];
+  if (ids.length === 0) {
+    throw new Error('Cần chọn ít nhất 1 hóa đơn để gỡ ghép M16.');
+  }
+  const { data, error } = await supabase.rpc('unmatch_retail_gdt_invoices_from_m16_rpc', {
+    p_gdt_invoice_ids: ids,
+    p_reason: reason || null,
+  });
+  if (error) throw new Error(error.message || 'Lỗi gỡ ghép hóa đơn bán lẻ khỏi M16.');
+  invalidateCachePrefix(GDT_CACHE_PREFIX);
+  return data;
+}
+
+export async function ignoreGdtInvoice(id, reason = '', actorMeta = {}) {
+  assertSupabaseReady();
+  if (!id) throw new Error('Thiếu ID hóa đơn GDT cần bỏ qua.');
+  const cleanReason = String(reason || '').trim() || 'Không thuộc phạm vi hạch toán';
+
+  const { data, error } = await supabase
+    .from('gdt_invoices')
+    .update({
+      accounting_status: 'IGNORED',
+      tax_exclusion_reason: cleanReason,
+    })
+    .eq('id', id)
+    .eq('accounting_status', 'UNPOSTED')
+    .select('id, company_id, invoice_series, invoice_no, accounting_status')
+    .maybeSingle();
+
+  if (error) throw new Error(error.message || 'Lỗi đánh dấu bỏ qua hóa đơn.');
+  if (!data) {
+    throw new Error('Hóa đơn không ở trạng thái UNPOSTED nên không thể đánh dấu bỏ qua.');
+  }
+
+  await writeAuditLog({
+    companyId: data.company_id || actorMeta.companyId || null,
+    actorId: actorMeta.actorId || null,
+    actorName: actorMeta.actorName || '',
+    actorRole: actorMeta.actorRole || '',
+    actionType: 'IGNORE_GDT_INVOICE',
+    targetTable: 'gdt_invoices',
+    targetId: data.id,
+    metadata: {
+      invoice_series: data.invoice_series,
+      invoice_no: data.invoice_no,
+      reason: cleanReason,
+    },
+  });
+
+  invalidateCachePrefix(GDT_CACHE_PREFIX);
+  return data;
+}
+
+/**
+ * Đăng ký Supabase Realtime cho kho `gdt_invoices` (lọc company_id, debounce 300ms).
+ */
+export function subscribeGdtInvoicesRealtime(companyId, onChange) {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase || !companyId) {
+    return () => {};
+  }
+
+  let debounceTimer = null;
+  const triggerDebounced = (payload) => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      invalidateCachePrefix(GDT_CACHE_PREFIX);
+      if (typeof onChange === 'function') {
+        onChange(payload);
+      }
+    }, 300);
+  };
+
+  const channel = supabase
+    .channel(`gdt_invoices:${companyId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'gdt_invoices',
+        filter: `company_id=eq.${companyId}`,
+      },
+      triggerDebounced
+    )
+    .subscribe();
+
+  return () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    try {
+      supabase.removeChannel(channel);
+    } catch {
+      // ignore cleanup error
+    }
+  };
+}
+
+export default {
+  GDT_EDGE_FUNCTION_NAME,
+  GDT_INVOICE_SELECT_COLUMNS,
+  TCT_STATUS_META,
+  mapTctStatusCode,
+  isTctStatusBlocked,
+  getTctStatusMeta,
+  splitDateRangeIntoChunks,
+  extractXmlEntriesFromFiles,
+  gdtGetCaptcha,
+  gdtAuthenticate,
+  gdtFetchInvoicePage,
+  gdtDownloadXml,
+  upsertGdtInvoicesBatch,
+  syncGdtInvoicesByDateChunks,
+  importGdtXmlOrZipFiles,
+  fetchGdtInvoices,
+  postPurchaseFromGdt,
+  postSalesFromGdt,
+  matchRetailGdtToM16,
+  unmatchRetailGdtFromM16,
+  ignoreGdtInvoice,
+  subscribeGdtInvoicesRealtime,
+};

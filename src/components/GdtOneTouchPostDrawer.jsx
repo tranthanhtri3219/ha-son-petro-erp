@@ -1,0 +1,880 @@
+import React, { useState, useMemo, useEffect } from 'react';
+import { useData } from '../contexts/DataContext';
+import {
+  postPurchaseFromGdt,
+  postSalesFromGdt,
+  getTctStatusMeta,
+  isTctStatusBlocked,
+} from '../services/gdtInvoiceService';
+import PrivateAttachmentPreview from './PrivateAttachmentPreview';
+
+const VAT_GROUPS = [
+  {
+    id: 1,
+    title: 'Nhóm 1 — Đủ điều kiện khấu trừ (SXKD chịu thuế)',
+    short: 'Khấu trừ 1331 — Lên 01/GTGT',
+    deduct1331: true,
+    on01Gtgt: true,
+  },
+  {
+    id: 2,
+    title: 'Nhóm 2 — Không đủ ĐK khấu trừ GTGT',
+    short: 'KHÔNG treo 1331 (gộp VAT vào giá gốc/chi phí) — Lên 01/GTGT mục không KT',
+    deduct1331: false,
+    on01Gtgt: true,
+  },
+  {
+    id: 3,
+    title: 'Nhóm 3 — Dùng chung chịu thuế & không chịu thuế',
+    short: 'Treo 1331 phân bổ tỷ lệ — Lên 01/GTGT',
+    deduct1331: true,
+    on01Gtgt: true,
+  },
+  {
+    id: 4,
+    title: 'Nhóm 4 — Dự án đầu tư đủ ĐK khấu trừ',
+    short: 'Khấu trừ 1331 dự án — Lên 01/GTGT',
+    deduct1331: true,
+    on01Gtgt: true,
+  },
+  {
+    id: 5,
+    title: 'Nhóm 5 — Không kê khai 01/GTGT',
+    short: 'KHÔNG treo 1331 (gộp VAT vào chi phí) — LOẠI khỏi tờ khai 01/GTGT',
+    deduct1331: false,
+    on01Gtgt: false,
+  },
+];
+
+const fmtVnd = (n) => `${Math.round(Number(n || 0)).toLocaleString('vi-VN')} ₫`;
+
+/**
+ * GdtOneTouchPostDrawer — Hạch toán 1-chạm kiểu MISA (3 tab con: Chứng từ | Nhập/Xuất kho | Hóa đơn & Thuế)
+ * Điền sẵn 95% dữ liệu từ `public.gdt_invoices`, tự xem trước định khoản Nợ/Có đúng chuẩn TT99 & Nhóm thuế 1–5.
+ */
+export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
+  const {
+    stations = [],
+    partners = [],
+    tankBaremTables = [],
+    quickCreatePartner,
+    refreshAccountingPeriod,
+    refreshStationInfrastructure,
+  } = useData();
+
+  const isInbound = invoice?.direction !== 'OUTBOUND';
+  const tctMeta = getTctStatusMeta(invoice?.tct_status);
+  const blockedByTct = isTctStatusBlocked(invoice?.tct_status);
+
+  const [subTab, setSubTab] = useState('VOUCHER'); // 'VOUCHER' | 'STOCK' | 'TAX'
+  const [postingMode, setPostingMode] = useState(() =>
+    isInbound && Number(invoice?.env_tax_amount || 0) > 0 ? 'INVENTORY_STOCK' : isInbound ? 'SERVICE_EXPENSE' : 'SALES_B2B'
+  );
+  const [stationId, setStationId] = useState(() => invoice?.station_id || stations?.[0]?.id || '');
+  const [partnerId, setPartnerId] = useState('');
+  const [debitAccount, setDebitAccount] = useState(() =>
+    isInbound ? (Number(invoice?.env_tax_amount || 0) > 0 ? '1561' : '6421') : '131'
+  );
+  const [creditAccount, setCreditAccount] = useState(() => (isInbound ? '331' : '5111'));
+  const [assetKind, setAssetKind] = useState('ASSET'); // 'ASSET' (211) | 'TOOL' (242)
+  const [usefulMonths, setUsefulMonths] = useState(60);
+  const [description, setDescription] = useState('');
+
+  // Tab 2: Nhập bồn (INBOUND) / Xuất kho giá vốn (OUTBOUND)
+  const [tankAllocations, setTankAllocations] = useState([]);
+  const [postCogs, setPostCogs] = useState(false);
+  const [cogsAmount, setCogsAmount] = useState(0);
+
+  // Tab 3: Nhóm thuế 1-5 & TNDN B4
+  const [vatGroup, setVatGroup] = useState(() => Number(invoice?.vat_group || 1));
+  const [isCitDeductible, setIsCitDeductible] = useState(() => invoice?.is_cit_deductible !== false);
+  const [taxExclusionReason, setTaxExclusionReason] = useState(() => invoice?.tax_exclusion_reason || '');
+
+  const [creatingPartner, setCreatingPartner] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // Tự khớp đối tác theo MST khi mở Drawer
+  useEffect(() => {
+    if (!invoice) return;
+    const targetTax = String(isInbound ? invoice.seller_tax_code : invoice.buyer_tax_code || '').trim();
+    const matched = (partners || []).find(
+      (p) => targetTax && String(p.tax_code || '').trim() === targetTax
+    );
+    setPartnerId(matched?.id || '');
+    setDescription(
+      isInbound
+        ? `Hạch toán HĐ mua vào ${invoice.invoice_series}/${invoice.invoice_no} — ${invoice.seller_name || ''}`
+        : `Hạch toán HĐ bán ra ${invoice.invoice_series}/${invoice.invoice_no} — ${invoice.buyer_name || ''}`
+    );
+  }, [invoice, partners, isInbound]);
+
+  // Đồng bộ TK mặc định khi đổi chế độ hạch toán mua vào
+  useEffect(() => {
+    if (!isInbound) return;
+    if (postingMode === 'INVENTORY_STOCK') setDebitAccount('1561');
+    else if (postingMode === 'SERVICE_EXPENSE') setDebitAccount(stationId ? '641' : '6421');
+    else if (postingMode === 'ASSET_OR_TOOL') {
+      setDebitAccount(assetKind === 'TOOL' ? '242' : '211');
+      setUsefulMonths(assetKind === 'TOOL' ? 12 : 60);
+    }
+  }, [postingMode, assetKind, isInbound, stationId]);
+
+  const stationTanks = useMemo(() => {
+    const list = Array.isArray(tankBaremTables) ? tankBaremTables : [];
+    if (!stationId) return list;
+    return list.filter((t) => String(t.station_id) === String(stationId));
+  }, [tankBaremTables, stationId]);
+
+  const subtotal = Number(invoice?.total_before_tax || 0);
+  const envTax = Number(invoice?.env_tax_amount || 0);
+  const vatAmt = Number(invoice?.total_tax || 0);
+  const totalAmt = Number(invoice?.total_amount || subtotal + envTax + vatAmt);
+
+  // Xem trước định khoản Nợ / Có tự động theo thời gian thực (khớp 100% SQL post_purchase/sales_from_gdt_rpc)
+  const previewLines = useMemo(() => {
+    const lines = [];
+    if (isInbound) {
+      const no1331 = vatGroup === 2 || vatGroup === 5;
+      const baseDebit = subtotal + envTax + (no1331 ? vatAmt : 0);
+      if (baseDebit > 0) {
+        lines.push({
+          debit: debitAccount,
+          credit: creditAccount,
+          amount: baseDebit,
+          note:
+            envTax > 0 && no1331
+              ? `Tiền hàng + BVMT (${fmtVnd(envTax)}) + VAT gộp (Nhóm ${vatGroup} cấm 1331)`
+              : envTax > 0
+                ? `Tiền hàng (${fmtVnd(subtotal)}) + Thuế BVMT gộp giá vốn (${fmtVnd(envTax)})`
+                : no1331
+                  ? `Tiền hàng + VAT gộp (Nhóm ${vatGroup}: không khấu trừ 1331)`
+                  : 'Giá trị hàng hóa / dịch vụ trước thuế',
+        });
+      }
+      if (!no1331 && vatAmt > 0) {
+        lines.push({
+          debit: '1331',
+          credit: creditAccount,
+          amount: vatAmt,
+          note: `Thuế GTGT đầu vào khấu trừ (Nhóm ${vatGroup})`,
+        });
+      }
+    } else {
+      if (subtotal + envTax > 0) {
+        lines.push({
+          debit: debitAccount,
+          credit: creditAccount,
+          amount: subtotal + envTax,
+          note: 'Doanh thu bán hàng chưa thuế GTGT',
+        });
+      }
+      if (vatAmt > 0) {
+        lines.push({
+          debit: debitAccount,
+          credit: '33311',
+          amount: vatAmt,
+          note: 'Thuế GTGT đầu ra phải nộp',
+        });
+      }
+      if (postCogs && Number(cogsAmount) > 0) {
+        lines.push({
+          debit: '632',
+          credit: '1561',
+          amount: Number(cogsAmount),
+          note: 'Phiếu xuất kho ghi nhận giá vốn hàng bán (PXK)',
+        });
+      }
+    }
+    return lines;
+  }, [isInbound, subtotal, envTax, vatAmt, vatGroup, debitAccount, creditAccount, postCogs, cogsAmount]);
+
+  if (!invoice) return null;
+
+  const handleQuickCreatePartner = async () => {
+    if (typeof quickCreatePartner !== 'function') return;
+    setCreatingPartner(true);
+    setErrorMsg('');
+    try {
+      const taxCode = String(isInbound ? invoice.seller_tax_code : invoice.buyer_tax_code || '').trim();
+      const name = String(isInbound ? invoice.seller_name : invoice.buyer_name || '').trim();
+      if (!name) throw new Error('Hóa đơn thiếu tên đối tác để tạo nhanh.');
+      const res = await quickCreatePartner({
+        partner_name: name,
+        tax_code: taxCode || null,
+        partner_type: isInbound ? 'SUPPLIER' : 'CUSTOMER',
+        is_supplier: isInbound,
+        is_customer: !isInbound,
+      });
+      const createdId = res?.partner?.id || res?.id || '';
+      if (createdId) setPartnerId(createdId);
+      await refreshStationInfrastructure?.();
+    } catch (err) {
+      setErrorMsg(err?.message || 'Không tạo nhanh được đối tác.');
+    } finally {
+      setCreatingPartner(false);
+    }
+  };
+
+  const handleAddTankRow = () => {
+    const firstTank = stationTanks[0];
+    setTankAllocations((prev) => [
+      ...prev,
+      {
+        tank_id: firstTank?.id || '',
+        actual_liters: '',
+        unit_price: '',
+      },
+    ]);
+  };
+
+  const handleSubmit = async () => {
+    if (blockedByTct) {
+      setErrorMsg(`Hóa đơn đang ở trạng thái TCT [${tctMeta.label}] — bị chặn hạch toán!`);
+      return;
+    }
+    if (!isInbound && !stationId) {
+      setErrorMsg('Hạch toán doanh thu 5111 bắt buộc chọn Trạm xăng dầu!');
+      return;
+    }
+    if (isInbound && creditAccount.startsWith('331') && !partnerId) {
+      setErrorMsg('Hạch toán công nợ 331 bắt buộc chọn Nhà cung cấp (hoặc bấm "Tạo nhanh đối tác")!');
+      return;
+    }
+    if (!isInbound && debitAccount.startsWith('131') && !partnerId) {
+      setErrorMsg('Hạch toán công nợ 131 bắt buộc chọn Khách hàng B2B (hoặc bấm "Tạo nhanh đối tác")!');
+      return;
+    }
+    if (!isCitDeductible && !taxExclusionReason.trim()) {
+      setErrorMsg('Vui lòng nhập lý do loại trừ chi phí không được trừ TNDN (Chỉ tiêu B4).');
+      return;
+    }
+
+    setSubmitting(true);
+    setErrorMsg('');
+    try {
+      let result;
+      if (isInbound) {
+        const cleanAllocs =
+          postingMode === 'INVENTORY_STOCK'
+            ? tankAllocations
+                .filter((a) => a.tank_id && Number(a.actual_liters) > 0)
+                .map((a) => ({
+                  tank_id: a.tank_id,
+                  actual_liters: Number(a.actual_liters),
+                  doc_liters: Number(a.actual_liters),
+                  unit_price: Number(a.unit_price || 0),
+                }))
+            : [];
+
+        result = await postPurchaseFromGdt({
+          gdt_invoice_id: invoice.id,
+          station_id: stationId || null,
+          supplier_id: partnerId || null,
+          posting_mode: postingMode,
+          debit_account: debitAccount,
+          credit_account: creditAccount,
+          vat_group: vatGroup,
+          is_cit_deductible: isCitDeductible,
+          tax_exclusion_reason: taxExclusionReason.trim() || null,
+          description: description.trim(),
+          tank_allocations: cleanAllocs,
+          asset_kind: postingMode === 'ASSET_OR_TOOL' ? assetKind : undefined,
+          useful_life_months: postingMode === 'ASSET_OR_TOOL' && assetKind === 'ASSET' ? Number(usefulMonths || 60) : undefined,
+          allocation_months: postingMode === 'ASSET_OR_TOOL' && assetKind === 'TOOL' ? Number(usefulMonths || 12) : undefined,
+          idempotency_key: `gdt-pi:${invoice.id}`,
+        });
+      } else {
+        result = await postSalesFromGdt({
+          gdt_invoice_id: invoice.id,
+          station_id: stationId,
+          customer_id: partnerId || null,
+          debit_account: debitAccount,
+          revenue_account: creditAccount,
+          description: description.trim(),
+          post_cogs: Boolean(postCogs && Number(cogsAmount) > 0),
+          cogs_amount: Number(cogsAmount || 0),
+          idempotency_key: `gdt-si:${invoice.id}`,
+        });
+      }
+
+      await refreshAccountingPeriod?.({ silent: true });
+      if (postingMode === 'INVENTORY_STOCK' && tankAllocations.length > 0) {
+        await refreshStationInfrastructure?.();
+      }
+      onSuccess?.(result);
+    } catch (err) {
+      setErrorMsg(err?.message || 'Lỗi khi hạch toán hóa đơn.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[110] bg-slate-900/50 backdrop-blur-[1px] flex justify-end"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-2xl bg-white h-full flex flex-col border-l border-[var(--line)] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-2 py-0.5 rounded text-[11px] font-bold uppercase tracking-wide bg-teal-100 text-teal-800">
+                {isInbound ? 'Hạch toán Mua vào 1-chạm' : 'Hạch toán Bán ra B2B'}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                  blockedByTct ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'
+                }`}
+              >
+                {tctMeta.label}
+              </span>
+            </div>
+            <h3 className="text-base font-bold text-slate-900 mt-1 truncate">
+              HĐ {invoice.invoice_series}/{invoice.invoice_no} • Ngày {invoice.invoice_date}
+            </h3>
+            <p className="text-xs text-slate-600 truncate">
+              {isInbound ? invoice.seller_name : invoice.buyer_name} — MST:{' '}
+              <span className="font-mono font-semibold">
+                {isInbound ? invoice.seller_tax_code : invoice.buyer_tax_code || 'Khách lẻ'}
+              </span>
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {invoice.xml_storage_path && (
+              <PrivateAttachmentPreview
+                storagePath={invoice.xml_storage_path}
+                label="Xem XML"
+                compact
+              />
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-8 h-8 rounded-lg border border-[var(--line)] bg-white hover:bg-slate-100 flex items-center justify-center text-slate-600 cursor-pointer"
+              aria-label="Đóng"
+            >
+              <i className="ph ph-x text-base" />
+            </button>
+          </div>
+        </div>
+
+        {/* Summary Strip */}
+        <div className="px-5 py-2.5 bg-slate-50 border-b border-[var(--line)] grid grid-cols-4 gap-2 text-xs">
+          <div>
+            <div className="text-[11px] text-slate-500">Tiền hàng</div>
+            <div className="font-bold tabular-nums text-slate-900">{fmtVnd(subtotal)}</div>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-500">Thuế BVMT</div>
+            <div className="font-bold tabular-nums text-amber-700">{fmtVnd(envTax)}</div>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-500">Thuế GTGT</div>
+            <div className="font-bold tabular-nums text-blue-700">{fmtVnd(vatAmt)}</div>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-500">Tổng thanh toán</div>
+            <div className="font-bold tabular-nums text-teal-800">{fmtVnd(totalAmt)}</div>
+          </div>
+        </div>
+
+        {/* 3 Sub-tabs chuẩn MISA */}
+        <div className="px-5 pt-3 border-b border-[var(--line)] flex items-center gap-1 bg-white">
+          {[
+            { id: 'VOUCHER', label: isInbound ? '1. Chứng từ Mua' : '1. Chứng từ Bán', icon: 'ph-file-text' },
+            { id: 'STOCK', label: isInbound ? '2. Nhập bồn / Kho' : '2. Xuất kho giá vốn', icon: 'ph-gas-can' },
+            { id: 'TAX', label: '3. Hóa đơn & Thuế (Nhóm 1–5)', icon: 'ph-receipt' },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setSubTab(t.id)}
+              className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer ${
+                subTab === t.id
+                  ? 'border-teal-600 text-teal-800 bg-teal-50/40'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <i className={`ph ${t.icon} text-sm`} />
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {errorMsg && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-start gap-2">
+              <i className="ph ph-warning-circle text-base shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {subTab === 'VOUCHER' && (
+            <div className="space-y-4">
+              {isInbound && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Loại chứng từ hạch toán
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { id: 'INVENTORY_STOCK', label: 'Mua hàng nhập kho', sub: 'Nợ 1561 + BVMT' },
+                      { id: 'SERVICE_EXPENSE', label: 'Mua dịch vụ / Chi phí', sub: 'Nợ 641 / 642' },
+                      { id: 'ASSET_OR_TOOL', label: 'Mua TSCĐ / CCDC', sub: 'Nợ 211 / 242' },
+                    ].map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setPostingMode(m.id)}
+                        className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                          postingMode === m.id
+                            ? 'border-teal-600 bg-teal-50 text-teal-900'
+                            : 'border-[var(--line)] bg-white hover:bg-slate-50 text-slate-700'
+                        }`}
+                      >
+                        <div className="text-xs font-bold">{m.label}</div>
+                        <div className="text-[11px] text-slate-500">{m.sub}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {isInbound && postingMode === 'ASSET_OR_TOOL' && (
+                <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-slate-50 border border-[var(--line)]">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Phân loại tài sản</label>
+                    <select
+                      value={assetKind}
+                      onChange={(e) => setAssetKind(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--line)] bg-white"
+                    >
+                      <option value="ASSET">Tài sản cố định (TK 211)</option>
+                      <option value="TOOL">CCDC / Chi phí trả trước (TK 242)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Số tháng khấu hao / phân bổ
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={usefulMonths}
+                      onChange={(e) => setUsefulMonths(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--line)] bg-white"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Đối tác & Trạm */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold text-slate-700">
+                      {isInbound ? 'Nhà cung cấp (331)' : 'Khách hàng B2B (131)'}
+                    </label>
+                    {!partnerId && (
+                      <button
+                        type="button"
+                        onClick={handleQuickCreatePartner}
+                        disabled={creatingPartner}
+                        className="text-[11px] font-bold text-teal-700 hover:underline cursor-pointer"
+                      >
+                        {creatingPartner ? 'Đang tạo...' : '+ Tạo nhanh từ MST'}
+                      </button>
+                    )}
+                  </div>
+                  <select
+                    value={partnerId}
+                    onChange={(e) => setPartnerId(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--line)] bg-white"
+                  >
+                    <option value="">-- Chọn đối tác --</option>
+                    {(partners || []).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.partner_code ? `[${p.partner_code}] ` : ''}
+                        {p.partner_name || p.name} {p.tax_code ? `(${p.tax_code})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Trạm xăng dầu / Bộ phận {!isInbound && <span className="text-rose-600">*</span>}
+                  </label>
+                  <select
+                    value={stationId}
+                    onChange={(e) => setStationId(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--line)] bg-white"
+                  >
+                    {isInbound && <option value="">Văn phòng công ty (VP)</option>}
+                    {(stations || []).map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.station_code || s.code} — {s.station_name || s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Tài khoản Nợ / Có */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {isInbound ? 'TK Nợ (Kho / Chi phí / TS)' : 'TK Nợ (Công nợ / Tiền)'}
+                  </label>
+                  <select
+                    value={debitAccount}
+                    onChange={(e) => setDebitAccount(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--line)] bg-white font-mono"
+                  >
+                    {isInbound ? (
+                      <>
+                        <option value="1561">1561 — Hàng hóa xăng dầu / nhớt</option>
+                        <option value="1562">1562 — Chi phí thu mua vận chuyển</option>
+                        <option value="641">641 — Chi phí bán hàng tại trạm</option>
+                        <option value="6421">6421 — Chi phí quản lý doanh nghiệp</option>
+                        <option value="211">211 — Tài sản cố định hữu hình</option>
+                        <option value="242">242 — Chi phí trả trước / CCDC</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="131">131 — Phải thu khách hàng B2B</option>
+                        <option value="1111-VP">1111-VP — Tiền mặt văn phòng</option>
+                        <option value="1121">1121 — Tiền gửi ngân hàng</option>
+                      </>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {isInbound ? 'TK Có (Thanh toán / Công nợ)' : 'TK Có (Doanh thu)'}
+                  </label>
+                  <select
+                    value={creditAccount}
+                    onChange={(e) => setCreditAccount(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--line)] bg-white font-mono"
+                  >
+                    {isInbound ? (
+                      <>
+                        <option value="331">331 — Chưa thanh toán (Công nợ NCC)</option>
+                        <option value="1121">1121 — Chuyển khoản ngân hàng</option>
+                        <option value="1111-VP">1111-VP — Tiền mặt quỹ VP</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="5111">5111 — Doanh thu bán hàng</option>
+                        <option value="5113-BCC">5113-BCC — Doanh thu chia sẻ BCC</option>
+                      </>
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Diễn giải chứng từ</label>
+                <input
+                  type="text"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-[var(--line)] bg-white"
+                />
+              </div>
+
+              {/* Danh sách dòng hàng từ XML/TCT */}
+              {Array.isArray(invoice.items) && invoice.items.length > 0 && (
+                <div className="border border-[var(--line)] rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-50 border-b border-[var(--line)] text-xs font-bold text-slate-700">
+                    Chi tiết dòng hàng hóa đơn ({invoice.items.length} dòng)
+                  </div>
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50/70 text-slate-500">
+                      <tr>
+                        <th className="text-left px-3 py-1.5">Tên hàng hóa / dịch vụ</th>
+                        <th className="text-right px-2 py-1.5">SL</th>
+                        <th className="text-right px-3 py-1.5">Thành tiền</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {invoice.items.map((it, idx) => (
+                        <tr key={idx}>
+                          <td className="px-3 py-1.5 text-slate-800">{it.name || it.lineName || '—'}</td>
+                          <td className="px-2 py-1.5 text-right tabular-nums text-slate-600">
+                            {Number(it.quantity || 0).toLocaleString('vi-VN')} {it.unit || ''}
+                          </td>
+                          <td className="px-3 py-1.5 text-right tabular-nums font-semibold text-slate-800">
+                            {fmtVnd(it.pre_tax_amount ?? it.preTaxAmount ?? 0)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {subTab === 'STOCK' && (
+            <div className="space-y-4">
+              {isInbound ? (
+                postingMode === 'INVENTORY_STOCK' ? (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-xs font-bold text-slate-800">
+                          Phân bổ nhập bồn ngầm (ghi `tank_deliveries` & tăng tồn bồn)
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Tùy chọn: nếu trạm đã nhập phiếu xe bồn trước đó, có thể bỏ trống để tránh cộng đúp tồn bồn.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleAddTankRow}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 text-white hover:bg-teal-700 cursor-pointer"
+                      >
+                        + Thêm dòng bồn
+                      </button>
+                    </div>
+
+                    {tankAllocations.length === 0 ? (
+                      <div className="p-4 rounded-lg border border-dashed border-[var(--line)] text-center text-xs text-slate-500">
+                        Chưa chọn bồn phân bổ (chỉ ghi sổ kế toán 1561, không cộng lại tồn bồn).
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {tankAllocations.map((row, idx) => (
+                          <div key={idx} className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-lg bg-slate-50 border border-[var(--line)]">
+                            <select
+                              value={row.tank_id}
+                              onChange={(e) =>
+                                setTankAllocations((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, tank_id: e.target.value } : r))
+                                )
+                              }
+                              className="col-span-5 px-2 py-1.5 text-xs rounded border border-[var(--line)] bg-white"
+                            >
+                              <option value="">-- Chọn bồn --</option>
+                              {stationTanks.map((tk) => (
+                                <option key={tk.id} value={tk.id}>
+                                  {tk.tank_code} — {tk.tank_name || tk.item_code}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="number"
+                              placeholder="Số lít thực nhập"
+                              value={row.actual_liters}
+                              onChange={(e) =>
+                                setTankAllocations((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, actual_liters: e.target.value } : r))
+                                )
+                              }
+                              className="col-span-3 px-2 py-1.5 text-xs rounded border border-[var(--line)] bg-white"
+                            />
+                            <input
+                              type="number"
+                              placeholder="Đơn giá (đ/L)"
+                              value={row.unit_price}
+                              onChange={(e) =>
+                                setTankAllocations((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, unit_price: e.target.value } : r))
+                                )
+                              }
+                              className="col-span-3 px-2 py-1.5 text-xs rounded border border-[var(--line)] bg-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setTankAllocations((prev) => prev.filter((_, i) => i !== idx))}
+                              className="col-span-1 text-rose-600 hover:bg-rose-50 rounded p-1 cursor-pointer"
+                            >
+                              <i className="ph ph-trash text-sm" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-lg bg-slate-50 border border-[var(--line)] text-xs text-slate-600">
+                    Chế độ hiện tại là <strong>{postingMode === 'SERVICE_EXPENSE' ? 'Mua dịch vụ / Chi phí' : 'Mua TSCĐ / CCDC'}</strong> nên không phát sinh nhập kho bồn xăng dầu.
+                  </div>
+                )
+              ) : (
+                <div className="space-y-3 p-4 rounded-lg bg-slate-50 border border-[var(--line)]">
+                  <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={postCogs}
+                      onChange={(e) => setPostCogs(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>Lập kèm Phiếu xuất kho ghi nhận giá vốn (Nợ 632 / Có 1561)</span>
+                  </label>
+                  {postCogs && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Tổng giá vốn xuất kho (VNĐ)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={cogsAmount}
+                        onChange={(e) => setCogsAmount(e.target.value)}
+                        className="w-full px-3 py-2 text-xs rounded-lg border border-[var(--line)] bg-white"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {subTab === 'TAX' && (
+            <div className="space-y-4">
+              {isInbound && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-2">
+                    Phân loại Nhóm thuế GTGT (chuẩn HTKK 01/GTGT)
+                  </label>
+                  <div className="space-y-2">
+                    {VAT_GROUPS.map((g) => (
+                      <label
+                        key={g.id}
+                        className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                          vatGroup === g.id
+                            ? g.id === 2 || g.id === 5
+                              ? 'border-amber-500 bg-amber-50/70'
+                              : 'border-teal-600 bg-teal-50/60'
+                            : 'border-[var(--line)] bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="gdt_vat_group"
+                          checked={vatGroup === g.id}
+                          onChange={() => setVatGroup(g.id)}
+                          className="mt-0.5"
+                        />
+                        <div>
+                          <div className="text-xs font-bold text-slate-900">{g.title}</div>
+                          <div className="text-[11px] text-slate-600">{g.short}</div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-[var(--line)] space-y-2.5">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-bold text-slate-800">
+                      Chi phí được trừ khi tính thuế TNDN
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Tắt công tắc này nếu chứng từ không đủ điều kiện thuế TNDN — hệ thống tự cộng vào Chỉ tiêu B4.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={isCitDeductible}
+                    onChange={(e) => setIsCitDeductible(e.target.checked)}
+                    className="w-4 h-4 accent-teal-600"
+                  />
+                </label>
+
+                {!isCitDeductible && (
+                  <div>
+                    <label className="block text-xs font-semibold text-rose-700 mb-1">
+                      Lý do loại trừ thuế TNDN (Chỉ tiêu B4) *
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="VD: Chi phí không phục vụ SXKD / Thanh toán tiền mặt >= 5 triệu..."
+                      value={taxExclusionReason}
+                      onChange={(e) => setTaxExclusionReason(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-rose-300 bg-white"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Live Journal Entry Preview */}
+          <div className="border border-teal-200 rounded-lg overflow-hidden bg-teal-50/30">
+            <div className="px-3 py-2 bg-teal-50 border-b border-teal-200 flex items-center justify-between">
+              <span className="text-xs font-bold text-teal-900 flex items-center gap-1.5">
+                <i className="ph ph-scales text-sm" />
+                Xem trước định khoản Sổ cái TT99
+              </span>
+              {!isCitDeductible && (
+                <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">
+                  Gắn cờ B4 TNDN
+                </span>
+              )}
+            </div>
+            <table className="w-full text-xs">
+              <thead className="text-slate-500 border-b border-teal-100">
+                <tr>
+                  <th className="text-left px-3 py-1.5">TK Nợ</th>
+                  <th className="text-left px-3 py-1.5">TK Có</th>
+                  <th className="text-right px-3 py-1.5">Số tiền</th>
+                  <th className="text-left px-3 py-1.5">Giải thích tự động</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-teal-100/70">
+                {previewLines.map((ln, idx) => (
+                  <tr key={idx}>
+                    <td className="px-3 py-1.5 font-mono font-bold text-teal-800">{ln.debit}</td>
+                    <td className="px-3 py-1.5 font-mono font-bold text-slate-800">{ln.credit}</td>
+                    <td className="px-3 py-1.5 text-right tabular-nums font-bold text-slate-900">
+                      {fmtVnd(ln.amount)}
+                    </td>
+                    <td className="px-3 py-1.5 text-slate-600">{ln.note}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="px-5 py-3.5 border-t border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-between gap-3">
+          <div className="text-[11px] text-slate-500">
+            Số chứng từ sinh tự động bởi PostgreSQL • Chống trùng Idempotency
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-[var(--line)] bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+            >
+              Đóng
+            </button>
+            <button
+              type="button"
+              onClick={handleSubmit}
+              disabled={submitting || blockedByTct}
+              className="px-4 py-2 rounded-lg text-xs font-bold bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+            >
+              <i className={`ph ${submitting ? 'ph-spinner animate-spin' : 'ph-check-circle'} text-sm`} />
+              <span>{submitting ? 'Đang ghi sổ...' : 'Ghi sổ 1-chạm TT99'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

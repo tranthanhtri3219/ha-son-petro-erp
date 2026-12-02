@@ -1,0 +1,457 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Nền & bề mặt */
+  --bg: #EEF2F1;
+  --surface: #FFFFFF;
+  --surface-muted: #F6F8F7;
+  --line: #D5DEDC;
+  --line-strong: #B9C7C4;
+
+  /* Chữ */
+  --ink: #12232B;
+  --ink-2: #3D5058;
+  --mute: #5F7079;
+
+  /* Thương hiệu / hành động chính */
+  --teal: #0F5C63;
+  --teal-hover: #0B474D;
+  --teal-soft: #DCEDEC;
+
+  /* Cảnh báo & thành công */
+  --flame: #D9480F;
+  --flame-soft: #FDE8DD;
+  --fuel: #E9A23B;
+  --fuel-soft: #FBF0DC;
+  --ok: #2B8A3E;
+  --ok-soft: #E1F3E5;
+
+  /* Sidebar */
+  --side: #12232B;
+  --side-hover: #1B323B;
+  --side-active: #1F3A44;
+  --side-ink: #C9D7D6;
+  --side-ink-strong: #FFFFFF;
+  --side-group: #7F9AA0;
+
+  /* Lưới khoảng cách 4px */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* Bán kính chuẩn */
+  --radius-md: 6px;
+  --radius-sm: 4px;
+
+  /* Alias tương thích ngược cho các màn hiện có */
+  --panel: var(--surface);
+  --tealsoft: var(--teal-soft);
+  --flamesoft: var(--flame-soft);
+  --oksoft: var(--ok-soft);
+  --sideink: var(--side-ink);
+}
+
+@layer base {
+  html,
+  body {
+    font-family: "Be Vietnam Pro", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: var(--bg);
+    color: var(--ink);
+    font-size: 13px;
+    line-height: 20px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code,
+  pre,
+  .font-mono,
+  .erp-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+/* ==========================================================================
+   THANG CỠ CHỮ & KIỂU CHỮ CHUẨN (CẤM < 11px)
+   ========================================================================== */
+.erp-page-title {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 30px;
+  color: var(--ink);
+}
+
+.erp-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--ink);
+}
+
+.erp-kpi-value {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 32px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.erp-body {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  color: var(--ink);
+}
+
+.erp-body-strong {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--ink);
+}
+
+.erp-label {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--mute);
+}
+
+.erp-caption {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  color: var(--mute);
+}
+
+.num,
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+   INDUSTRIAL MINIMALISM PRIMITIVES & LAYOUT HELPERS
+   ========================================================================== */
+.soft-card,
+.ind-card {
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  box-shadow: none;
+}
+
+.soft-pill-active,
+.ind-pill-teal {
+  background-color: var(--teal-soft);
+  color: var(--teal);
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+}
+
+.ind-pill-ok {
+  background-color: var(--ok-soft);
+  color: var(--ok);
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+}
+
+.ind-pill-flame {
+  background-color: var(--flame-soft);
+  color: var(--flame);
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+}
+
+.soft-segmented {
+  background-color: #E3EAE8;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.soft-segmented-btn {
+  padding: 5px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mute);
+}
+
+.soft-segmented-btn-active {
+  background-color: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+@layer components {
+  .erp-input {
+    height: 32px;
+    padding: 0 10px;
+    background-color: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--ink);
+    outline: none;
+    box-shadow: none;
+  }
+
+  .erp-input:focus {
+    border-color: var(--teal);
+    box-shadow: none;
+  }
+
+  .erp-input-error {
+    border-color: var(--flame);
+  }
+
+  .erp-input-search {
+    padding-left: 36px;
+  }
+}
+
+.ind-table-wrap,
+.erp-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.erp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink);
+}
+
+.erp-table thead tr {
+  height: 36px;
+  border-bottom: 1px solid var(--line);
+  background-color: var(--surface);
+}
+
+.erp-table thead th {
+  padding: 0 12px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--mute);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.erp-table thead th.num,
+.erp-table tbody td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.erp-table tbody tr {
+  height: 44px;
+  border-bottom: 1px solid var(--line);
+  background-color: var(--surface);
+}
+
+.erp-table tbody tr:hover {
+  background-color: var(--surface-muted);
+}
+
+.erp-table tbody td {
+  padding: 8px 12px;
+  vertical-align: middle;
+}
+
+.erp-table th:first-child,
+.erp-table td:first-child {
+  position: sticky;
+  left: 0;
+  background-color: inherit;
+  z-index: 1;
+}
+
+.erp-table thead th:first-child {
+  z-index: 2;
+}
+
+.erp-table .sort-arrow {
+  font-size: 11px;
+  line-height: 1;
+  margin-left: 4px;
+  opacity: 0;
+  color: var(--mute);
+}
+
+.erp-table thead th:hover .sort-arrow,
+.erp-table thead th[data-sorted="true"] .sort-arrow {
+  opacity: 1;
+  color: var(--teal);
+}
+
+/* Ẩn hoàn toàn thanh cuộn Sidebar nhưng vẫn cuộn được bằng chuột và cảm ứng */
+.sidebar-scroll-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.sidebar-scroll-hidden::-webkit-scrollbar {
+  display: none;
+}
+
+/* Thanh cuộn tinh gọn cho vùng nội dung */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: var(--radius-sm);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--mute);
+}
+
+/* Progress Bar Keyframe for Splash Screen */
+@keyframes loadingBar {
+  0% {
+    width: 5%;
+    margin-left: 0%;
+  }
+  50% {
+    width: 70%;
+    margin-left: 15%;
+  }
+  100% {
+    width: 100%;
+    margin-left: 0%;
+  }
+}
+
+.animate-loading-bar {
+  animation: loadingBar 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* ==========================================================================
+   QUY CHUẨN THỂ THỨC VĂN BẢN PHÁP LUẬT & KẾ TOÁN VIỆT NAM
+   Căn cứ: Nghị định 30/2020/NĐ-CP & Thông tư 99/2025/TT-BTC
+   ========================================================================== */
+.font-legal-doc,
+.legal-document,
+#printable-voucher-sheet,
+#printable-voucher-sheet *,
+#printable-tt99-report,
+#printable-tt99-report *,
+#printable-pnl-report,
+#printable-pnl-report * {
+  font-family: 'Times New Roman', Times, 'Tinos', 'Noto Serif', serif !important;
+  letter-spacing: 0 !important;
+  word-spacing: normal !important;
+  font-variant-ligatures: normal !important;
+  text-rendering: auto !important;
+  -webkit-font-smoothing: antialiased !important;
+  -moz-osx-font-smoothing: grayscale !important;
+}
+
+#printable-voucher-sheet table,
+#printable-tt99-report table,
+#printable-pnl-report table {
+  border-collapse: collapse !important;
+}
+
+#printable-voucher-sheet td,
+#printable-voucher-sheet th,
+#printable-tt99-report td,
+#printable-tt99-report th,
+#printable-pnl-report td,
+#printable-pnl-report th {
+  border-color: #000000 !important;
+}
+
+/* ==========================================================================
+   PRINT A4 MASTER STYLESHEET (Căn lề chuẩn A4 12mm 15mm, Chống rớt chữ ký, Lặp lại thead)
+   ========================================================================== */
+@page {
+  size: A4 portrait;
+  margin: 12mm 15mm;
+}
+
+@page.landscape-page {
+  size: A4 landscape;
+  margin: 12mm 15mm;
+}
+
+@media print {
+  aside,
+  header,
+  nav,
+  .no-print,
+  button:not(.allow-print),
+  input[type="button"],
+  .toast,
+  .print\:hidden {
+    display: none !important;
+  }
+
+  body,
+  html,
+  #root {
+    background: #ffffff !important;
+    color: #000000 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  #printable-voucher-sheet,
+  #printable-tt99-report,
+  #printable-pnl-report,
+  .printable-area {
+    position: relative !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
+    color: #000000 !important;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  table {
+    page-break-inside: auto;
+    border-collapse: collapse !important;
+  }
+
+  thead {
+    display: table-header-group !important;
+  }
+
+  tfoot {
+    display: table-footer-group !important;
+  }
+
+  tr,
+  .print-break-avoid,
+  .signature-block,
+  .signature-row {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+}
