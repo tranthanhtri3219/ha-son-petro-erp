@@ -5,6 +5,7 @@ import { STANDARD_TEST_DATASET_NOV_2026 } from '../utils/standardTestDataset';
 import { getLocalStorageUsage, cleanupOldTestImages } from '../utils/safeStorage';
 import CurrencyInput from '../components/CurrencyInput';
 import SmartImportWizard from '../components/SmartImportWizard';
+import Tt99CustomAccountsPanel from '../components/Tt99CustomAccountsPanel';
 import {
   DEFAULT_LEGAL_REFERENCES,
   CIT_REVENUE_TIERS,
@@ -2803,6 +2804,22 @@ export default function Settings() {
                   </div>
                 );
               })()}
+
+              {/* 4.5 Tự Thiết Kế Tiểu Khoản TT99/2025/TT-BTC (4 TK Ngân hàng 1121-..., 1388, 3388...) */}
+              <Tt99CustomAccountsPanel
+                customAccounts={configForm?.extra_config?.custom_accounts || configForm?.customAccounts || []}
+                bankAccounts={configForm?.bankingAndCredit?.bankAccounts || []}
+                onChangeCustomAccounts={(nextAccounts) => {
+                  setConfigForm((prev) => ({
+                    ...prev,
+                    customAccounts: nextAccounts,
+                    extra_config: {
+                      ...(prev?.extra_config || {}),
+                      custom_accounts: nextAccounts,
+                    },
+                  }));
+                }}
+              />
             </div>
           )}
 

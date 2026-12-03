@@ -9,6 +9,7 @@ import {
   gdtAuthenticate,
   syncGdtInvoicesByDateChunks,
   importGdtXmlOrZipFiles,
+  importTctExcelReconcile,
   matchRetailGdtToM16,
   unmatchRetailGdtFromM16,
   ignoreGdtInvoice,
@@ -17,6 +18,7 @@ import {
 } from '../services/gdtInvoiceService';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import GdtOneTouchPostDrawer from './GdtOneTouchPostDrawer';
+import GdtBatchPrintModal from './GdtBatchPrintModal';
 
 const fmtVnd = (n) => `${Math.round(Number(n || 0)).toLocaleString('vi-VN')} ₫`;
 
@@ -44,6 +46,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const {
     stations = [],
     gdtInvoices: contextGdtInvoices = [],
+    systemConfig = {},
     selectedAccountingMonth,
     refreshAccountingPeriod,
   } = useData();
@@ -55,6 +58,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const [tctStatusFilter, setTctStatusFilter] = useState('ALL');
   const [acctStatusFilter, setAcctStatusFilter] = useState('ALL');
   const [onlyAlerts, setOnlyAlerts] = useState(false);
+  const [onlyMissingOriginal, setOnlyMissingOriginal] = useState(false);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const pageSize = 30;
@@ -94,13 +98,27 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const [syncError, setSyncError] = useState('');
   const abortCtrlRef = useRef(null);
 
-  // Nhập lô XML/ZIP (Lớp 2 dự phòng)
+  // Nhập lô XML / PDF / ZIP
   const xmlInputRef = useRef(null);
   const [uploadingXml, setUploadingXml] = useState(false);
 
+  // Đối chiếu Bảng kê Excel xuất từ Cổng Thuế TCT / M-Invoice (chống sót 100%)
+  const excelInputRef = useRef(null);
+  const [reconcilingExcel, setReconcilingExcel] = useState(false);
+  const [excelSummary, setExcelSummary] = useState(null);
+  const [groupRetailByDay, setGroupRetailByDay] = useState(true);
+
+  // In gộp hàng loạt A4 nhiều trang & Hướng dẫn Gmail tự động
+  const [showBatchPrintModal, setShowBatchPrintModal] = useState(false);
+  const [showGmailSetupModal, setShowGmailSetupModal] = useState(false);
+
   const loadRows = useCallback(async () => {
     if (!isSupabaseMode()) {
-      const filtered = (contextGdtInvoices || []).filter((r) => !direction || r.direction === direction);
+      const filtered = (contextGdtInvoices || []).filter((r) => {
+        if (direction && r.direction !== direction) return false;
+        if (onlyMissingOriginal && (r.xml_storage_path || r.pdf_storage_path)) return false;
+        return true;
+      });
       setRows(filtered);
       setTotalCount(filtered.length);
       setTotalPages(1);
@@ -116,6 +134,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         accountingStatus: acctStatusFilter,
         tctStatus: tctStatusFilter,
         onlyAlerts,
+        onlyMissingOriginal,
         search,
         page,
         pageSize,
@@ -138,6 +157,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
     acctStatusFilter,
     tctStatusFilter,
     onlyAlerts,
+    onlyMissingOriginal,
     search,
     page,
     contextGdtInvoices,
@@ -381,6 +401,55 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
+  const toggleSelectAllOnPage = () => {
+    if (rows.length === 0) return;
+    const allIds = rows.map((r) => r.id);
+    const allChecked = allIds.every((id) => selectedIds.includes(id));
+    setSelectedIds(allChecked ? [] : allIds);
+  };
+
+  const selectedInvoices = rows.filter((r) => selectedIds.includes(r.id));
+  const missingOriginalOnPage = rows.filter((r) => !r.xml_storage_path && !r.pdf_storage_path).length;
+
+  const handleImportTctExcel = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setReconcilingExcel(true);
+    setBanner({ type: '', text: '' });
+    setExcelSummary(null);
+    try {
+      const legal = systemConfig?.companyLegal || {};
+      const res = await importTctExcelReconcile({
+        file,
+        direction,
+        companyId: userProfile?.company_id,
+        companyTaxCode: legal.taxCode || legal.mst || '',
+        companyName: legal.companyName || legal.name || '',
+        existingLocalRows: rows,
+        groupRetailByDay: direction === 'OUTBOUND' && groupRetailByDay,
+      });
+      if (!res.ok) {
+        setBanner({ type: 'error', text: res.error || 'Không đọc được bảng kê Excel hóa đơn.' });
+      } else {
+        setExcelSummary(res);
+        const groupedNote = res.retailGroupedStats
+          ? ` (Gộp ${res.retailGroupedStats.rawRetailCount.toLocaleString('vi-VN')} HĐ bán lẻ → ${res.retailGroupedStats.dailySummaryCount} dòng/ngày + ${res.retailGroupedStats.b2bCount} HĐ B2B chi tiết)`
+          : '';
+        setBanner({
+          type: res.missingOriginalCount > 0 || res.alertCount > 0 ? 'warn' : 'success',
+          text: `Đối chiếu Bảng kê Excel (${res.totalInExcel.toLocaleString('vi-VN')} tờ${groupedNote}): ${res.matchedWithOriginalCount} tờ đã có đủ XML/PDF gốc • ${res.missingOriginalCount} dòng mới nạp • ${res.alertCount || 0} cảnh báo TCT.`,
+        });
+        await loadRows();
+      }
+    } catch (err) {
+      setBanner({ type: 'error', text: err?.message || 'Lỗi đọc file Excel Bảng kê TCT.' });
+    } finally {
+      setReconcilingExcel(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* Header Industrial Flat */}
@@ -388,10 +457,10 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         <div>
           <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
             <i className="ph ph-cloud-arrow-down text-teal-600 text-xl" />
-            Kho Hóa đơn Điện tử (Cổng Tổng cục Thuế — 100% Web)
+            Kho Hóa đơn Điện tử (XML/PDF Gốc + Đối chiếu TCT)
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Đồng bộ trực tiếp hoadondientu.gdt.gov.vn hoặc tải lên lô XML/ZIP • Hạch toán 1-chạm kiểu MISA (Nhóm 1–5) & ghép Ca M16 chống trùng
+            Tự động hút XML &amp; PDF gốc từ Gmail • Nạp Bảng kê Excel TCT chống sót 100% • Hạch toán 1-chạm MISA &amp; In gộp A4 nhiều trang
           </p>
         </div>
 
@@ -400,10 +469,18 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
             ref={xmlInputRef}
             type="file"
             multiple
-            accept=".xml,.zip"
+            accept=".xml,.pdf,.zip"
             className="hidden"
             onChange={handleUploadXmlOrZip}
           />
+          <input
+            ref={excelInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            className="hidden"
+            onChange={handleImportTctExcel}
+          />
+
           <button
             type="button"
             onClick={() => xmlInputRef.current?.click()}
@@ -411,19 +488,107 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
             className="px-3 py-2 rounded-lg text-xs font-semibold border border-[var(--line)] bg-white hover:bg-slate-50 text-slate-800 flex items-center gap-1.5 cursor-pointer"
           >
             <i className={`ph ${uploadingXml ? 'ph-spinner animate-spin' : 'ph-file-zip'} text-sm text-amber-600`} />
-            <span>{uploadingXml ? 'Đang giải nén & nhập...' : 'Tải lên lô XML / ZIP'}</span>
+            <span>{uploadingXml ? 'Đang nhập...' : 'Nhập XML / PDF / ZIP'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => excelInputRef.current?.click()}
+            disabled={reconcilingExcel}
+            className="px-3 py-2 rounded-lg text-xs font-bold border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 flex items-center gap-1.5 cursor-pointer"
+          >
+            <i className={`ph ${reconcilingExcel ? 'ph-spinner animate-spin' : 'ph-microsoft-excel-logo'} text-sm`} />
+            <span>{reconcilingExcel ? 'Đang đối chiếu...' : 'Đối chiếu Excel TCT'}</span>
+          </button>
+
+          {direction === 'OUTBOUND' && (
+            <label
+              title="Dùng cho lịch sử T1–T11 chưa có Chốt ca M16: giữ từng tờ cho khách B2B có MST, tự gộp toàn bộ HĐ bán lẻ vãng lai thành 1 dòng tổng hợp/ngày để không nặng Database"
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-[11px] font-semibold border border-emerald-200 bg-white text-emerald-900 cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                checked={groupRetailByDay}
+                onChange={(e) => setGroupRetailByDay(e.target.checked)}
+              />
+              <span>Gộp HĐ bán lẻ theo ngày (125k HĐ)</span>
+            </label>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              if (selectedInvoices.length === 0) {
+                setBanner({ type: 'warn', text: 'Hãy tick chọn ít nhất 1 hóa đơn trong bảng để In gộp A4 nhiều trang.' });
+                return;
+              }
+              setShowBatchPrintModal(true);
+            }}
+            className="px-3 py-2 rounded-lg text-xs font-bold border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 flex items-center gap-1.5 cursor-pointer"
+          >
+            <i className="ph ph-printer text-sm" />
+            <span>In gộp A4 ({selectedInvoices.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowGmailSetupModal(true)}
+            className="px-3 py-2 rounded-lg text-xs font-bold bg-teal-600 text-white hover:bg-teal-700 flex items-center gap-1.5 cursor-pointer"
+          >
+            <i className="ph ph-envelope-simple text-sm" />
+            <span>Gmail tự động (3 cửa lọc)</span>
           </button>
 
           <button
             type="button"
             onClick={handleOpenSyncModal}
-            className="px-3.5 py-2 rounded-lg text-xs font-bold bg-teal-600 text-white hover:bg-teal-700 flex items-center gap-1.5 cursor-pointer"
+            title="Cổng Thuế TCT hiện bật F5 Bot Defense trên API trực tiếp — khuyến nghị dùng Gmail tự động + Đối chiếu Excel TCT"
+            className="px-2.5 py-2 rounded-lg text-xs font-semibold border border-[var(--line)] bg-slate-50 hover:bg-slate-100 text-slate-600 flex items-center gap-1 cursor-pointer"
           >
             <i className="ph ph-arrows-clockwise text-sm" />
-            <span>Đồng bộ Cổng thuế</span>
+            <span>Cổng TCT</span>
           </button>
         </div>
       </div>
+
+      {/* Thẻ tóm tắt kết quả đối chiếu Bảng kê Excel TCT */}
+      {excelSummary && (
+        <div className="p-3.5 rounded-xl bg-amber-50/90 border border-amber-300 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-amber-950 space-y-0.5">
+            <strong className="block">
+              Kết quả đối chiếu Bảng kê Excel ({excelSummary.totalInExcel} hóa đơn
+              {excelSummary.periodRange ? ` • ${excelSummary.periodRange.minDate} → ${excelSummary.periodRange.maxDate}` : ''}):
+            </strong>
+            <div>
+              Đã khớp đủ XML/PDF gốc: <strong>{excelSummary.matchedWithOriginalCount}</strong> •{' '}
+              Mới phát hiện thiếu file gốc (NCC chưa gửi mail):{' '}
+              <strong className="text-rose-700">{excelSummary.missingOriginalCount}</strong> •{' '}
+              Cảnh báo hủy/thay thế: <strong className="text-rose-700">{excelSummary.alertCount || 0}</strong>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {excelSummary.missingOriginalCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyMissingOriginal(true);
+                  setPage(1);
+                }}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-600 text-white hover:bg-amber-700 cursor-pointer"
+              >
+                Lọc ngay các tờ thiếu XML/PDF gốc
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setExcelSummary(null)}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-amber-300 bg-white text-amber-900 cursor-pointer"
+            >
+              Ẩn
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Banner cảnh báo đỏ khi TCT thay đổi trạng thái HĐ đã hạch toán */}
       {(alertCount > 0 || onlyAlerts) && (
@@ -567,6 +732,23 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
             className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[var(--line)]"
           />
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setOnlyMissingOriginal((v) => !v);
+            setPage(1);
+          }}
+          className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+            onlyMissingOriginal
+              ? 'bg-amber-600 text-white border-amber-600'
+              : 'bg-white text-amber-800 border-amber-300 hover:bg-amber-50'
+          }`}
+        >
+          {onlyMissingOriginal
+            ? 'Đang lọc: Thiếu XML/PDF gốc'
+            : `Thiếu file gốc (${missingOriginalOnPage})`}
+        </button>
       </div>
 
       {/* Thanh tác vụ Ghép / Hủy ghép M16 riêng cho chiều OUTBOUND */}
@@ -611,7 +793,14 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
           <table className="w-full text-xs">
             <thead className="bg-slate-50 border-b border-[var(--line)] text-slate-600">
               <tr>
-                {direction === 'OUTBOUND' && <th className="px-3 py-2.5 w-8"></th>}
+                <th className="px-3 py-2.5 w-8 text-center">
+                  <input
+                    type="checkbox"
+                    title="Chọn tất cả trang này để In gộp A4 hoặc Ghép M16"
+                    checked={rows.length > 0 && rows.every((r) => selectedIds.includes(r.id))}
+                    onChange={toggleSelectAllOnPage}
+                  />
+                </th>
                 <th className="text-left px-3 py-2.5">Ký hiệu / Số HĐ</th>
                 <th className="text-left px-3 py-2.5">Ngày HĐ</th>
                 <th className="text-left px-3 py-2.5">{direction === 'INBOUND' ? 'Nhà cung cấp' : 'Người mua'}</th>
@@ -624,14 +813,14 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={direction === 'OUTBOUND' ? 8 : 7} className="p-8 text-center text-slate-500">
+                  <td colSpan={8} className="p-8 text-center text-slate-500">
                     Đang tải kho Hóa đơn Điện tử...
                   </td>
                 </tr>
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={direction === 'OUTBOUND' ? 8 : 7} className="p-8 text-center text-slate-500">
-                    Chưa có hóa đơn điện tử nào trong khoảng ngày đã chọn. Hãy bấm <strong>Đồng bộ Cổng thuế</strong> hoặc <strong>Tải lên lô XML / ZIP</strong>.
+                  <td colSpan={8} className="p-8 text-center text-slate-500">
+                    Chưa có hóa đơn điện tử nào trong khoảng ngày đã chọn. Hãy bấm <strong>Nhập XML / PDF / ZIP</strong>, <strong>Đối chiếu Excel TCT</strong> hoặc cấu hình <strong>Gmail tự động</strong>.
                   </td>
                 </tr>
               ) : (
@@ -639,30 +828,41 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                   const tct = getTctStatusMeta(row.tct_status);
                   const blocked = isTctStatusBlocked(row.tct_status);
                   const acct = ACCT_STATUS_BADGE[row.accounting_status] || ACCT_STATUS_BADGE.UNPOSTED;
+                  const missingOriginal = !row.xml_storage_path && !row.pdf_storage_path;
 
                   return (
                     <tr
                       key={row.id}
                       className={`hover:bg-slate-50/70 ${row.tct_alert_flag ? 'bg-rose-50/50' : ''}`}
                     >
-                      {direction === 'OUTBOUND' && (
-                        <td className="px-3 py-2.5 text-center">
-                          <input
-                            type="checkbox"
-                            checked={selectedIds.includes(row.id)}
-                            onChange={() => toggleSelect(row.id)}
-                            disabled={blocked}
-                          />
-                        </td>
-                      )}
+                      <td className="px-3 py-2.5 text-center">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(row.id)}
+                          onChange={() => toggleSelect(row.id)}
+                        />
+                      </td>
                       <td className="px-3 py-2.5">
                         <div className="font-mono font-bold text-slate-900">
                           {row.invoice_series}/{row.invoice_no}
                         </div>
-                        <div className="text-[10px] text-slate-500 flex items-center gap-1">
+                        <div className="text-[10px] text-slate-500 flex items-center gap-1 flex-wrap mt-0.5">
                           <span>{row.source_type}</span>
                           {row.is_pos_sco && (
                             <span className="px-1 rounded bg-purple-100 text-purple-700 font-semibold">MTT</span>
+                          )}
+                          {missingOriginal ? (
+                            <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-bold">
+                              Thiếu XML/PDF gốc
+                            </span>
+                          ) : row.pdf_storage_path ? (
+                            <span className="px-1.5 py-0.2 rounded bg-teal-100 text-teal-800 font-semibold">
+                              Đủ XML+PDF
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-700 font-semibold">
+                              Có XML gốc
+                            </span>
                           )}
                         </div>
                       </td>
@@ -698,7 +898,14 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                          {row.pdf_storage_path && (
+                            <PrivateAttachmentPreview
+                              storagePath={row.pdf_storage_path}
+                              compact
+                              label="PDF gốc"
+                            />
+                          )}
                           {row.xml_storage_path && (
                             <PrivateAttachmentPreview
                               storagePath={row.xml_storage_path}
@@ -984,6 +1191,84 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
           </div>
         </div>
       )}
+
+      {/* Modal Hướng dẫn cài đặt Gmail tự động 3 cửa lọc cứng */}
+      {showGmailSetupModal && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setShowGmailSetupModal(false)}
+        >
+          <div
+            className="bg-white rounded-xl border border-[var(--line)] shadow-2xl w-full max-w-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <i className="ph ph-envelope-simple text-teal-600 text-lg" />
+                Hút Hóa đơn Gốc (XML + PDF) Tự động 24/7 từ Gmail — 0 đồng
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowGmailSetupModal(false)}
+                className="text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                <i className="ph ph-x text-lg" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-700 max-h-[75vh] overflow-y-auto">
+              <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1">
+                <strong className="block">Bảo vệ tuyệt đối Gmail cá nhân (3 cửa lọc cứng ngay trên máy chủ Google):</strong>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  <li><strong>Cửa 1:</strong> Chỉ xét thư có đính kèm <code>.xml</code> hoặc <code>.zip</code> chứa <code>.xml</code>. Toàn bộ sao kê ngân hàng, sao kê cá nhân, phiếu xuất kho, file PDF lẻ bị bỏ qua 100%.</li>
+                  <li><strong>Cửa 2:</strong> Bắt buộc XML có thẻ chuẩn NĐ 123 (<code>&lt;HDon&gt;</code> &amp; <code>&lt;DLHDon&gt;</code>).</li>
+                  <li><strong>Cửa 3:</strong> Bắt buộc khớp đúng MST công ty (<code>{systemConfig?.companyLegal?.taxCode || '0317729257'}</code>) trong thẻ Người mua hoặc Người bán — loại sạch hóa đơn cá nhân.</li>
+                </ul>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="font-bold text-slate-900">3 bước cài đặt 1 lần duy nhất (chạy tự động mỗi 10 phút kể cả khi tắt máy):</div>
+                <ol className="list-decimal pl-4 space-y-1.5">
+                  <li>
+                    Deploy Edge Function <code>invoice-email-ingest</code> (tắt JWT) và thêm 2 Secrets trên Supabase Dashboard:
+                    <code className="block mt-1 p-2 rounded bg-slate-100 font-mono text-[11px]">
+                      INVOICE_INGEST_SECRET = &lt;chuỗi bí mật ≥ 32 ký tự&gt;{'\n'}
+                      INVOICE_INGEST_TAX_CODE = {systemConfig?.companyLegal?.taxCode || '0317729257'}
+                    </code>
+                  </li>
+                  <li>
+                    Mở <strong>script.google.com</strong> bằng Gmail nhận hóa đơn → tạo dự án mới → dán toàn bộ mã nguồn từ tệp{' '}
+                    <code>tools/gmail-invoice-sync/Code.gs</code> trong dự án ERP và điền đúng <code>INGEST_SECRET</code>.
+                  </li>
+                  <li>
+                    Chạy thử hàm <code>dongBoHoaDonTuGmail</code>, sau đó chạy 1 lần hàm <code>caiDatTuDongMoi10Phut</code> để kích hoạt tự động 24/7.
+                  </li>
+                </ol>
+              </div>
+
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+                <strong>Chốt chặn chống sót 100%:</strong> Cuối tuần/cuối tháng chỉ cần vào <code>hoadondientu.gdt.gov.vn</code> bấm 1 nút <strong>Xuất Excel</strong> rồi kéo vào nút <strong>Đối chiếu Excel TCT</strong> ngay trên thanh công cụ — ERP sẽ tự chỉ đích danh từng tờ hóa đơn mà NCC quên gửi mail!
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-[var(--line)] bg-[var(--surface-2)] flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowGmailSetupModal(false)}
+                className="px-4 py-2 rounded-lg text-xs font-bold bg-teal-600 text-white hover:bg-teal-700 cursor-pointer"
+              >
+                Đã hiểu
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal In gộp hàng loạt A4 nhiều trang chuẩn NĐ123 */}
+      <GdtBatchPrintModal
+        isOpen={showBatchPrintModal}
+        onClose={() => setShowBatchPrintModal(false)}
+        invoices={selectedInvoices}
+        direction={direction}
+      />
 
       {/* Drawer Hạch toán 1-chạm kiểu MISA */}
       {postingInvoice && (

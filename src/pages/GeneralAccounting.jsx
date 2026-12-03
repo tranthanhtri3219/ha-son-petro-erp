@@ -3487,60 +3487,116 @@ export default function GeneralAccounting({ setActiveTab }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {stations.map((st) => {
-                    const stLiters = st.id === 1 ? 5549.44 : 1446.28;
-                    const totalL = 5549.44 + 1446.28;
-                    const stRev = stLiters * 20500;
-                    const totalR = totalL * 20500;
-                    const ratio = allocMethod === 'LITERS' ? stLiters / totalL : stRev / totalR;
-                    const totalOfficeExp = 185000000;
-                    const allocAmt = Math.round(totalOfficeExp * ratio);
+                  {(() => {
+                    const monthPrefix = String(periodMonth || '').slice(0, 7);
+                    const inPeriod = (dt) => !monthPrefix || String(dt || '').startsWith(monthPrefix);
+                    const realOfficeExp = (allJournalEntries || [])
+                      .filter(
+                        (je) =>
+                          inPeriod(je.entry_date || je.date) &&
+                          (je.status || 'POSTED') === 'POSTED' &&
+                          (!je.station_id ||
+                            je.station_code === 'VP' ||
+                            je.station_code === 'VAN_PHONG') &&
+                          (String(je.debit_account || '').startsWith('642') ||
+                            String(je.debit_account || '').startsWith('635')) &&
+                          String(je.credit_account || '') !== '642.VP'
+                      )
+                      .reduce((sum, je) => sum + Number(je.amount || 0), 0);
+
+                    const stationStats = (stations || []).map((st) => {
+                      const stShifts = (shiftLogs || []).filter(
+                        (s) => String(s.station_id) === String(st.id) && inPeriod(s.shift_date || s.date)
+                      );
+                      const stLiters = stShifts.reduce((sum, sh) => {
+                        const fromMeters = (sh.pump_meters || []).reduce(
+                          (ps, pm) => ps + Number(pm.liters_sold ?? pm.volume ?? 0),
+                          0
+                        );
+                        return sum + (fromMeters > 0 ? fromMeters : Number(sh.total_liters || 0));
+                      }, 0);
+                      const stRevFromLedger = (allJournalEntries || [])
+                        .filter(
+                          (je) =>
+                            inPeriod(je.entry_date || je.date) &&
+                            (je.status || 'POSTED') === 'POSTED' &&
+                            String(je.station_id || '') === String(st.id) &&
+                            String(je.credit_account || '').startsWith('511')
+                        )
+                        .reduce((sum, je) => sum + Number(je.amount || 0), 0);
+                      const stRevFromShift = stShifts.reduce((sum, sh) => sum + Number(sh.total_revenue || 0), 0);
+                      return {
+                        st,
+                        stLiters,
+                        stRev: stRevFromLedger > 0 ? stRevFromLedger : stRevFromShift,
+                      };
+                    });
+
+                    const totalL = stationStats.reduce((s, x) => s + x.stLiters, 0);
+                    const totalR = stationStats.reduce((s, x) => s + x.stRev, 0);
+                    const activeCount = Math.max(1, stationStats.length);
 
                     return (
-                      <tr key={st.id} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="p-3">
-                          <span className="font-bold text-slate-900">{st.station_code}</span>
-                          <span className="block text-[11px] text-slate-500">{st.station_name}</span>
-                        </td>
-                        <td className="p-3 text-right tabular-nums font-semibold text-slate-800">
-                          {new Intl.NumberFormat('vi-VN').format(stLiters)} L
-                        </td>
-                        <td className="p-3 text-right tabular-nums font-semibold text-slate-800">{formatVND(stRev)} ₫</td>
-                        <td className="p-3 text-center tabular-nums font-bold">
-                          <span className="px-2 py-0.5 rounded-[var(--radius-sm)] font-bold bg-[var(--teal-soft)] text-[var(--teal)] border border-[var(--teal)]/30">
-                            {(ratio * 100).toFixed(1)}%
-                          </span>
-                        </td>
-                        <td className="p-3 text-right tabular-nums font-bold text-slate-900">
-                          {formatVND(allocAmt)} ₫
-                        </td>
-                        <td className="p-3 font-mono text-[11px]">
-                          <span className="text-teal-700 font-bold">Nợ TK 642.{st.station_code}</span> /{' '}
-                          <span className="text-slate-600">Có TK 642.VP</span> ({formatVND(allocAmt)} ₫)
-                        </td>
-                      </tr>
+                      <>
+                        {stationStats.map(({ st, stLiters, stRev }) => {
+                          const ratio =
+                            allocMethod === 'LITERS'
+                              ? totalL > 0
+                                ? stLiters / totalL
+                                : 1 / activeCount
+                              : totalR > 0
+                                ? stRev / totalR
+                                : 1 / activeCount;
+                          const allocAmt = Math.round(realOfficeExp * ratio);
+
+                          return (
+                            <tr key={st.id} className="hover:bg-slate-50/70 transition-colors">
+                              <td className="p-3">
+                                <span className="font-bold text-slate-900">{st.station_code}</span>
+                                <span className="block text-[11px] text-slate-500">{st.station_name}</span>
+                              </td>
+                              <td className="p-3 text-right tabular-nums font-semibold text-slate-800">
+                                {new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(stLiters)} L
+                              </td>
+                              <td className="p-3 text-right tabular-nums font-semibold text-slate-800">{formatVND(stRev)} ₫</td>
+                              <td className="p-3 text-center tabular-nums font-bold">
+                                <span className="px-2 py-0.5 rounded-[var(--radius-sm)] font-bold bg-[var(--teal-soft)] text-[var(--teal)] border border-[var(--teal)]/30">
+                                  {(ratio * 100).toFixed(1)}%
+                                </span>
+                              </td>
+                              <td className="p-3 text-right tabular-nums font-bold text-slate-900">
+                                {formatVND(allocAmt)} ₫
+                              </td>
+                              <td className="p-3 font-mono text-[11px]">
+                                <span className="text-teal-700 font-bold">Nợ TK 642.{st.station_code}</span> /{' '}
+                                <span className="text-slate-600">Có TK 642.VP</span> ({formatVND(allocAmt)} ₫)
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        <tr className="bg-slate-100/80 font-bold border-t-2 border-slate-300 text-slate-900">
+                          <td className="p-3 tracking-wider text-xs">
+                            TỔNG CỘNG PHÂN BỔ VP (KỲ {monthPrefix || 'TẤT CẢ'})
+                          </td>
+                          <td className="p-3 text-right tabular-nums font-bold text-slate-900">
+                            {new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(totalL)} L
+                          </td>
+                          <td className="p-3 text-right tabular-nums font-bold text-slate-900">
+                            {formatVND(totalR)} ₫
+                          </td>
+                          <td className="p-3 text-center tabular-nums font-bold text-[var(--teal)]">
+                            {stationStats.length > 0 ? '100.0%' : '0.0%'}
+                          </td>
+                          <td className="p-3 text-right tabular-nums font-bold text-teal-900 text-sm">
+                            {formatVND(realOfficeExp)} ₫
+                          </td>
+                          <td className="p-3 text-xs text-slate-500 italic font-normal">
+                            Tổng hợp thực tế từ Sổ cái TT99 (TK 642/635 khối Văn phòng)
+                          </td>
+                        </tr>
+                      </>
                     );
-                  })}
-                  <tr className="bg-slate-100/80 font-bold border-t-2 border-slate-300 text-slate-900">
-                    <td className="p-3  tracking-wider text-xs">
-                      TỔNG CỘNG PHÂN BỔ VP
-                    </td>
-                    <td className="p-3 text-right tabular-nums font-bold text-slate-900">
-                      {new Intl.NumberFormat('vi-VN').format(5549.44 + 1446.28)} L
-                    </td>
-                    <td className="p-3 text-right tabular-nums font-bold text-slate-900">
-                      {formatVND((5549.44 + 1446.28) * 20500)} ₫
-                    </td>
-                    <td className="p-3 text-center tabular-nums font-bold text-[var(--teal)]">
-                      100.0%
-                    </td>
-                    <td className="p-3 text-right tabular-nums font-bold text-teal-900 text-sm">
-                      185.000.000 ₫
-                    </td>
-                    <td className="p-3 text-xs text-slate-500 italic font-normal">
-                      Kết chuyển chi phí quản lý VP (TK 642) về từng cửa hàng
-                    </td>
-                  </tr>
+                  })()}
                 </tbody>
               </table>
             </div>

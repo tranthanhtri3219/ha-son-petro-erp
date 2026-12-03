@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useData } from '../contexts/DataContext';
 import { sameStationId } from '../services/stationInfrastructureService';
+import { getCurrentMonthVN } from '../utils/vnDate';
 import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import PrintWatermark from '../components/PrintWatermark';
 
@@ -12,13 +13,13 @@ const FUEL_LABELS = {
 
 export default function InventoryPnL({ setActiveTab }) {
   const {
-    stations,
-    tankLogs,
-    inventoryBatches,
-    lubeInventory,
-    internalSupplyLogs,
-    currentRetailPrices,
-    allRequests,
+    stations = [],
+    tankLogs = [],
+    inventoryBatches = [],
+    lubeInventory = [],
+    internalSupplyLogs = [],
+    currentRetailPrices = {},
+    allRequests = [],
     allJournalEntries = [],
     officeCostAllocationConfig,
     runOfficeCostAllocation,
@@ -27,9 +28,11 @@ export default function InventoryPnL({ setActiveTab }) {
 
   const [subTab, setSubTab] = useState('FUEL_PNL'); // FUEL_PNL, LUBE_XNT, CPNB_XNT
   const [stationFilter, setStationFilter] = useState('ALL');
+  const [periodMonth, setPeriodMonth] = useState(() => getCurrentMonthVN()); // 'YYYY-MM' | 'ALL'
   const [allocationMethod, setAllocationMethod] = useState(
-    officeCostAllocationConfig?.method || 'LITERS'
-  ); // 'LITERS' | 'REVENUE'
+    officeCostAllocationConfig?.method || 'REVENUE'
+  ); // 'LITERS' | 'REVENUE' | 'CUSTOM_PCT'
+  const [customAllocPct, setCustomAllocPct] = useState({});
   const [showLubeImportModal, setShowLubeImportModal] = useState(false);
   const [lubeImportForm, setLubeImportForm] = useState({ lube_id: 1, add_qty: 10 });
 
@@ -120,94 +123,180 @@ export default function InventoryPnL({ setActiveTab }) {
     );
   }, [lubeInventory]);
 
-  // 4. Tổng chi phí văn phòng cần phân bổ về các trạm
-  const totalOfficeCost = useMemo(() => {
-    let cost = 185000000;
-    const vpEntries = allJournalEntries.filter(
-      (je) =>
-        (je.station_code === 'VP' || je.station_code === 'VAN_PHONG') &&
-        (je.debit_account?.startsWith('642') || je.debit_account?.startsWith('635'))
-    );
-    if (vpEntries.length > 0) {
-      const sum = vpEntries.reduce((s, e) => s + Number(e.amount || 0), 0);
-      if (sum > cost) cost = sum;
-    }
-    return cost;
-  }, [allJournalEntries]);
+  const inSelectedPeriod = (rawDate) => {
+    if (!periodMonth || periodMonth === 'ALL') return true;
+    return String(rawDate || '').startsWith(periodMonth);
+  };
 
-  // Tổng sản lượng lít và doanh thu toàn hệ thống để làm mẫu số tính tỷ lệ phân bổ
+  // 4. Tổng chi phí văn phòng thực tế từ Sổ cái TT99 trong kỳ (0 số mặc định ảo)
+  const totalOfficeCost = useMemo(() => {
+    return (allJournalEntries || [])
+      .filter((je) => {
+        if (!inSelectedPeriod(je.entry_date || je.date)) return false;
+        if ((je.status || 'POSTED') !== 'POSTED') return false;
+        const isOffice =
+          !je.station_id ||
+          je.station_code === 'VP' ||
+          je.station_code === 'VAN_PHONG';
+        const debit = String(je.debit_account || '');
+        const credit = String(je.credit_account || '');
+        return (
+          isOffice &&
+          (debit.startsWith('642') || debit.startsWith('635')) &&
+          credit !== '642.VP'
+        );
+      })
+      .reduce((sum, je) => sum + Number(je.amount || 0), 0);
+  }, [allJournalEntries, periodMonth]);
+
+  // Tổng hợp số liệu Sổ cái TT99 theo từng cửa hàng trong kỳ (511, 521, 632, 641)
+  const stationBaseMetrics = useMemo(() => {
+    const map = new Map();
+    (stations || []).forEach((st) => {
+      const stInv = inventoryRows.filter((r) => sameStationId(r.station_id, st.id));
+      const soldLiters = stInv.reduce((s, r) => s + Number(r.egas_sold_liters || 0), 0);
+      const opsRevenue = stInv.reduce((s, r) => s + Number(r.salesRevenue || 0), 0);
+      const opsCogs = stInv.reduce((s, r) => s + Number(r.cogsValue || 0), 0);
+      const tankLossCost = stInv.reduce((s, r) => s + Number(r.lossValue || 0), 0);
+
+      const stEntries = (allJournalEntries || []).filter(
+        (je) =>
+          inSelectedPeriod(je.entry_date || je.date) &&
+          (je.status || 'POSTED') === 'POSTED' &&
+          (sameStationId(je.station_id, st.id) ||
+            (st.station_code && je.station_code === st.station_code))
+      );
+
+      const ledgerRevenue =
+        stEntries
+          .filter((je) => String(je.credit_account || '').startsWith('511'))
+          .reduce((s, je) => s + Number(je.amount || 0), 0) -
+        stEntries
+          .filter((je) => String(je.debit_account || '').startsWith('521'))
+          .reduce((s, je) => s + Number(je.amount || 0), 0);
+
+      const ledgerCogs = stEntries
+        .filter((je) => String(je.debit_account || '').startsWith('632'))
+        .reduce((s, je) => s + Number(je.amount || 0), 0);
+
+      const ledger641Opex = stEntries
+        .filter((je) => String(je.debit_account || '').startsWith('641'))
+        .reduce((s, je) => s + Number(je.amount || 0), 0);
+
+      const approvedOpexRequests = (allRequests || []).filter(
+        (req) =>
+          req.status === 'APPROVED' &&
+          sameStationId(req.station_id, st.id) &&
+          inSelectedPeriod(req.created_at || req.date) &&
+          !String(req.title || '').toLowerCase().includes('thanh toán nhập')
+      );
+      const approvedOpex = approvedOpexRequests.reduce((s, req) => s + Number(req.amount || 0), 0);
+
+      const revenue = ledgerRevenue > 0 ? ledgerRevenue : opsRevenue;
+      const cogs = ledgerCogs > 0 ? ledgerCogs : opsCogs;
+      const directStationOpex = ledger641Opex > 0 ? ledger641Opex : tankLossCost + approvedOpex;
+
+      map.set(String(st.id), {
+        soldLiters,
+        revenue,
+        cogs,
+        tankLossCost,
+        ledger641Opex,
+        approvedOpex,
+        approvedOpexCount: approvedOpexRequests.length,
+        directStationOpex,
+        dataSource: ledgerRevenue > 0 || ledger641Opex > 0 ? 'Sổ cái TT99' : 'Vận hành / Chưa phát sinh',
+      });
+    });
+    return map;
+  }, [stations, inventoryRows, allJournalEntries, allRequests, periodMonth]);
+
+  // Tổng sản lượng lít, doanh thu & % tùy chỉnh toàn hệ thống để làm mẫu số phân bổ VP
   const systemTotals = useMemo(() => {
     let allLiters = 0;
     let allRevenue = 0;
-    stations.forEach((st) => {
-      const stInv = inventoryRows.filter((r) => sameStationId(r.station_id, st.id));
-      allLiters += stInv.reduce((s, r) => s + Number(r.egas_sold_liters || 0), 0);
-      allRevenue += stInv.reduce((s, r) => s + Number(r.salesRevenue || 0), 0);
+    let allCustomPct = 0;
+    (stations || []).forEach((st) => {
+      const m = stationBaseMetrics.get(String(st.id));
+      allLiters += Number(m?.soldLiters || 0);
+      allRevenue += Number(m?.revenue || 0);
+      allCustomPct += Math.max(0, Number(customAllocPct[String(st.id)] ?? 0));
     });
     return {
-      allLiters: Math.max(1, allLiters),
-      allRevenue: Math.max(1, allRevenue),
+      allLiters,
+      allRevenue,
+      allCustomPct,
     };
-  }, [stations, inventoryRows]);
+  }, [stations, stationBaseMetrics, customAllocPct]);
 
-  // 5. Báo cáo Lãi / Lỗ (P&L) theo từng Trạm xăng có Phân bổ Chi phí Văn phòng
+  // 5. Báo cáo Lãi / Lỗ (P&L) Quản trị theo từng Cửa hàng (2 tầng: Trước VP & Sau phân bổ VP)
   const stationPnLRows = useMemo(() => {
-    return stations
+    const activeStationCount = Math.max(1, (stations || []).length);
+    return (stations || [])
       .filter((st) => stationFilter === 'ALL' || sameStationId(st.id, stationFilter))
       .map((st) => {
-        const stInv = inventoryRows.filter((r) => sameStationId(r.station_id, st.id));
+        const m = stationBaseMetrics.get(String(st.id)) || {
+          soldLiters: 0,
+          revenue: 0,
+          cogs: 0,
+          tankLossCost: 0,
+          ledger641Opex: 0,
+          approvedOpex: 0,
+          approvedOpexCount: 0,
+          directStationOpex: 0,
+          dataSource: 'Chưa phát sinh',
+        };
 
-        const soldLiters = stInv.reduce((s, r) => s + Number(r.egas_sold_liters || 0), 0);
-        const revenue = stInv.reduce((s, r) => s + r.salesRevenue, 0);
-        const cogs = stInv.reduce((s, r) => s + r.cogsValue, 0);
-        const grossProfit = revenue - cogs;
-        const tankLossCost = stInv.reduce((s, r) => s + r.lossValue, 0);
+        const grossProfit = m.revenue - m.cogs;
+        const stationOperatingProfit = grossProfit - m.directStationOpex;
 
-        const approvedOpexRequests = allRequests.filter(
-          (req) =>
-            req.status === 'APPROVED' &&
-            sameStationId(req.station_id, st.id) &&
-            !req.title.toLowerCase().includes('thanh toán nhập')
-        );
-
-        const approvedOpex = approvedOpexRequests.reduce(
-          (s, req) => s + Number(req.amount || 0),
-          0
-        );
-
-        const directStationOpex = tankLossCost + approvedOpex;
-
-        // Phân bổ chi phí văn phòng (TK 642, 635)
-        const allocRatio =
-          allocationMethod === 'LITERS'
-            ? soldLiters / systemTotals.allLiters
-            : revenue / systemTotals.allRevenue;
+        // Phân bổ chi phí văn phòng (TK 642, 635) theo Lít / Doanh thu / % tùy chỉnh
+        let allocRatio = 0;
+        if (allocationMethod === 'CUSTOM_PCT') {
+          const rawPct = Math.max(0, Number(customAllocPct[String(st.id)] ?? 0));
+          allocRatio = systemTotals.allCustomPct > 0 ? rawPct / systemTotals.allCustomPct : 1 / activeStationCount;
+        } else if (allocationMethod === 'LITERS') {
+          allocRatio =
+            systemTotals.allLiters > 0
+              ? m.soldLiters / systemTotals.allLiters
+              : systemTotals.allRevenue > 0
+                ? m.revenue / systemTotals.allRevenue
+                : 1 / activeStationCount;
+        } else {
+          allocRatio =
+            systemTotals.allRevenue > 0
+              ? m.revenue / systemTotals.allRevenue
+              : systemTotals.allLiters > 0
+                ? m.soldLiters / systemTotals.allLiters
+                : 1 / activeStationCount;
+        }
 
         const allocatedOfficeCost = Math.round(totalOfficeCost * allocRatio);
-
-        // Lợi nhuận ròng thực tế từng trạm (Net Profit)
-        const netProfit = grossProfit - directStationOpex - allocatedOfficeCost;
-        const profitPerLiter = soldLiters > 0 ? Math.round(netProfit / soldLiters) : 0;
+        const netProfit = stationOperatingProfit - allocatedOfficeCost;
+        const profitPerLiter = m.soldLiters > 0 ? Math.round(netProfit / m.soldLiters) : 0;
 
         return {
           station_id: st.id,
           station_code: st.station_code,
           station_name: st.station_name,
-          soldLiters,
-          revenue,
-          cogs,
+          soldLiters: m.soldLiters,
+          revenue: m.revenue,
+          cogs: m.cogs,
           grossProfit,
-          tankLossCost,
-          approvedOpex,
-          directStationOpex,
+          tankLossCost: m.tankLossCost,
+          ledger641Opex: m.ledger641Opex,
+          approvedOpex: m.approvedOpex,
+          directStationOpex: m.directStationOpex,
+          stationOperatingProfit,
           allocRatio,
           allocatedOfficeCost,
-          approvedOpexCount: approvedOpexRequests.length,
+          approvedOpexCount: m.approvedOpexCount,
+          dataSource: m.dataSource,
           netProfit,
           profitPerLiter,
         };
       });
-  }, [stations, stationFilter, inventoryRows, allRequests, allocationMethod, totalOfficeCost, systemTotals]);
+  }, [stations, stationFilter, stationBaseMetrics, allocationMethod, customAllocPct, totalOfficeCost, systemTotals]);
 
   const totalSummary = useMemo(() => {
     return stationPnLRows.reduce(
@@ -219,6 +308,7 @@ export default function InventoryPnL({ setActiveTab }) {
         acc.tankLossCost += row.tankLossCost;
         acc.approvedOpex += row.approvedOpex;
         acc.directStationOpex += row.directStationOpex;
+        acc.stationOperatingProfit += row.stationOperatingProfit;
         acc.allocatedOfficeCost += row.allocatedOfficeCost;
         acc.netProfit += row.netProfit;
         return acc;
@@ -231,6 +321,7 @@ export default function InventoryPnL({ setActiveTab }) {
         tankLossCost: 0,
         approvedOpex: 0,
         directStationOpex: 0,
+        stationOperatingProfit: 0,
         allocatedOfficeCost: 0,
         netProfit: 0,
       }
@@ -414,34 +505,95 @@ export default function InventoryPnL({ setActiveTab }) {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-gray-700">Tiêu chí phân bổ:</span>
-              <div className="inline-flex rounded-lg border border-[var(--teal)]/30 bg-white p-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="font-semibold text-gray-700">Kỳ:</span>
+                <input
+                  type="month"
+                  value={periodMonth === 'ALL' ? '' : periodMonth}
+                  onChange={(e) => setPeriodMonth(e.target.value || 'ALL')}
+                  className="px-2 py-1 border border-[var(--teal)]/30 bg-white rounded-lg text-xs font-semibold"
+                />
+                <button
+                  type="button"
+                  onClick={() => setPeriodMonth(periodMonth === 'ALL' ? getCurrentMonthVN() : 'ALL')}
+                  className={`px-2.5 py-1.5 rounded-lg font-bold text-xs border cursor-pointer ${
+                    periodMonth === 'ALL'
+                      ? 'bg-slate-800 text-white border-slate-800'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  Cả năm
+                </button>
+              </div>
+
+              <span className="font-semibold text-gray-700">Phân bổ VP:</span>
+              <div className="inline-flex rounded-lg border border-[var(--teal)]/30 bg-white p-0.5 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setAllocationMethod('LITERS')}
-                  className={`px-3 py-1.5 rounded-md font-bold text-xs flex items-center gap-1.5 transition-all ${
+                  className={`px-2.5 py-1.5 rounded-md font-bold text-xs flex items-center gap-1 transition-all cursor-pointer ${
                     allocationMethod === 'LITERS'
                       ? 'bg-[var(--teal)] text-white'
                       : 'text-gray-700 hover:text-gray-900 hover:bg-gray-50'
                   }`}
                 >
-                  <i className="ph ph-gas-pump"></i> (A) Theo Tỷ Trọng Sản Lượng Lít
+                  <i className="ph ph-gas-pump"></i> Theo Lít
                 </button>
                 <button
                   type="button"
                   onClick={() => setAllocationMethod('REVENUE')}
-                  className={`px-3 py-1.5 rounded-md font-bold text-xs flex items-center gap-1.5 transition-all ${
+                  className={`px-2.5 py-1.5 rounded-md font-bold text-xs flex items-center gap-1 transition-all cursor-pointer ${
                     allocationMethod === 'REVENUE'
                       ? 'bg-[var(--teal)] text-white'
                       : 'text-gray-700 hover:text-gray-900 hover:bg-gray-50'
                   }`}
                 >
-                  <i className="ph ph-currency-circle-dollar"></i> (B) Theo Tỷ Trọng Doanh Thu
+                  <i className="ph ph-currency-circle-dollar"></i> Theo Doanh Thu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllocationMethod('CUSTOM_PCT')}
+                  className={`px-2.5 py-1.5 rounded-md font-bold text-xs flex items-center gap-1 transition-all cursor-pointer ${
+                    allocationMethod === 'CUSTOM_PCT'
+                      ? 'bg-[var(--teal)] text-white'
+                      : 'text-gray-700 hover:text-gray-900 hover:bg-gray-50'
+                  }`}
+                >
+                  <i className="ph ph-sliders"></i> % Tùy Chỉnh
                 </button>
               </div>
             </div>
           </div>
+
+          {allocationMethod === 'CUSTOM_PCT' && stations.length > 0 && (
+            <div className="bg-white border border-[var(--teal)]/30 rounded-xl p-3 flex flex-wrap items-center gap-3 text-xs print:hidden">
+              <span className="font-bold text-slate-800">Tỷ lệ % chịu Chi phí Văn phòng từng cửa hàng:</span>
+              {stations.map((st) => (
+                <label key={st.id} className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1">
+                  <span className="font-semibold text-slate-700">{st.station_code}:</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={customAllocPct[String(st.id)] ?? Math.round(100 / Math.max(1, stations.length))}
+                    onChange={(e) =>
+                      setCustomAllocPct((prev) => ({
+                        ...prev,
+                        [String(st.id)]: Number(e.target.value || 0),
+                      }))
+                    }
+                    className="w-14 px-1.5 py-0.5 border border-slate-300 rounded text-right font-bold"
+                  />
+                  <span className="text-slate-500">%</span>
+                </label>
+              ))}
+              <span className="text-[11px] text-slate-500 italic">
+                (Hệ thống tự chuẩn hóa theo tổng 100% — tiện dùng khi CH02 mới khai trương)
+              </span>
+            </div>
+          )}
 
           <div id="printable-pnl-report" className="bg-white border border-gray-100 rounded-xl overflow-hidden print: print:border-none print:p-0 print:m-0 print:rounded-none relative">
             {/* Watermark in chìm bảo mật */}
@@ -495,10 +647,11 @@ export default function InventoryPnL({ setActiveTab }) {
                     <th className="px-3 py-3 font-semibold text-right tabular-nums print:p-2 print:border print:border-gray-300">Doanh Thu Thuần</th>
                     <th className="px-3 py-3 font-semibold text-right tabular-nums print:p-2 print:border print:border-gray-300">Giá Vốn (632)</th>
                     <th className="px-3 py-3 font-semibold text-right tabular-nums text-[var(--teal)] print:p-2 print:border print:border-gray-300 print:text-black">Lãi Gộp</th>
-                    <th className="px-3 py-3 font-semibold text-right tabular-nums text-amber-700 print:p-2 print:border print:border-gray-300 print:text-black">Chi Phí Trực Tiếp (641)</th>
+                    <th className="px-3 py-3 font-semibold text-right tabular-nums text-amber-700 print:p-2 print:border print:border-gray-300 print:text-black">CP Trực Tiếp (641)</th>
+                    <th className="px-3 py-3 font-semibold text-right tabular-nums text-indigo-700 print:p-2 print:border print:border-gray-300 print:text-black">Lãi Cửa Hàng (Trước VP)</th>
                     <th className="px-3 py-3 font-semibold text-center tabular-nums text-[var(--teal)] print:p-2 print:border print:border-gray-300 print:text-black">Tỷ Trọng (%)</th>
                     <th className="px-3 py-3 font-semibold text-right tabular-nums text-[var(--teal)] print:p-2 print:border print:border-gray-300 print:text-black">CP Văn Phòng Phân Bổ</th>
-                    <th className="px-4 py-3 font-semibold text-right tabular-nums text-emerald-700 print:p-2 print:border print:border-gray-300 print:text-black">Lãi Ròng (Net Profit)</th>
+                    <th className="px-4 py-3 font-semibold text-right tabular-nums text-emerald-700 print:p-2 print:border print:border-gray-300 print:text-black">Lãi Ròng (Sau VP)</th>
                     <th className="px-3 py-3 font-semibold text-right tabular-nums print:p-2 print:border print:border-gray-300">Lãi/Lít</th>
                   </tr>
                 </thead>
@@ -508,18 +661,24 @@ export default function InventoryPnL({ setActiveTab }) {
                       <td className="px-4 py-3.5 print:p-2 print:border print:border-gray-300">
                         <div className="font-bold text-gray-900">{row.station_code}</div>
                         <div className="text-[11px] text-gray-500 print:text-gray-700">{row.station_name}</div>
+                        <div className="text-[10px] text-slate-400 print:hidden">{row.dataSource}</div>
                       </td>
                       <td className="px-3 py-3.5 text-right font-semibold tabular-nums print:p-2 print:border print:border-gray-300">{formatLiters(row.soldLiters)} L</td>
                       <td className="px-3 py-3.5 text-right font-semibold tabular-nums print:p-2 print:border print:border-gray-300">{formatVND(row.revenue)} ₫</td>
                       <td className="px-3 py-3.5 text-right text-gray-600 tabular-nums print:p-2 print:border print:border-gray-300 print:text-black">{formatVND(row.cogs)} ₫</td>
                       <td className="px-3 py-3.5 text-right font-bold text-[var(--teal)] tabular-nums print:p-2 print:border print:border-gray-300 print:text-black">
-                        +{formatVND(row.grossProfit)} ₫
+                        {row.grossProfit >= 0 ? `+${formatVND(row.grossProfit)}` : `-${formatVND(Math.abs(row.grossProfit))}`} ₫
                       </td>
                       <td className="px-3 py-3.5 text-right text-amber-800 tabular-nums print:p-2 print:border print:border-gray-300 print:text-black">
                         -{formatVND(row.directStationOpex)} ₫
                         <span className="block text-[10px] text-gray-400 print:text-gray-600">
-                          (OPEX: {formatVND(row.approvedOpex)} + Hao hụt: {formatVND(row.tankLossCost)})
+                          {row.ledger641Opex > 0
+                            ? `Sổ cái TK 641`
+                            : `(OPEX: ${formatVND(row.approvedOpex)} + Hao hụt: ${formatVND(row.tankLossCost)})`}
                         </span>
+                      </td>
+                      <td className={`px-3 py-3.5 text-right font-bold tabular-nums print:p-2 print:border print:border-gray-300 print:text-black ${row.stationOperatingProfit >= 0 ? 'text-indigo-700' : 'text-rose-700'}`}>
+                        {row.stationOperatingProfit >= 0 ? `+${formatVND(row.stationOperatingProfit)}` : `-${formatVND(Math.abs(row.stationOperatingProfit))}`} ₫
                       </td>
                       <td className="px-3 py-3.5 text-center font-bold text-[var(--teal)] tabular-nums print:p-2 print:border print:border-gray-300 print:text-black">
                         <span className="px-2 py-0.5 rounded bg-[var(--teal-soft)] border border-[var(--teal)]/30 print:border-none print:bg-transparent print:p-0">
@@ -529,7 +688,7 @@ export default function InventoryPnL({ setActiveTab }) {
                       <td className="px-3 py-3.5 text-right font-semibold text-[var(--teal)] tabular-nums print:p-2 print:border print:border-gray-300 print:text-black">
                         -{formatVND(row.allocatedOfficeCost)} ₫
                       </td>
-                      <td className="px-4 py-3.5 text-right font-bold text-base text-emerald-700 tabular-nums print:p-2 print:border print:border-gray-300 print:text-black print:text-xs">
+                      <td className={`px-4 py-3.5 text-right font-bold text-base tabular-nums print:p-2 print:border print:border-gray-300 print:text-black print:text-xs ${row.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
                         {row.netProfit >= 0 ? `+${formatVND(row.netProfit)}` : `-${formatVND(Math.abs(row.netProfit))}`} ₫
                       </td>
                       <td className="px-3 py-3.5 text-right font-semibold text-gray-700 tabular-nums print:p-2 print:border print:border-gray-300 print:text-black">
@@ -544,8 +703,13 @@ export default function InventoryPnL({ setActiveTab }) {
                     <td className="px-3 py-3 text-right tabular-nums print:p-2 print:border print:border-gray-300">{formatLiters(totalSummary.soldLiters)} L</td>
                     <td className="px-3 py-3 text-right tabular-nums print:p-2 print:border print:border-gray-300">{formatVND(totalSummary.revenue)} ₫</td>
                     <td className="px-3 py-3 text-right tabular-nums print:p-2 print:border print:border-gray-300">{formatVND(totalSummary.cogs)} ₫</td>
-                    <td className="px-3 py-3 text-right tabular-nums text-[var(--teal)] print:text-black print:p-2 print:border print:border-gray-300">+{formatVND(totalSummary.grossProfit)} ₫</td>
+                    <td className="px-3 py-3 text-right tabular-nums text-[var(--teal)] print:text-black print:p-2 print:border print:border-gray-300">
+                      {totalSummary.grossProfit >= 0 ? `+${formatVND(totalSummary.grossProfit)}` : `-${formatVND(Math.abs(totalSummary.grossProfit))}`} ₫
+                    </td>
                     <td className="px-3 py-3 text-right tabular-nums text-amber-800 print:text-black print:p-2 print:border print:border-gray-300">-{formatVND(totalSummary.directStationOpex)} ₫</td>
+                    <td className="px-3 py-3 text-right tabular-nums text-indigo-700 print:text-black print:p-2 print:border print:border-gray-300">
+                      {totalSummary.stationOperatingProfit >= 0 ? `+${formatVND(totalSummary.stationOperatingProfit)}` : `-${formatVND(Math.abs(totalSummary.stationOperatingProfit))}`} ₫
+                    </td>
                     <td className="px-3 py-3 text-center tabular-nums text-[var(--teal)] print:text-black print:p-2 print:border print:border-gray-300">100.0%</td>
                     <td className="px-3 py-3 text-right tabular-nums text-[var(--teal)] print:text-black print:p-2 print:border print:border-gray-300">-{formatVND(totalSummary.allocatedOfficeCost)} ₫</td>
                     <td className="px-4 py-3 text-right tabular-nums text-emerald-700 text-sm print:text-black print:text-xs print:p-2 print:border print:border-gray-300">

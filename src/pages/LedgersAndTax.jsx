@@ -2041,27 +2041,63 @@ export default function LedgersAndTax() {
         };
       });
     } else {
-      const suppliers = [
-        { code: 'PETROLIMEX-SG', name: 'Công ty Xăng Dầu Khu Vực II (Petrolimex SG)', taxCode: '0300555450', openDebt: 1250000000 },
-        { code: 'HOANGGIA-PETRO', name: 'Công ty CP TM DV Năng Lượng Hoàng Gia', taxCode: '0314891234', openDebt: 450000000 },
-        { code: 'VTTB-PETRO', name: 'Công ty TNHH Vật Tư Thiết Bị Xăng Dầu', taxCode: '0315998877', openDebt: 35000000 },
-      ];
+      // Đọc danh sách Nhà cung cấp thật từ partners + purchaseInvoices + openingBalances (0 dữ liệu giả)
+      const supplierMap = new Map();
+      (partners || [])
+        .filter((p) => {
+          const t = String(p.partner_type || p.type || '').toUpperCase();
+          return t === 'SUPPLIER' || t === 'BOTH' || t === 'VENDOR';
+        })
+        .forEach((p) => {
+          const key = String(p.tax_code || p.code || p.id || p.name || '').trim().toUpperCase();
+          if (!key) return;
+          supplierMap.set(key, {
+            id: p.id || key,
+            code: p.code || p.tax_code || key,
+            name: p.name || p.company_name || key,
+            taxCode: p.tax_code || '',
+            openDebt: Number(p.opening_credit || p.opening_balance || 0) - Number(p.opening_debit || 0),
+          });
+        });
 
+      (purchaseInvoices || []).forEach((inv) => {
+        const key = String(inv.seller_tax_code || inv.supplier_tax_code || inv.supplier_name || '').trim().toUpperCase();
+        if (!key || supplierMap.has(key)) return;
+        supplierMap.set(key, {
+          id: inv.supplier_id || key,
+          code: inv.seller_tax_code || key,
+          name: inv.seller_name || inv.supplier_name || key,
+          taxCode: inv.seller_tax_code || '',
+          openDebt: 0,
+        });
+      });
+
+      const suppliers = Array.from(supplierMap.values());
       return suppliers.map((s) => {
+        const matchEntry = (e) => {
+          if (e.partner_id && String(e.partner_id) === String(s.id)) return true;
+          const desc = String(e.description || '').toLowerCase();
+          const partnerName = String(e.partner_name || '').toLowerCase();
+          return (
+            (s.taxCode && (desc.includes(s.taxCode.toLowerCase()) || partnerName.includes(s.taxCode.toLowerCase()))) ||
+            (s.code && (desc.includes(s.code.toLowerCase()) || partnerName.includes(s.code.toLowerCase()))) ||
+            (s.name && (desc.includes(s.name.toLowerCase()) || partnerName.includes(s.name.toLowerCase())))
+          );
+        };
         const psCó = bookFilteredEntries
-          .filter((e) => e.credit_account === '331' && (e.description || '').toLowerCase().includes(s.code.toLowerCase()))
+          .filter((e) => String(e.credit_account || '').startsWith('331') && matchEntry(e))
           .reduce((sum, e) => sum + Number(e.amount || 0), 0);
         const psNợ = bookFilteredEntries
-          .filter((e) => e.debit_account === '331')
+          .filter((e) => String(e.debit_account || '').startsWith('331') && matchEntry(e))
           .reduce((sum, e) => sum + Number(e.amount || 0), 0);
         const close = s.openDebt + psCó - psNợ;
         return {
-          id: s.code,
+          id: s.id,
           code: s.code,
           name: s.name,
           taxCode: s.taxCode,
-          initDebit: 0,
-          initCredit: s.openDebt,
+          initDebit: s.openDebt < 0 ? Math.abs(s.openDebt) : 0,
+          initCredit: s.openDebt > 0 ? s.openDebt : 0,
           psDebit: psNợ,
           psCredit: psCó,
           closeDebit: close < 0 ? Math.abs(close) : 0,
@@ -2069,35 +2105,74 @@ export default function LedgersAndTax() {
         };
       });
     }
-  }, [selectedPartnerSide, creditCustomers, creditTransactions, bookDateRange, bookFilteredEntries]);
+  }, [selectedPartnerSide, creditCustomers, creditTransactions, partners, purchaseInvoices, bookDateRange, bookFilteredEntries]);
 
   const bookInventoryRows = useMemo(() => {
-    const fuelCatalog = [
-      { code: 'RON95_III', name: 'Xăng Không Chì RON 95-III', unit: 'Lít', openQty: 18500, unitCost: 19800 },
-      { code: 'E5_RON92', name: 'Xăng Sinh Học E5 RON 92-II', unit: 'Lít', openQty: 12000, unitCost: 18500 },
-      { code: 'DO_005S', name: 'Dầu Điêzen 0,05S Mức 2 (DO)', unit: 'Lít', openQty: 25000, unitCost: 17200 },
-      { code: 'DO_0001S', name: 'Dầu Điêzen 0,001S Mức 5 (DO-V)', unit: 'Lít', openQty: 0, unitCost: 26000 },
-      { code: 'LUBE_OIL', name: 'Dầu Nhờn Động Cơ PLC Cater', unit: 'Lon/Thùng', openQty: 450, unitCost: 115000 },
-    ];
+    // Tổng hợp danh mục hàng hóa thật từ systemConfig.fuelCategories + itemsCatalog + tankDeliveries (0 tồn đầu kỳ ảo)
+    const itemMap = new Map();
+    const fuelCats = Array.isArray(systemConfig?.fuelCategories) ? systemConfig.fuelCategories : [];
+    fuelCats.forEach((fc) => {
+      const code = String(fc.code || fc.id || '').trim();
+      if (!code) return;
+      itemMap.set(code, {
+        code,
+        name: fc.name || code,
+        unit: fc.unit || 'Lít',
+        openQty: Number(fc.opening_qty || 0),
+        unitCost: Number(fc.opening_unit_cost || 0),
+      });
+    });
 
-    return fuelCatalog.map((item) => {
+    (itemsCatalog || []).forEach((it) => {
+      const code = String(it.code || it.item_code || '').trim();
+      if (!code || itemMap.has(code)) return;
+      itemMap.set(code, {
+        code,
+        name: it.name || it.item_name || code,
+        unit: it.unit || 'Cái',
+        openQty: Number(it.opening_qty || 0),
+        unitCost: Number(it.unit_cost || it.cost_price || 0),
+      });
+    });
+
+    (tankDeliveries || []).forEach((td) => {
+      const code = String(td.item_code || td.fuel_type || '').trim();
+      if (!code || itemMap.has(code)) return;
+      itemMap.set(code, {
+        code,
+        name: td.fuel_name || code,
+        unit: 'Lít',
+        openQty: 0,
+        unitCost: Number(td.liters) > 0 ? Math.round(Number(td.amount || 0) / Number(td.liters)) : 0,
+      });
+    });
+
+    return Array.from(itemMap.values()).map((item) => {
       const openVal = Math.round(item.openQty * item.unitCost);
+      const matchCode = (raw) =>
+        raw === item.code ||
+        (item.code === 'DO_0001S' && raw === 'DO-0001S') ||
+        (item.code === 'DO-0001S' && raw === 'DO_0001S');
 
-      const inLiters = (tankDeliveries || [])
-        .filter((td) => td.item_code === item.code || (item.code === 'DO_0001S' && td.item_code === 'DO-0001S') || td.fuel_name?.includes(item.name))
-        .reduce((s, td) => s + Number(td.liters || 0), 0);
-      const inVal = (tankDeliveries || [])
-        .filter((td) => td.item_code === item.code || (item.code === 'DO_0001S' && td.item_code === 'DO-0001S') || td.fuel_name?.includes(item.name))
-        .reduce((s, td) => s + Number(td.amount || 0), 0);
+      const matchedDeliveries = (tankDeliveries || []).filter(
+        (td) => matchCode(td.item_code || td.fuel_type) || (td.fuel_name && td.fuel_name === item.name)
+      );
+      const inLiters = matchedDeliveries.reduce((s, td) => s + Number(td.liters || 0), 0);
+      const inVal = matchedDeliveries.reduce((s, td) => s + Number(td.amount || 0), 0);
 
       const outLiters = (shiftLogs || []).reduce((s, sh) => {
-        const v = (sh.pump_meters || []).filter((pm) => pm.fuel_type === item.code || (item.code === 'DO_0001S' && pm.fuel_type === 'DO-0001S')).reduce((ps, pm) => ps + Number(pm.liters_sold || 0), 0);
+        const v = (sh.pump_meters || [])
+          .filter((pm) => matchCode(pm.fuel_type || pm.item_code))
+          .reduce((ps, pm) => ps + Number(pm.liters_sold || 0), 0);
         return s + v;
       }, 0);
-      const effectiveOutQty = outLiters > 0 ? outLiters : Math.round(item.openQty * 0.45);
-      const outVal = Math.round(effectiveOutQty * item.unitCost);
 
-      const closeQty = item.openQty + inLiters - effectiveOutQty;
+      const avgUnitCost =
+        item.openQty + inLiters > 0
+          ? Math.round((openVal + inVal) / (item.openQty + inLiters))
+          : item.unitCost;
+      const outVal = Math.round(outLiters * avgUnitCost);
+      const closeQty = item.openQty + inLiters - outLiters;
       const closeVal = openVal + inVal - outVal;
 
       return {
@@ -2109,64 +2184,39 @@ export default function LedgersAndTax() {
         openVal,
         inQty: inLiters,
         inVal,
-        outQty: effectiveOutQty,
-        outCost: item.unitCost,
+        outQty: outLiters,
+        outCost: avgUnitCost,
         outVal,
         closeQty,
         closeVal,
       };
     });
-  }, [tankDeliveries, shiftLogs]);
+  }, [systemConfig?.fuelCategories, itemsCatalog, tankDeliveries, shiftLogs]);
 
   const bookAssetRows = useMemo(() => {
-    return [
-      {
-        code: 'TS-001',
-        name: 'Hệ thống Cột bơm Xăng dầu Điện tử Tatsuno 4 vòi',
-        location: 'Trạm Xăng Dầu Hà Sơn 01',
-        originalCost: 450000000,
-        periodDepr: 7500000,
-        remainVal: 360000000,
-        type: 'TSCĐ',
-      },
-      {
-        code: 'TS-002',
-        name: 'Hệ thống Đo Bồn Tự Động Veeder-Root TLS4B',
-        location: 'Trạm Xăng Dầu Hà Sơn 02',
-        originalCost: 280000000,
-        periodDepr: 4666667,
-        remainVal: 224000000,
-        type: 'TSCĐ',
-      },
-      {
-        code: 'TS-003',
-        name: 'Xe Bồn Chuyên Dụng Hino 3 Chân 18m3',
-        location: 'Đội Xe Vận Tải Trụ Sở Chính',
-        originalCost: 1250000000,
-        periodDepr: 15625000,
-        remainVal: 980000000,
-        type: 'TSCĐ',
-      },
-      {
-        code: 'CCDC-01',
-        name: 'Bảng Barem Chuẩn Đo Thể Tích Bồn Bể 4 Cửa Hàng',
-        location: 'Toàn hệ thống trạm',
-        originalCost: 48000000,
-        periodDepr: 2000000,
-        remainVal: 24000000,
-        type: 'CCDC 242',
-      },
-      {
-        code: 'CCDC-02',
-        name: 'Phần Mềm Quản Trị E-Office & Tích Hợp HĐĐT Trụ Bơm',
-        location: 'Văn Phòng & 3 Trạm',
-        originalCost: 120000000,
-        periodDepr: 5000000,
-        remainVal: 70000000,
-        type: 'CCDC 242',
-      },
-    ];
-  }, []);
+    // Đọc 100% từ bảng TSCĐ (fixedAssets) & CCDC trả trước 242 (prepaidTools) thật trên DB
+    const assetRows = (fixedAssets || []).map((fa) => ({
+      code: fa.asset_code || fa.code || 'TSCĐ',
+      name: fa.asset_name || fa.name || 'Tài sản cố định',
+      location: fa.location || fa.station_name || fa.department || 'Toàn công ty',
+      originalCost: Number(fa.original_cost ?? fa.originalCost ?? 0),
+      periodDepr: Number(fa.monthly_depreciation ?? fa.periodDepr ?? 0),
+      remainVal: Number(fa.remaining_value ?? fa.remainVal ?? 0),
+      type: 'TSCĐ (211)',
+    }));
+
+    const toolRows = (prepaidTools || []).map((pt) => ({
+      code: pt.tool_code || pt.code || 'CCDC',
+      name: pt.tool_name || pt.name || 'Công cụ dụng cụ',
+      location: pt.location || pt.station_name || pt.department || 'Toàn công ty',
+      originalCost: Number(pt.original_cost ?? pt.total_cost ?? pt.originalCost ?? 0),
+      periodDepr: Number(pt.monthly_allocation ?? pt.periodDepr ?? 0),
+      remainVal: Number(pt.remaining_value ?? pt.remainVal ?? 0),
+      type: 'CCDC (242)',
+    }));
+
+    return [...assetRows, ...toolRows];
+  }, [fixedAssets, prepaidTools]);
 
   const handleExportAllBooksExcel = async () => {
     try {

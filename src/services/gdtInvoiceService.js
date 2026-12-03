@@ -12,6 +12,7 @@ import { unzipSync } from 'fflate';
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient.js';
 import { isSupabaseMode } from '../utils/dataMode.js';
 import { parseGdtXmlToRecord } from '../utils/xmlInvoiceParser.js';
+import { parseTctExcelBuffer, buildGdtNaturalKey } from '../utils/tctExcelParser.js';
 import {
   PRIVATE_STORAGE_BUCKET,
   MAX_ATTACHMENT_BYTES,
@@ -516,13 +517,32 @@ export async function syncGdtInvoicesByDateChunks({
 // 2. LỚP 2 DỰ PHÒNG: GIẢI NÉN .ZIP / ĐỌC LÔ .XML TRÊN TRÌNH DUYỆT & UPLOAD .XML
 // =============================================================================
 
+function getNormalizedBaseStem(fileName = '') {
+  const leaf = String(fileName || '').split(/[\\/]/).pop() || '';
+  return leaf.replace(/\.[^.]+$/, '').trim().toLowerCase();
+}
+
+function isPdfMagicBytes(bytes) {
+  return (
+    bytes &&
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 && // %
+    bytes[1] === 0x50 && // P
+    bytes[2] === 0x44 && // D
+    bytes[3] === 0x46 && // F
+    bytes[4] === 0x2d // -
+  );
+}
+
 /**
- * Pure helper: trích xuất danh sách `{ fileName, xmlText, xmlBytes }` từ mảng File/Blob `.xml` hoặc `.zip`.
+ * Pure helper: trích xuất danh sách `{ fileName, xmlText, xmlBytes, pairedPdfBytes, pairedPdfName }`
+ * từ mảng File/Blob `.xml`, `.pdf` đi kèm hoặc `.zip` (tự ghép cặp XML + PDF gốc theo tên tệp).
  */
 export async function extractXmlEntriesFromFiles(files = []) {
   const decoder = new TextDecoder('utf-8', { fatal: false });
   const encoder = new TextEncoder();
   const xmlEntries = [];
+  const standalonePdfs = new Map();
   const skipped = [];
 
   for (const file of Array.from(files || [])) {
@@ -539,24 +559,45 @@ export async function extractXmlEntriesFromFiles(files = []) {
 
       if (isZip) {
         const unzipped = unzipSync(bytes);
-        let foundInZip = 0;
+        const zipXmls = [];
+        const zipPdfs = new Map();
+        let singleZipPdf = null;
+
         for (const [entryName, entryBytes] of Object.entries(unzipped)) {
-          if (!entryName.toLowerCase().endsWith('.xml') || !entryBytes || entryBytes.length === 0) {
-            continue;
-          }
-          // Bỏ qua file ẩn macOS (__MACOSX/._*.xml)
+          if (!entryBytes || entryBytes.length === 0) continue;
           if (entryName.includes('__MACOSX/') || entryName.split('/').pop()?.startsWith('._')) {
             continue;
           }
-          foundInZip += 1;
-          xmlEntries.push({
-            fileName: `${rawName}::${entryName}`,
-            xmlBytes: entryBytes,
-            xmlText: decoder.decode(entryBytes),
-          });
+          const lowerEntry = entryName.toLowerCase();
+          if (lowerEntry.endsWith('.xml')) {
+            zipXmls.push({
+              entryName,
+              stem: getNormalizedBaseStem(entryName),
+              fileName: `${rawName}::${entryName}`,
+              xmlBytes: entryBytes,
+              xmlText: decoder.decode(entryBytes),
+            });
+          } else if (lowerEntry.endsWith('.pdf') && isPdfMagicBytes(entryBytes)) {
+            const pdfObj = { name: `${rawName}::${entryName}`, bytes: entryBytes };
+            zipPdfs.set(getNormalizedBaseStem(entryName), pdfObj);
+            singleZipPdf = zipPdfs.size === 1 ? pdfObj : null;
+          }
         }
-        if (foundInZip === 0) {
+
+        if (zipXmls.length === 0) {
           skipped.push({ fileName: rawName, reason: 'File ZIP không chứa tệp .xml nào.' });
+        } else {
+          for (const x of zipXmls) {
+            const matchedPdf =
+              zipPdfs.get(x.stem) || (zipXmls.length === 1 && singleZipPdf ? singleZipPdf : null);
+            xmlEntries.push({
+              fileName: x.fileName,
+              xmlBytes: x.xmlBytes,
+              xmlText: x.xmlText,
+              pairedPdfBytes: matchedPdf ? matchedPdf.bytes : null,
+              pairedPdfName: matchedPdf ? matchedPdf.name : null,
+            });
+          }
         }
       } else if (lowerName.endsWith('.xml') || String(file.type || '').includes('xml')) {
         const xmlText = decoder.decode(bytes);
@@ -564,12 +605,35 @@ export async function extractXmlEntriesFromFiles(files = []) {
           fileName: rawName,
           xmlBytes: bytes.length > 0 ? bytes : encoder.encode(xmlText),
           xmlText,
+          pairedPdfBytes: null,
+          pairedPdfName: null,
         });
+      } else if (lowerName.endsWith('.pdf') || String(file.type || '').includes('pdf')) {
+        if (isPdfMagicBytes(bytes)) {
+          standalonePdfs.set(getNormalizedBaseStem(rawName), { name: rawName, bytes });
+        } else {
+          skipped.push({ fileName: rawName, reason: 'Tệp PDF không đúng định dạng chuẩn (%PDF-).' });
+        }
       } else {
-        skipped.push({ fileName: rawName, reason: 'Chỉ hỗ trợ tệp .xml hoặc .zip chứa hóa đơn XML.' });
+        skipped.push({ fileName: rawName, reason: 'Chỉ hỗ trợ tệp .xml, cặp .xml + .pdf hoặc .zip chứa hóa đơn.' });
       }
     } catch (err) {
       skipped.push({ fileName: rawName, reason: err?.message || 'Không thể đọc hoặc giải nén tệp.' });
+    }
+  }
+
+  // Ghép cặp file .pdf rời (kéo-thả chung cùng .xml) theo tên file gốc
+  if (standalonePdfs.size > 0) {
+    const singleStandalonePdf = standalonePdfs.size === 1 ? Array.from(standalonePdfs.values())[0] : null;
+    for (const entry of xmlEntries) {
+      if (entry.pairedPdfBytes) continue;
+      const stem = getNormalizedBaseStem(entry.fileName);
+      const matched =
+        standalonePdfs.get(stem) || (xmlEntries.length === 1 && singleStandalonePdf ? singleStandalonePdf : null);
+      if (matched) {
+        entry.pairedPdfBytes = matched.bytes;
+        entry.pairedPdfName = matched.name;
+      }
     }
   }
 
@@ -649,9 +713,12 @@ export async function importGdtXmlOrZipFiles({
     }
 
     let xmlStoragePath = null;
+    let pdfStoragePath = null;
     if (isSupabaseMode() && isSupabaseConfigured && supabase) {
       const yyyyMm = String(rec.invoice_date || new Date().toISOString().slice(0, 10)).slice(0, 7);
-      const storagePath = `${cleanCompanyId}/gdt-invoices/${safeDirection.toLowerCase()}/${yyyyMm}/${generateSecureUuid()}.xml`;
+      const baseFolder = `${cleanCompanyId}/gdt-invoices/${safeDirection.toLowerCase()}/${yyyyMm}`;
+      const fileUuid = generateSecureUuid();
+      const storagePath = `${baseFolder}/${fileUuid}.xml`;
 
       const xmlBlob = new Blob([entry.xmlBytes], { type: 'application/xml' });
       const { data: upData, error: upErr } = await supabase.storage
@@ -672,11 +739,29 @@ export async function importGdtXmlOrZipFiles({
 
       xmlStoragePath = upData?.path || storagePath;
       uploadedPaths.push(xmlStoragePath);
+
+      // Tải luôn file PDF bản gốc đi kèm (nếu có và hợp lệ <= 5MB)
+      if (entry.pairedPdfBytes && entry.pairedPdfBytes.byteLength <= MAX_ATTACHMENT_BYTES) {
+        const pdfPath = `${baseFolder}/${fileUuid}.pdf`;
+        const pdfBlob = new Blob([entry.pairedPdfBytes], { type: 'application/pdf' });
+        const { data: pdfUpData, error: pdfUpErr } = await supabase.storage
+          .from(PRIVATE_STORAGE_BUCKET)
+          .upload(pdfPath, pdfBlob, {
+            contentType: 'application/pdf',
+            cacheControl: '3600',
+            upsert: false,
+          });
+        if (!pdfUpErr) {
+          pdfStoragePath = pdfUpData?.path || pdfPath;
+          uploadedPaths.push(pdfStoragePath);
+        }
+      }
     }
 
     preparedRecords.push({
       ...rec,
       xml_storage_path: xmlStoragePath,
+      pdf_storage_path: pdfStoragePath,
     });
   }
 
@@ -726,6 +811,163 @@ export async function importGdtXmlOrZipFiles({
 }
 
 // =============================================================================
+// 2B. NHẬP BẢNG KÊ EXCEL TỪ CỔNG THUẾ TCT / M-INVOICE ĐỂ QUÉT 100% HÓA ĐƠN SÓT
+// =============================================================================
+
+/**
+ * Đọc file Excel Bảng kê xuất từ hoadondientu.gdt.gov.vn hoặc M-Invoice,
+ * đối chiếu với kho gdt_invoices để:
+ *  - Giữ nguyên XML/PDF gốc đã hút từ Gmail cho các tờ đã khớp
+ *  - Nạp bổ sung toàn bộ tờ còn thiếu (NCC chưa gửi mail) kèm cờ thiếu file gốc để không khai sót thuế
+ *  - Bắt cảnh báo đỏ nếu tờ đã hạch toán bị chuyển sang Hủy / Thay thế / Điều chỉnh trên TCT
+ */
+export async function importTctExcelReconcile({
+  file,
+  direction = 'INBOUND',
+  companyId,
+  companyTaxCode = '',
+  companyName = '',
+  existingLocalRows = [],
+  groupRetailByDay = false,
+} = {}) {
+  if (!file) {
+    throw new Error('Vui lòng chọn tệp Excel (.xlsx / .xls / .csv) xuất từ Cổng Thuế TCT hoặc M-Invoice.');
+  }
+
+  const safeDirection = direction === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND';
+  const arrayBuf = await file.arrayBuffer();
+  const parsed = parseTctExcelBuffer(new Uint8Array(arrayBuf), {
+    direction: safeDirection,
+    companyTaxCode,
+    companyName,
+    fileName: file.name || 'bang-ke-tct.xlsx',
+    groupRetailByDay: safeDirection === 'OUTBOUND' && Boolean(groupRetailByDay),
+  });
+
+  if (parsed.records.length === 0) {
+    return {
+      ok: false,
+      error: 'Không đọc được dòng hóa đơn hợp lệ nào trong file Excel.',
+      skippedRows: parsed.skippedRows,
+      totalInExcel: 0,
+      matchedWithOriginalCount: 0,
+      missingOriginalCount: 0,
+      inserted: 0,
+      updated: 0,
+      alerts: [],
+      missingOriginalInvoices: [],
+    };
+  }
+
+  // Xác định khoảng ngày của file Excel để truy vấn đối chiếu chính xác
+  const dates = parsed.records.map((r) => r.invoice_date).filter(Boolean).sort();
+  const minDate = dates[0];
+  const maxDate = dates[dates.length - 1];
+
+  const existingByKey = new Map();
+  if (isSupabaseMode() && isSupabaseConfigured && supabase && companyId) {
+    const { data: existingData } = await supabase
+      .from('gdt_invoices')
+      .select('id, seller_tax_code, invoice_series, invoice_no, xml_storage_path, pdf_storage_path, accounting_status')
+      .eq('company_id', companyId)
+      .eq('direction', safeDirection)
+      .gte('invoice_date', minDate)
+      .lte('invoice_date', maxDate)
+      .limit(5000);
+
+    for (const row of existingData || []) {
+      existingByKey.set(buildGdtNaturalKey(row), row);
+    }
+  } else {
+    for (const row of existingLocalRows || []) {
+      if (row.direction === safeDirection) {
+        existingByKey.set(buildGdtNaturalKey(row), row);
+      }
+    }
+  }
+
+  let matchedWithOriginalCount = 0;
+  let matchedWithoutOriginalCount = 0;
+  const missingOriginalInvoices = [];
+
+  const cleanPayloadItems = parsed.records.map((rec) => {
+    const existing = existingByKey.get(rec._natural_key);
+    const hasOriginalFile = Boolean(existing?.xml_storage_path || existing?.pdf_storage_path);
+    if (existing) {
+      if (hasOriginalFile) matchedWithOriginalCount += 1;
+      else matchedWithoutOriginalCount += 1;
+    } else {
+      missingOriginalInvoices.push({
+        invoice_series: rec.invoice_series,
+        invoice_no: rec.invoice_no,
+        invoice_date: rec.invoice_date,
+        seller_tax_code: rec.seller_tax_code,
+        seller_name: rec.seller_name,
+        total_amount: rec.total_amount,
+      });
+    }
+
+    const { _natural_key, ...dbRec } = rec;
+    return dbRec;
+  });
+
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return {
+      ok: true,
+      mode: 'local',
+      sheetName: parsed.sheetName,
+      totalInExcel: parsed.rawRecordCount || cleanPayloadItems.length,
+      savedRowCount: cleanPayloadItems.length,
+      retailGroupedStats: parsed.retailGroupedStats || null,
+      matchedWithOriginalCount,
+      matchedWithoutOriginalCount,
+      missingOriginalCount: missingOriginalInvoices.length,
+      inserted: missingOriginalInvoices.length,
+      updated: matchedWithOriginalCount + matchedWithoutOriginalCount,
+      alertCount: 0,
+      alerts: [],
+      skippedRows: parsed.skippedRows,
+      missingOriginalInvoices,
+      records: cleanPayloadItems,
+    };
+  }
+
+  // Gửi RPC theo từng lô 100 dòng để an toàn timeout
+  let totalInserted = 0;
+  let totalUpdated = 0;
+  const allAlerts = [];
+  const batchSize = 100;
+  for (let i = 0; i < cleanPayloadItems.length; i += batchSize) {
+    const slice = cleanPayloadItems.slice(i, i + batchSize);
+    const rpcRes = await upsertGdtInvoicesBatch(slice);
+    totalInserted += Number(rpcRes?.inserted || 0);
+    totalUpdated += Number(rpcRes?.updated || 0);
+    if (Array.isArray(rpcRes?.alerts)) {
+      allAlerts.push(...rpcRes.alerts);
+    }
+  }
+
+  return {
+    ok: true,
+    mode: 'supabase',
+    sheetName: parsed.sheetName,
+    periodRange: { minDate, maxDate },
+    totalInExcel: parsed.rawRecordCount || cleanPayloadItems.length,
+    savedRowCount: cleanPayloadItems.length,
+    retailGroupedStats: parsed.retailGroupedStats || null,
+    matchedWithOriginalCount,
+    matchedWithoutOriginalCount,
+    missingOriginalCount: missingOriginalInvoices.length,
+    inserted: totalInserted,
+    updated: totalUpdated,
+    alertCount: allAlerts.length,
+    alerts: allAlerts,
+    skippedRows: parsed.skippedRows,
+    missingOriginalInvoices,
+  };
+}
+
+// =============================================================================
 // 3. TRUY VẤN PHÂN TRANG SERVER, HẠCH TOÁN 1-CHẠM & REALTIME
 // =============================================================================
 
@@ -737,6 +979,7 @@ export async function fetchGdtInvoices({
   accountingStatus = null,
   tctStatus = null,
   onlyAlerts = false,
+  onlyMissingOriginal = false,
   search = '',
   page = 1,
   pageSize = 50,
@@ -767,6 +1010,9 @@ export async function fetchGdtInvoices({
     }
     if (onlyAlerts) {
       query = query.eq('tct_alert_flag', true);
+    }
+    if (onlyMissingOriginal) {
+      query = query.is('xml_storage_path', null);
     }
 
     const cleanSearch = String(search || '').trim().replace(/[,%()]/g, '');
@@ -936,6 +1182,7 @@ export default {
   upsertGdtInvoicesBatch,
   syncGdtInvoicesByDateChunks,
   importGdtXmlOrZipFiles,
+  importTctExcelReconcile,
   fetchGdtInvoices,
   postPurchaseFromGdt,
   postSalesFromGdt,
