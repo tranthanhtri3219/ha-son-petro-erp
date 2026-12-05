@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import { XLSX, buildStyledDataSheet, applyReferenceSheetStyles } from './excelStyleHelpers.js';
 
 /**
  * Chuẩn hóa tên doanh nghiệp thành chuỗi ASCII không dấu an toàn để đặt tên file tải về (White-label 100%)
@@ -228,12 +228,16 @@ export function downloadBankStatementTemplate(bankAccount = '1121.VCB', companyL
     ],
   ];
 
-  const ws = XLSX.utils.aoa_to_sheet(rows);
-  autoSetCols(ws, [6, 14, 22, 16, 32, 52, 18, 18, 18, 18]);
+  const ws = buildStyledDataSheet(rows, {
+    colWidths: [8, 16, 24, 18, 34, 52, 18, 18, 18, 20],
+    moneyColIndexes: [6, 7, 8],
+    codeColIndexes: [2, 3, 9],
+  });
 
-  const wsGuide = XLSX.utils.aoa_to_sheet([
-    ['BẢNG MÔ TẢ TRƯỜNG MẪU SAO KÊ NGÂN HÀNG (TK 1121)'],
-    [],
+  const guideAoa = [
+    ['BẢNG MÔ TẢ TRƯỜNG MẪU SAO KÊ NGÂN HÀNG (TK 1121)', '', '', '', '', ''],
+    ['Giữ nguyên tên các cột ở Sheet 1 "Sao_Ke_Ngan_Hang". Cột Ghi Nợ = tiền ra, Ghi Có = tiền vào.', '', '', '', '', ''],
+    ['', '', '', '', '', ''],
     ['STT', 'Tên cột trên Sheet 1', 'Bắt buộc?', 'Định dạng', 'Quy tắc / Giá trị hợp lệ', 'Ví dụ mẫu'],
     [1, 'Ngày giao dịch', 'BẮT BUỘC', 'YYYY-MM-DD / DD/MM/YYYY', 'Ngày hạch toán trên sao kê ngân hàng', '2026-11-15'],
     [2, 'Mã tham chiếu', 'Tùy chọn', 'Chữ / Số', 'Mã bút toán / FT ngân hàng để chống nhập trùng', `${bankTag}-20261115-001`],
@@ -243,8 +247,13 @@ export function downloadBankStatementTemplate(bankAccount = '1121.VCB', companyL
     [6, 'Ghi Nợ (Tiền ra)', '1 trong 2', 'Số nguyên VNĐ >= 0', 'Tiền chi ra khỏi TK (nếu thu vào để 0)', 120000000],
     [7, 'Ghi Có (Tiền vào)', '1 trong 2', 'Số nguyên VNĐ >= 0', 'Tiền thu vào TK (nếu chi ra để 0)', 40000000],
     [8, 'TK Đối ứng gợi ý', 'Tùy chọn', 'Mã TK TT99', '131 | 331 | 1111-CH01 | 131-POS | 334 | 642 | 6351', '131'],
-  ]);
-  autoSetCols(wsGuide, [6, 26, 14, 22, 48, 28]);
+  ];
+  const wsGuide = applyReferenceSheetStyles(
+    XLSX.utils.aoa_to_sheet(guideAoa),
+    ['BANNER_TITLE', 'BANNER_NOTE', 'BLANK', 'HEADER', 'FIELD_ROW', 'FIELD_ROW', 'FIELD_ROW', 'FIELD_ROW', 'FIELD_ROW', 'FIELD_ROW', 'FIELD_ROW', 'FIELD_ROW'],
+    6,
+    [8, 28, 15, 24, 52, 28]
+  );
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Sao_Ke_Ngan_Hang');

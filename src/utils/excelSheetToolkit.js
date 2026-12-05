@@ -11,7 +11,12 @@
  * 3. Pure utility — không gọi React/DOM trực tiếp trong phần build workbook để test 100% trên Node.js.
  */
 
-import * as XLSX from 'xlsx';
+import {
+  XLSX,
+  buildStyledDataSheet,
+  applyReferenceSheetStyles,
+  normalizeFuelCatalogRow,
+} from './excelStyleHelpers.js';
 import { buildCompanyFileSlug } from './excelTemplateGenerator.js';
 import { getEffectiveChartOfAccounts } from './tt99CustomAccounts.js';
 import { buildExportFooterText } from '../services/exportService.js';
@@ -993,13 +998,12 @@ export const EXCEL_MODULE_SCHEMAS = {
 };
 
 /**
- * Xây dựng Sheet kế bên (`Truong_Mau_Tham_Chieu`) chứa:
- *  - Bảng mô tả 6 cột cho từng trường dữ liệu của Sheet 1
- *  - Danh mục mã hợp lệ thực tế của Công ty (Trạm/Cửa hàng, 4 TK Ngân hàng 1121-..., Mã Nhiên liệu)
- *  - Footer kiểm soát bảo mật (ai xuất, lúc nào)
+ * Xây dựng Sheet kế bên (`Truong_Mau_Tham_Chieu`) định dạng đẹp chuyên nghiệp (màu tiêu đề,
+ * kẻ khung, badge BẮT BUỘC màu đỏ nhạt, tự xuống dòng, không bao giờ in UUID).
  */
 export function buildReferenceGuideWorksheet({
   schema,
+  extraFieldSections = [],
   companyContext = {},
   actor = null,
   timestamp = new Date(),
@@ -1010,96 +1014,151 @@ export function buildReferenceGuideWorksheet({
   const configuredBanks = Array.isArray(systemConfig?.bankingAndCredit?.bankAccounts)
     ? systemConfig.bankingAndCredit.bankAccounts
     : [];
-  const fuelCategories = Array.isArray(systemConfig?.fuelCategories) ? systemConfig.fuelCategories : [];
+  const rawFuels = Array.isArray(systemConfig?.fuelCategories) ? systemConfig.fuelCategories : [];
+  const cleanFuels = rawFuels
+    .map(normalizeFuelCatalogRow)
+    .filter((f) => Boolean(f.code || f.name));
 
-  const aoa = [
-    [`BẢNG MÔ TẢ TRƯỜNG MẪU & MÃ THAM CHIẾU — ${schema.title.toUpperCase()}`],
-    ['Lưu ý: Giữ nguyên tên các cột ở Sheet 1 khi nhập liệu. Không chèn dòng "TỔNG CỘNG" vào giữa dữ liệu.'],
-    [],
-    ['STT', 'Tên cột trên Sheet 1 (Giữ nguyên)', 'Bắt buộc?', 'Định dạng / Kiểu dữ liệu', 'Giá trị hợp lệ / Quy tắc nghiệp vụ', 'Ví dụ mẫu'],
-    ...schema.columns.map((col, idx) => [
-      idx + 1,
-      col.header,
-      col.required ? 'BẮT BUỘC' : 'Tùy chọn',
-      col.format || 'Chữ',
-      col.validValues || '',
-      col.example ?? '',
-    ]),
-  ];
+  const aoa = [];
+  const rowTypes = [];
+  const pushRow = (cells, type) => {
+    const padded = [...cells];
+    while (padded.length < 6) padded.push('');
+    aoa.push(padded.slice(0, 6));
+    rowTypes.push(type);
+  };
 
-  // Bổ sung bảng Mã Cửa hàng / Trạm thực tế của công ty
-  aoa.push([]);
-  aoa.push(['DANH MỤC MÃ CỬA HÀNG / TRẠM ĐANG HOẠT ĐỘNG TRONG HỆ THỐNG (COPY CHÍNH XÁC)']);
-  aoa.push(['Mã Cửa hàng', 'Tên Cửa hàng / Địa điểm kinh doanh', 'Mô hình', 'Ghi chú hạch toán']);
+  pushRow([`BẢNG MÔ TẢ TRƯỜNG MẪU & MÃ THAM CHIẾU — ${schema.title.toUpperCase()}`], 'BANNER_TITLE');
+  pushRow(
+    ['Hướng dẫn: Giữ nguyên dòng tiêu đề cột ở Sheet dữ liệu. Copy chính xác Mã Cửa hàng / Mã TK Ngân hàng / Mã Nhiên liệu ở các bảng phía dưới để nhập không bị lỗi.'],
+    'BANNER_NOTE'
+  );
+  pushRow([], 'BLANK');
+
+  // Phần 1: Các bảng mô tả trường (hỗ trợ 1 hoặc nhiều sheet như Bộ 3 bảng Số dư Đầu kỳ)
+  const sections =
+    Array.isArray(extraFieldSections) && extraFieldSections.length > 0
+      ? extraFieldSections
+      : [{ title: `1. MÔ TẢ CÁC CỘT TRÊN SHEET "${schema.dataSheetName}"`, columns: schema.columns }];
+
+  sections.forEach((sec, sIdx) => {
+    if (sIdx > 0) pushRow([], 'BLANK');
+    pushRow([sec.title], 'SECTION');
+    pushRow(
+      ['STT', 'Tên cột (Giữ nguyên)', 'Bắt buộc?', 'Định dạng / Kiểu dữ liệu', 'Giá trị hợp lệ / Quy tắc nghiệp vụ', 'Ví dụ mẫu'],
+      'HEADER'
+    );
+    (sec.columns || []).forEach((col, idx) => {
+      pushRow(
+        [
+          idx + 1,
+          col.header,
+          col.required ? 'BẮT BUỘC' : 'Tùy chọn',
+          col.format || 'Chữ',
+          col.validValues || '',
+          col.example ?? '',
+        ],
+        'FIELD_ROW'
+      );
+    });
+  });
+
+  // Phần 2: Danh mục Mã Cửa hàng / Trạm thực tế
+  pushRow([], 'BLANK');
+  pushRow(['DANH MỤC MÃ CỬA HÀNG / ĐỊA ĐIỂM KINH DOANH ĐANG HOẠT ĐỘNG (COPY CHÍNH XÁC)'], 'SECTION');
+  pushRow(['Mã Cửa hàng', 'Tên Cửa hàng / Địa điểm kinh doanh', 'Mô hình', 'Vai trò', 'Ghi chú hạch toán', 'Ví dụ mã quỹ'], 'HEADER');
   if (stations.length > 0) {
     stations.forEach((st) => {
-      aoa.push([
-        st.station_code || st.code || '',
-        st.station_name || st.name || '',
-        st.ownership_type || 'OWNED',
-        'Dùng để gắn doanh thu (511), chi phí trực tiếp (641) và tồn bồn từng cửa hàng',
-      ]);
+      const code = st.station_code || st.code || '';
+      pushRow(
+        [
+          code,
+          st.station_name || st.name || '',
+          st.ownership_type || 'OWNED',
+          'Địa điểm kinh doanh',
+          'Gắn cho Doanh thu (511), Chi phí trực tiếp (641) và Tồn bồn (1561)',
+          `1111-${code}`,
+        ],
+        'LOOKUP_ROW'
+      );
     });
   } else {
-    aoa.push(['HSP-CH01', 'Cửa hàng Xăng dầu Số 01', 'OWNED', 'Khai báo thêm trong mục Cài đặt -> Cửa hàng']);
+    pushRow(['HSP-CH01', 'Cửa hàng Xăng dầu Số 01', 'OWNED', 'Địa điểm kinh doanh', 'Khai báo thêm trong Cài đặt -> Cửa hàng', '1111-HSP-CH01'], 'LOOKUP_ROW');
   }
-  aoa.push(['VP', 'Khối Văn phòng Công ty', 'HEAD_OFFICE', 'Dùng cho chi phí quản lý chung (TK 642/635) để phân bổ về cửa hàng']);
+  pushRow(['VP', 'Khối Văn phòng Công ty', 'HEAD_OFFICE', 'Văn phòng', 'Gắn cho Chi phí quản lý chung (TK 642/635) để phân bổ về các cửa hàng', '1111-VP'], 'LOOKUP_ROW');
 
-  // Bổ sung bảng Tài khoản Ngân hàng (1121-...) thực tế của công ty
-  aoa.push([]);
-  aoa.push(['DANH MỤC TIỂU KHOẢN NGÂN HÀNG (TT99 — TỰ GỘP VỀ TK 112 KHI LẬP BCTC)']);
-  aoa.push(['Mã TK Kế toán', 'Tên Tiểu khoản / Ngân hàng', 'TK Cấp 1 BCTC', 'Số tài khoản']);
-  if (bankSubAccounts.length > 0) {
-    bankSubAccounts.forEach((acc) => {
-      aoa.push([acc.code, acc.name, acc.parentStandardCode || '112', '']);
-    });
-  }
-  if (configuredBanks.length > 0) {
-    configuredBanks.forEach((b) => {
-      aoa.push([
-        b.sub_account || b.accountCode || '1121',
-        b.bankName || b.bank_name || b.shortName || 'Ngân hàng',
+  // Phần 3: Danh mục Tiểu khoản Ngân hàng (1121-...) thực tế
+  pushRow([], 'BLANK');
+  pushRow(['DANH MỤC TIỂU KHOẢN NGÂN HÀNG TT99 (TỰ CỘNG GỘP VỀ TK 112 KHI LẬP BCTC)'], 'SECTION');
+  pushRow(['Mã TK Kế toán', 'Tên Tiểu khoản / Ngân hàng', 'TK Cấp 1', 'Số tài khoản', 'Ghi chú đối chiếu', 'Ví dụ nhập'], 'HEADER');
+  const seenBankCodes = new Set();
+  configuredBanks.forEach((b, idx) => {
+    const code = String(b.sub_account || b.accountCode || `1121-NH${idx + 1}`).trim();
+    seenBankCodes.add(code.toUpperCase());
+    pushRow(
+      [
+        code,
+        b.bankName || b.bank_name || b.shortName || `Ngân hàng ${idx + 1}`,
         '112',
         b.accountNumber || b.account_number || '',
-      ]);
-    });
-  }
+        'Dùng cho Số dư đầu kỳ 1121 & đối chiếu Sao kê ngân hàng',
+        code,
+      ],
+      'LOOKUP_ROW'
+    );
+  });
+  bankSubAccounts.forEach((acc) => {
+    if (seenBankCodes.has(String(acc.code).toUpperCase())) return;
+    pushRow(
+      [
+        acc.code,
+        acc.name,
+        acc.parentStandardCode || '112',
+        '',
+        'Tiểu khoản TT99 (khai báo thêm 4 TK ngân hàng tại Cài đặt -> mục 4.5)',
+        acc.code,
+      ],
+      'LOOKUP_ROW'
+    );
+  });
 
-  // Bổ sung bảng Mã Nhiên liệu nếu có
-  if (fuelCategories.length > 0) {
-    aoa.push([]);
-    aoa.push(['DANH MỤC MÃ NHIÊN LIỆU CHUẨN']);
-    aoa.push(['Mã Nhiên liệu', 'Tên Mặt hàng', 'ĐVT', 'Thuế BVMT (đ/L)']);
-    fuelCategories.forEach((fc) => {
-      aoa.push([fc.code || fc.id || '', fc.name || '', fc.unit || 'Lít', Number(fc.env_tax || 0)]);
-    });
-  }
+  // Phần 4: Danh mục Mã Nhiên liệu chuẩn (TUYỆT ĐỐI KHÔNG IN UUID)
+  pushRow([], 'BLANK');
+  pushRow(['DANH MỤC MÃ NHIÊN LIỆU CHUẨN (DÙNG CHO TỒN KHO 1561 & HÓA ĐƠN)'], 'SECTION');
+  pushRow(['Mã Nhiên liệu', 'Tên Mặt hàng', 'ĐVT', 'Thuế BVMT (đ/L)', 'TK Kho mặc định', 'Ví dụ nhập'], 'HEADER');
+  const displayFuels =
+    cleanFuels.length > 0
+      ? cleanFuels
+      : [
+          { code: 'RON95_III', name: 'Xăng Không Chì RON 95-III', unit: 'Lít', envTax: 2000 },
+          { code: 'E5_RON92', name: 'Xăng Sinh Học E5 RON 92-II', unit: 'Lít', envTax: 2000 },
+          { code: 'DO_005S', name: 'Dầu Điêzen 0,05S-II (DO)', unit: 'Lít', envTax: 1000 },
+          { code: 'DO_0001S', name: 'Dầu Điêzen 0,001S-V (DO-V)', unit: 'Lít', envTax: 1000 },
+        ];
+  displayFuels.forEach((f) => {
+    pushRow([f.code || 'RON95_III', f.name || f.code, f.unit || 'Lít', f.envTax || 0, '1561', f.code || 'RON95_III'], 'LOOKUP_ROW');
+  });
 
   if (actor) {
-    aoa.push([]);
-    aoa.push([
-      buildExportFooterText({
-        actorName: actor.full_name || actor.name || 'Người dùng',
-        actorRole: actor.role_code || actor.role || 'ACCOUNTANT',
-        timestamp,
-      }),
-    ]);
+    pushRow([], 'BLANK');
+    pushRow(
+      [
+        buildExportFooterText({
+          actorName: actor.full_name || actor.name || 'Người dùng',
+          actorRole: actor.role_code || actor.role || 'ACCOUNTANT',
+          timestamp,
+        }),
+      ],
+      'FOOTER'
+    );
   }
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [
-    { wch: 16 },
-    { wch: 30 },
-    { wch: 16 },
-    { wch: 24 },
-    { wch: 52 },
-    { wch: 28 },
-  ];
-  return ws;
+  return applyReferenceSheetStyles(ws, rowTypes, 6, [18, 34, 15, 24, 52, 26]);
 }
 
 /**
- * Tạo Workbook chuẩn 2 Sheet (Sheet 1: Dữ liệu / Mẫu nhập + Sheet 2 kế bên: `Truong_Mau_Tham_Chieu`).
+ * Tạo Workbook chuẩn 2 Sheet có định dạng màu & kẻ khung đẹp (Sheet 1: Dữ liệu / Mẫu + Sheet 2: `Truong_Mau_Tham_Chieu`).
  */
 export function buildModuleExcelWorkbook({
   schemaKey,
@@ -1138,8 +1197,18 @@ export function buildModuleExcelWorkbook({
     ),
   ];
 
-  const wsData = XLSX.utils.aoa_to_sheet(dataAoa);
-  wsData['!cols'] = schema.columns.map((c) => ({ wch: c.width || 18 }));
+  const moneyCols = [];
+  const codeCols = [];
+  schema.columns.forEach((c, idx) => {
+    if (c.type === 'money' || c.type === 'number') moneyCols.push(idx);
+    if (idx === 0 || String(c.key).includes('code') || String(c.key).includes('series')) codeCols.push(idx);
+  });
+
+  const wsData = buildStyledDataSheet(dataAoa, {
+    colWidths: schema.columns.map((c) => c.width || 20),
+    moneyColIndexes: moneyCols,
+    codeColIndexes: codeCols,
+  });
 
   const wsGuide = buildReferenceGuideWorksheet({
     schema,
@@ -1159,6 +1228,151 @@ export function buildModuleExcelWorkbook({
     : `Xuat_${schema.filePrefix}_${slug}_${dateTag}.xlsx`;
 
   return { workbook: wb, fileName, schema, rowCount: sourceRows.length };
+}
+
+/**
+ * Xuất / Tải mẫu trọn bộ 4 Sheet Số dư Đầu kỳ TT99 (có màu, kẻ khung, wrap text, 0 UUID):
+ *   Sheet 1: 1_CanDoiTaiKhoan (Cân đối TK TT99 + 4 TK Ngân hàng)
+ *   Sheet 2: 2_TonKho1561 (Chi tiết tồn kho xăng dầu & dầu nhớt theo Trạm/Bồn)
+ *   Sheet 3: 3_CongNo131_331 (Chi tiết công nợ đầu kỳ Khách B2B 131 & NCC 331)
+ *   Sheet 4: 4_Truong_Mau_Tham_Chieu (Bảng hướng dẫn đầy đủ cả 3 sheet + mã thực tế của công ty)
+ */
+export function buildOpeningBalanceFullWorkbook({
+  accounts = [],
+  inventory = [],
+  partners = [],
+  isTemplate = false,
+  companyContext = {},
+  actor = null,
+  timestamp = new Date(),
+}) {
+  const firstStation = companyContext?.stations?.[0]?.station_code || companyContext?.stations?.[0]?.code || 'HSP-CH01';
+
+  const s1Rows = isTemplate && accounts.length === 0
+    ? [
+        ['1111-VP', 'Tiền mặt Quỹ Văn phòng', 50000000, 0, 'Quỹ tiền mặt văn phòng'],
+        [`1111-${firstStation}`, `Tiền mặt Két sắt ${firstStation}`, 15000000, 0, 'Quỹ két cửa hàng'],
+        ['1121-VCB', 'Tiền gửi Ngân hàng Vietcombank', 400000000, 0, 'Khớp sao kê 31/12'],
+        ['131', 'Phải thu khách hàng B2B', 40000000, 0, 'Khớp tổng Dư Nợ 131 ở Sheet 3'],
+        ['1561', 'Hàng hóa xăng dầu tồn bồn', 295000000, 0, 'Khớp tổng Thành tiền ở Sheet 2'],
+        ['211', 'Tài sản cố định hữu hình', 250000000, 0, 'Trụ bơm & bồn chứa'],
+        ['2141', 'Hao mòn TSCĐ hữu hình', 0, 30000000, 'Ghi bên Có'],
+        ['331', 'Phải trả người bán (NCC)', 0, 20000000, 'Khớp tổng Dư Có 331 ở Sheet 3'],
+        ['4111', 'Vốn góp của chủ sở hữu', 0, 1000000000, 'Tổng Nợ (1.050tr) = Tổng Có (1.050tr)'],
+      ]
+    : (accounts || []).map((a) => [
+        a.account_code || a.accountCode || '',
+        a.account_name || a.accountName || '',
+        Number(a.opening_debit ?? a.debitOpening ?? 0),
+        Number(a.opening_credit ?? a.creditOpening ?? 0),
+        a.note || '',
+      ]);
+
+  const s2Rows = isTemplate && inventory.length === 0
+    ? [
+        [firstStation, 'RON95_III', 'Xăng RON 95-III', 10000, 19500, 195000000, 'Bồn số 1'],
+        [firstStation, 'DO_005S', 'Dầu DO 0.05S-II', 6250, 16000, 100000000, 'Bồn số 2'],
+      ]
+    : (inventory || []).map((inv) => [
+        inv.station_id || inv.station_code || firstStation,
+        inv.fuel_code || inv.item_code || '',
+        inv.fuel_name || inv.item_name || '',
+        Number(inv.opening_qty ?? 0),
+        Number(inv.unit_price ?? 0),
+        Number(inv.opening_value ?? Math.round(Number(inv.opening_qty || 0) * Number(inv.unit_price || 0))),
+        inv.pump_tank || inv.note || '',
+      ]);
+
+  const s3Rows = isTemplate && partners.length === 0
+    ? [
+        ['CUSTOMER', 'Công ty TNHH Vận tải Minh Anh', '0301234567', 40000000, 0, 'Khách hàng công nợ B2B (TK 131)'],
+        ['SUPPLIER', 'Tổng Công ty Dầu Việt Nam (PVOIL)', '0305795054', 0, 20000000, 'Nhà cung cấp đầu mối (TK 331)'],
+      ]
+    : (partners || []).map((p) => [
+        p.partner_type || 'CUSTOMER',
+        p.partner_name || p.name || '',
+        p.tax_code || '',
+        Number(p.opening_debit ?? 0),
+        Number(p.opening_credit ?? 0),
+        p.note || (p.partner_type === 'SUPPLIER' ? 'Nhà cung cấp (TK 331)' : 'Khách hàng B2B (TK 131)'),
+      ]);
+
+  const ws1 = buildStyledDataSheet(
+    [['Số hiệu TK (TT99)', 'Tên Tài khoản', 'Dư Nợ đầu kỳ (VNĐ)', 'Dư Có đầu kỳ (VNĐ)', 'Ghi chú'], ...s1Rows],
+    { colWidths: [22, 40, 22, 22, 42], moneyColIndexes: [2, 3], codeColIndexes: [0] }
+  );
+
+  const ws2 = buildStyledDataSheet(
+    [['Trạm Xăng / Kho', 'Mã Nhiên Liệu', 'Tên Mặt Hàng', 'Lượng Tồn Đầu (Lít/Lon)', 'Đơn Giá Nhập BQ (VNĐ)', 'Thành Tiền Tồn Đầu (VNĐ)', 'Ghi Chú Vị Trí Bồn'], ...s2Rows],
+    { colWidths: [20, 20, 32, 24, 24, 26, 28], moneyColIndexes: [3, 4, 5], codeColIndexes: [0, 1] }
+  );
+
+  const ws3 = buildStyledDataSheet(
+    [['Loại Đối Tác', 'Tên Doanh Nghiệp / Đối Tác', 'Mã Số Thuế', 'Dư Nợ Đầu Kỳ (131)', 'Dư Có Đầu Kỳ (331)', 'Phân Loại Nghiệp Vụ'], ...s3Rows],
+    { colWidths: [16, 40, 18, 22, 22, 38], moneyColIndexes: [3, 4], codeColIndexes: [0, 2] }
+  );
+
+  const ws4 = buildReferenceGuideWorksheet({
+    schema: {
+      title: 'BỘ 3 BẢNG SỐ DƯ ĐẦU KỲ TT99/2025 (CÂN ĐỐI TK + TỒN KHO 1561 + CÔNG NỢ 131/331)',
+      dataSheetName: '1_CanDoiTaiKhoan',
+      columns: EXCEL_MODULE_SCHEMAS.OPENING_BALANCES.columns,
+    },
+    extraFieldSections: [
+      {
+        title: '1. SHEET "1_CanDoiTaiKhoan" — BẢNG CÂN ĐỐI TÀI KHOẢN ĐẦU KỲ (TỔNG NỢ = TỔNG CÓ)',
+        columns: EXCEL_MODULE_SCHEMAS.OPENING_BALANCES.columns,
+      },
+      {
+        title: '2. SHEET "2_TonKho1561" — CHI TIẾT TỒN KHO XĂNG DẦU & NHỚT ĐẦU KỲ (KHỚP TK 1561)',
+        columns: [
+          { header: 'Trạm Xăng / Kho', required: true, format: 'Mã Cửa hàng', validValues: 'Copy đúng Mã Cửa hàng ở bảng phía dưới', example: firstStation },
+          { header: 'Mã Nhiên Liệu', required: true, format: 'Mã VTHH', validValues: 'RON95_III | E5_RON92 | DO_005S | DO_0001S | NHOT_1L', example: 'RON95_III' },
+          { header: 'Tên Mặt Hàng', required: true, format: 'Chữ', validValues: 'Tên xăng/dầu/nhớt', example: 'Xăng RON 95-III' },
+          { header: 'Lượng Tồn Đầu (Lít/Lon)', required: true, format: 'Số lượng >= 0', validValues: 'Lượng thực tế chốt bồn lúc mở sổ', example: 10000 },
+          { header: 'Đơn Giá Nhập BQ (VNĐ)', required: true, format: 'Số nguyên VNĐ', validValues: 'Giá vốn bình quân chưa VAT', example: 19500 },
+          { header: 'Thành Tiền Tồn Đầu (VNĐ)', required: true, format: 'Số nguyên VNĐ', validValues: '= Lượng Tồn × Đơn Giá; Tổng cột này khớp TK 1561', example: 195000000 },
+        ],
+      },
+      {
+        title: '3. SHEET "3_CongNo131_331" — CHI TIẾT CÔNG NỢ ĐẦU KỲ KHÁCH HÀNG (131) & NCC (331)',
+        columns: [
+          { header: 'Loại Đối Tác', required: true, format: 'Mã chọn', validValues: 'CUSTOMER (Khách B2B - 131) | SUPPLIER (Nhà cung cấp - 331)', example: 'CUSTOMER' },
+          { header: 'Tên Doanh Nghiệp / Đối Tác', required: true, format: 'Chữ', validValues: 'Tên đầy đủ KH / NCC', example: 'Công ty TNHH Vận tải Minh Anh' },
+          { header: 'Mã Số Thuế', required: false, format: 'Chuỗi 10–14 số', validValues: 'Dùng tự động đối khớp hóa đơn & sao kê', example: '0301234567' },
+          { header: 'Dư Nợ Đầu Kỳ (131)', required: false, format: 'Số nguyên >= 0', validValues: 'Khách còn nợ mình hoặc mình ứng trước NCC', example: 40000000 },
+          { header: 'Dư Có Đầu Kỳ (331)', required: false, format: 'Số nguyên >= 0', validValues: 'Mình còn nợ NCC hoặc khách trả trước', example: 20000000 },
+        ],
+      },
+    ],
+    companyContext,
+    actor,
+    timestamp,
+  });
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws1, '1_CanDoiTaiKhoan');
+  XLSX.utils.book_append_sheet(wb, ws2, '2_TonKho1561');
+  XLSX.utils.book_append_sheet(wb, ws3, '3_CongNo131_331');
+  XLSX.utils.book_append_sheet(wb, ws4, '4_Truong_Mau_Tham_Chieu');
+
+  const slug = buildCompanyFileSlug(companyContext?.systemConfig?.companyLegal);
+  const dateTag = new Date(timestamp).toISOString().slice(0, 10);
+  const fileName = isTemplate
+    ? `Mau_So_Du_Dau_Ky_3Bang_${slug}.xlsx`
+    : `Xuat_So_Du_Dau_Ky_3Bang_${slug}_${dateTag}.xlsx`;
+
+  return {
+    workbook: wb,
+    fileName,
+    counts: { accounts: s1Rows.length, inventory: s2Rows.length, partners: s3Rows.length },
+  };
+}
+
+export function downloadOpeningBalanceFullExcel(params = {}) {
+  const built = buildOpeningBalanceFullWorkbook(params);
+  XLSX.writeFile(built.workbook, built.fileName);
+  return built;
 }
 
 /**
@@ -1327,5 +1541,7 @@ export default {
   buildReferenceGuideWorksheet,
   buildModuleExcelWorkbook,
   downloadModuleExcel,
+  buildOpeningBalanceFullWorkbook,
+  downloadOpeningBalanceFullExcel,
   parseModuleExcelBuffer,
 };

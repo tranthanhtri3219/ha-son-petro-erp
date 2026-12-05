@@ -8,8 +8,9 @@ import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import AccountingHealthCheckWidget from '../components/AccountingHealthCheckWidget';
 import CurrencyInput, { parseCurrencyString } from '../components/CurrencyInput';
 import SmartImportWizard from '../components/SmartImportWizard';
-import ExcelImportExportBar from '../components/ExcelImportExportBar';
 import { getEffectiveChartOfAccounts } from '../utils/tt99CustomAccounts';
+import { downloadOpeningBalanceFullExcel } from '../utils/excelSheetToolkit';
+import { normalizeFuelCatalogRow } from '../utils/excelStyleHelpers';
 import ErpProcessHub from '../components/ErpProcessHub';
 import BccTierSettlementPanel from '../components/BccTierSettlementPanel';
 import { isSupabaseMode } from '../utils/dataMode';
@@ -45,6 +46,7 @@ export default function GeneralAccounting({ setActiveTab }) {
     addManualJournalEntry,
     addManualVoucherBatch,
     partners = [],
+    creditCustomers = [],
     createAdvanceSettlement,
     recordSupplierPayment,
     runPeriodEndClosing,
@@ -1354,33 +1356,171 @@ export default function GeneralAccounting({ setActiveTab }) {
       }));
   };
 
+  /**
+   * Tạo sẵn khung Tồn kho Xăng dầu đầu kỳ (Sheet 2 — TK 1561) từ Bồn chứa thật / Cửa hàng × Mặt hàng (số lượng = 0)
+   */
+  const buildZeroOpeningInventory = () => {
+    const rows = [];
+    const seen = new Set();
+    const tanks = Array.isArray(tankBaremTables) ? tankBaremTables : [];
+    const fuels = (Array.isArray(systemConfig?.fuelCategories) ? systemConfig.fuelCategories : [])
+      .map(normalizeFuelCatalogRow)
+      .filter((f) => Boolean(f.code));
+
+    if (tanks.length > 0) {
+      tanks.forEach((t, idx) => {
+        const stCode = t.station_code || stations.find((s) => String(s.id) === String(t.station_id))?.station_code || stations[0]?.station_code || 'HSP-CH01';
+        const fuelCode = t.item_code || t.fuel_type || 'RON95_III';
+        const key = `${stCode}|${fuelCode}|${t.tank_code || t.tank_name || idx}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        rows.push({
+          id: `ob-inv-${idx}-${Date.now()}`,
+          station_id: stCode,
+          station_code: stCode,
+          pump_tank: t.tank_name || t.tank_code || '',
+          fuel_code: fuelCode,
+          fuel_name: t.fuel_name || fuelCode,
+          opening_qty: 0,
+          unit_price: 0,
+          opening_value: 0,
+        });
+      });
+    } else {
+      const targetStations = stations.length > 0 ? stations : [{ station_code: 'HSP-CH01' }];
+      const targetFuels =
+        fuels.length > 0
+          ? fuels
+          : [
+              { code: 'RON95_III', name: 'Xăng Không Chì RON 95-III' },
+              { code: 'E5_RON92', name: 'Xăng Sinh Học E5 RON 92-II' },
+              { code: 'DO_005S', name: 'Dầu Điêzen 0,05S-II' },
+            ];
+      let seq = 0;
+      targetStations.forEach((st) => {
+        const stCode = st.station_code || st.code || 'HSP-CH01';
+        targetFuels.forEach((f) => {
+          seq += 1;
+          rows.push({
+            id: `ob-inv-${seq}-${Date.now()}`,
+            station_id: stCode,
+            station_code: stCode,
+            pump_tank: '',
+            fuel_code: f.code,
+            fuel_name: f.name || f.code,
+            opening_qty: 0,
+            unit_price: 0,
+            opening_value: 0,
+          });
+        });
+      });
+    }
+    return rows;
+  };
+
+  /**
+   * Tạo sẵn khung Công nợ Đối tác đầu kỳ (Sheet 3 — TK 131 & 331) từ Khách hàng B2B & Nhà cung cấp đã khai báo (số dư = 0)
+   */
+  const buildZeroOpeningPartners = () => {
+    const rows = [];
+    const seen = new Set();
+
+    (creditCustomers || []).forEach((c, idx) => {
+      const name = c.company_name || c.name || '';
+      const mst = String(c.tax_code || '').trim();
+      const key = `CUSTOMER|${mst || name.toUpperCase()}`;
+      if (!name || seen.has(key)) return;
+      seen.add(key);
+      rows.push({
+        id: `ob-cust-${c.id || idx}`,
+        partner_type: 'CUSTOMER',
+        partner_id: c.id || `kh-${idx}`,
+        partner_name: name,
+        tax_code: mst,
+        opening_debit: Number(c.opening_debt || 0),
+        opening_credit: 0,
+        note: 'Khách hàng công nợ B2B (TK 131)',
+      });
+    });
+
+    (partners || []).forEach((p, idx) => {
+      const pType = String(p.partner_type || p.type || 'SUPPLIER').toUpperCase();
+      const normType = pType === 'CUSTOMER' ? 'CUSTOMER' : 'SUPPLIER';
+      const name = p.name || p.company_name || '';
+      const mst = String(p.tax_code || '').trim();
+      const key = `${normType}|${mst || name.toUpperCase()}`;
+      if (!name || seen.has(key)) return;
+      seen.add(key);
+      rows.push({
+        id: `ob-pt-${p.id || idx}`,
+        partner_type: normType,
+        partner_id: p.id || `pt-${idx}`,
+        partner_name: name,
+        tax_code: mst,
+        opening_debit: Number(p.opening_debit || 0),
+        opening_credit: Number(p.opening_credit || 0),
+        note: normType === 'SUPPLIER' ? 'Nhà cung cấp (TK 331)' : 'Khách hàng B2B (TK 131)',
+      });
+    });
+
+    return rows;
+  };
+
   const handleLoadTt99Skeleton = () => {
-    const skeleton = buildTt99ZeroOpeningAccounts();
-    const existingByCode = new Map(
+    const skeletonAccs = buildTt99ZeroOpeningAccounts();
+    const existingAccByCode = new Map(
       (accountsList || []).map((a) => [String(a.account_code || a.accountCode || '').toUpperCase(), a])
     );
-    // Giữ nguyên số dư đã nhập cho các TK đã có, chỉ bổ sung các TK TT99 còn thiếu với số dư = 0 đ
-    const merged = [...(accountsList || [])];
-    let added = 0;
-    skeleton.forEach((row) => {
-      if (!existingByCode.has(String(row.account_code).toUpperCase())) {
-        merged.push(row);
-        added += 1;
+    const mergedAccs = [...(accountsList || [])];
+    let addedAcc = 0;
+    skeletonAccs.forEach((row) => {
+      if (!existingAccByCode.has(String(row.account_code).toUpperCase())) {
+        mergedAccs.push(row);
+        addedAcc += 1;
       }
     });
-    merged.sort((a, b) =>
+    mergedAccs.sort((a, b) =>
       String(a.account_code || a.accountCode || '').localeCompare(String(b.account_code || b.accountCode || ''))
     );
+
+    const skeletonInv = buildZeroOpeningInventory();
+    const existingInvKeys = new Set(
+      (inventoryList || []).map((inv) => `${inv.station_id || inv.station_code || ''}|${inv.fuel_code || ''}|${inv.pump_tank || ''}`)
+    );
+    const mergedInv = [...(inventoryList || [])];
+    let addedInv = 0;
+    skeletonInv.forEach((row) => {
+      const key = `${row.station_id}|${row.fuel_code}|${row.pump_tank || ''}`;
+      if (!existingInvKeys.has(key)) {
+        mergedInv.push(row);
+        addedInv += 1;
+      }
+    });
+
+    const skeletonPartners = buildZeroOpeningPartners();
+    const existingPartnerKeys = new Set(
+      (partnersList || []).map((p) => `${p.partner_type || 'CUSTOMER'}|${(p.tax_code || p.partner_name || '').toUpperCase()}`)
+    );
+    const mergedPartners = [...(partnersList || [])];
+    let addedPartners = 0;
+    skeletonPartners.forEach((row) => {
+      const key = `${row.partner_type}|${(row.tax_code || row.partner_name || '').toUpperCase()}`;
+      if (!existingPartnerKeys.has(key)) {
+        mergedPartners.push(row);
+        addedPartners += 1;
+      }
+    });
+
     setOpeningBalances((prev) => ({
       ...(prev || {}),
-      accounts: merged,
+      accounts: mergedAccs,
+      inventory: mergedInv,
+      partners: mergedPartners,
     }));
     setOpeningSaveBanner(
-      added > 0
-        ? `✓ Đã nạp sẵn ${added} tài khoản chuẩn TT99 (kèm tiểu khoản ngân hàng, số dư 0 đ). Anh có thể gõ số trực tiếp hoặc bấm "Xuất Excel" để điền rồi Import lại.`
-        : 'Tất cả tài khoản chuẩn TT99 & tiểu khoản công ty đã có sẵn trong bảng.'
+      `✓ Đã nạp khung 3 bảng Đầu kỳ (0 đ): +${addedAcc} Tài khoản TT99 • +${addedInv} mục Tồn kho Bồn 1561 • +${addedPartners} Đối tác 131/331. Anh có thể gõ trực tiếp ở cả 3 tab hoặc bấm "Xuất Excel 3 bảng" điền rồi Import lại.`
     );
-    setTimeout(() => setOpeningSaveBanner(''), 7000);
+    setTimeout(() => setOpeningSaveBanner(''), 8000);
   };
 
   const handleAddCustomOpeningAccountRow = () => {
@@ -4140,9 +4280,9 @@ export default function GeneralAccounting({ setActiveTab }) {
                 type="button"
                 onClick={handleLoadTt99Skeleton}
                 className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                title="Tự tạo sẵn toàn bộ danh sách số hiệu TK chuẩn TT99 (kèm 4 TK ngân hàng tự mở) với số dư = 0 đ"
+                title="Tự tạo sẵn khung cho cả 3 bảng: 1. Tài khoản TT99 (kèm 4 TK ngân hàng), 2. Tồn kho Bồn 1561, 3. Đối tác 131/331 với số dư 0 đ"
               >
-                <i className="ph ph-list-checks"></i> Nạp khung TK TT99 (0 đ)
+                <i className="ph ph-list-checks"></i> Nạp khung 3 bảng (0 đ)
               </button>
               <button
                 type="button"
@@ -4154,29 +4294,45 @@ export default function GeneralAccounting({ setActiveTab }) {
               </button>
               <button
                 type="button"
-                onClick={() => downloadOpeningBalanceTemplate(systemConfig?.companyLegal, stations)}
+                onClick={() => {
+                  const res = downloadOpeningBalanceFullExcel({
+                    isTemplate: true,
+                    companyContext: { stations, systemConfig },
+                    actor: userProfile,
+                  });
+                  setOpeningSaveBanner(`✓ Đã tải file mẫu 4 Sheet đẹp chuẩn: "${res.fileName}" (gồm 1_CanDoiTaiKhoan, 2_TonKho1561, 3_CongNo131_331 và 4_Truong_Mau_Tham_Chieu).`);
+                  setTimeout(() => setOpeningSaveBanner(''), 6000);
+                }}
                 className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-                title="Tải file mẫu Excel gộp 3 Sheet + Sheet kế bên Truong_Mau_Tham_Chieu"
+                title="Tải file mẫu Excel gộp đủ 3 bảng Đầu kỳ + Sheet 4 Truong_Mau_Tham_Chieu có màu & kẻ khung"
               >
-                <i className="ph ph-download-simple text-teal-600"></i> Tải mẫu (.xlsx)
+                <i className="ph ph-download-simple text-teal-600"></i> Tải mẫu 3 bảng (.xlsx)
               </button>
-              <label className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer flex items-center gap-1.5 transition-colors">
-                <i className="ph ph-upload-simple"></i> Import Excel
+              <label className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-xs font-bold cursor-pointer flex items-center gap-1.5 transition-colors">
+                <i className="ph ph-upload-simple"></i> Import 3 bảng Excel
                 <input type="file" accept=".xlsx,.xls,.csv" onChange={handleImportOpeningExcel} className="hidden" />
               </label>
-              <ExcelImportExportBar
-                schemaKey="OPENING_BALANCES"
-                compact
-                hideTemplate
-                hideImport
-                exportRows={(accountsList || []).map((a) => ({
-                  account_code: a.account_code || a.accountCode || '',
-                  account_name: a.account_name || a.accountName || '',
-                  opening_debit: Number(a.opening_debit ?? a.debitOpening ?? 0),
-                  opening_credit: Number(a.opening_credit ?? a.creditOpening ?? 0),
-                  note: a.note || '',
-                }))}
-              />
+              <button
+                type="button"
+                onClick={() => {
+                  const res = downloadOpeningBalanceFullExcel({
+                    accounts: accountsList,
+                    inventory: inventoryList,
+                    partners: partnersList,
+                    isTemplate: false,
+                    companyContext: { stations, systemConfig },
+                    actor: userProfile,
+                  });
+                  setOpeningSaveBanner(
+                    `✓ Đã xuất đủ 3 bảng (${res.counts.accounts} TK • ${res.counts.inventory} tồn kho 1561 • ${res.counts.partners} công nợ 131/331) + Sheet 4 Truong_Mau_Tham_Chieu ra "${res.fileName}".`
+                  );
+                  setTimeout(() => setOpeningSaveBanner(''), 6000);
+                }}
+                className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                title="Xuất cả 3 bảng hiện tại (Cân đối TK + Tồn kho 1561 + Công nợ 131/331) kèm Sheet 4 Truong_Mau_Tham_Chieu"
+              >
+                <i className="ph ph-file-xls"></i> Xuất Excel 3 bảng ({accountsList.length}/{inventoryList.length}/{partnersList.length})
+              </button>
               <button
                 type="button"
                 onClick={handleRestoreOpeningDefaults}
