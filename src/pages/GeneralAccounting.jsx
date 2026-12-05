@@ -9,6 +9,7 @@ import AccountingHealthCheckWidget from '../components/AccountingHealthCheckWidg
 import CurrencyInput, { parseCurrencyString } from '../components/CurrencyInput';
 import SmartImportWizard from '../components/SmartImportWizard';
 import ExcelImportExportBar from '../components/ExcelImportExportBar';
+import { getEffectiveChartOfAccounts } from '../utils/tt99CustomAccounts';
 import ErpProcessHub from '../components/ErpProcessHub';
 import BccTierSettlementPanel from '../components/BccTierSettlementPanel';
 import { isSupabaseMode } from '../utils/dataMode';
@@ -1309,16 +1310,113 @@ export default function GeneralAccounting({ setActiveTab }) {
     setTimeout(() => setOpeningSaveBanner(''), 6000);
   };
 
+  /**
+   * Tạo sẵn bộ khung Hệ thống Tài khoản chuẩn TT99/2025 + Tiểu khoản công ty tự mở (4 TK Ngân hàng 1121-..., 1388, 3388...)
+   * với số dư = 0 đ (tuyệt đối không chèn số tiền ảo) để kế toán gõ trực tiếp hoặc xuất ra Excel điền rồi nhập lại.
+   */
+  const buildTt99ZeroOpeningAccounts = () => {
+    const effectiveAccounts = getEffectiveChartOfAccounts(systemConfig);
+    // Chỉ giữ các tài khoản có số dư trên Bảng Cân đối kế toán (loại 1, 2, 3, 4; bỏ TK đã bãi bỏ 113)
+    const bsAccounts = effectiveAccounts.filter((acc) => {
+      if (acc.is_obsolete) return false;
+      const code = String(acc.code || '');
+      return /^[1-4]/.test(code);
+    });
+
+    // Bổ sung thêm các TK Ngân hàng đã khai báo trong Cài đặt nếu chưa có trong custom_accounts
+    const existingCodes = new Set(bsAccounts.map((a) => String(a.code).toUpperCase()));
+    const extraBanks = [];
+    (systemConfig?.bankingAndCredit?.bankAccounts || []).forEach((b, idx) => {
+      const code = String(b.sub_account || b.accountCode || '').trim().toUpperCase();
+      if (!code || existingCodes.has(code)) return;
+      existingCodes.add(code);
+      extraBanks.push({
+        code,
+        name: `Tiền gửi ${b.bankName || b.bank_name || b.shortName || `NH ${idx + 1}`}${b.accountNumber || b.account_number ? ` (STK ${b.accountNumber || b.account_number})` : ''}`,
+        category: 'Tài sản ngắn hạn',
+      });
+    });
+
+    return [...bsAccounts, ...extraBanks]
+      .sort((a, b) => String(a.code).localeCompare(String(b.code)))
+      .map((acc, idx) => ({
+        id: `ob-tt99-${acc.code}-${idx}`,
+        groupLabel: acc.category || 'Tài khoản TT99',
+        account_code: acc.code,
+        accountCode: acc.code,
+        account_name: acc.name,
+        accountName: acc.name,
+        opening_debit: 0,
+        debitOpening: 0,
+        opening_credit: 0,
+        creditOpening: 0,
+        note: acc.requires_partner ? 'Theo dõi chi tiết theo Đối tượng (Sheet 3)' : '',
+      }));
+  };
+
+  const handleLoadTt99Skeleton = () => {
+    const skeleton = buildTt99ZeroOpeningAccounts();
+    const existingByCode = new Map(
+      (accountsList || []).map((a) => [String(a.account_code || a.accountCode || '').toUpperCase(), a])
+    );
+    // Giữ nguyên số dư đã nhập cho các TK đã có, chỉ bổ sung các TK TT99 còn thiếu với số dư = 0 đ
+    const merged = [...(accountsList || [])];
+    let added = 0;
+    skeleton.forEach((row) => {
+      if (!existingByCode.has(String(row.account_code).toUpperCase())) {
+        merged.push(row);
+        added += 1;
+      }
+    });
+    merged.sort((a, b) =>
+      String(a.account_code || a.accountCode || '').localeCompare(String(b.account_code || b.accountCode || ''))
+    );
+    setOpeningBalances((prev) => ({
+      ...(prev || {}),
+      accounts: merged,
+    }));
+    setOpeningSaveBanner(
+      added > 0
+        ? `✓ Đã nạp sẵn ${added} tài khoản chuẩn TT99 (kèm tiểu khoản ngân hàng, số dư 0 đ). Anh có thể gõ số trực tiếp hoặc bấm "Xuất Excel" để điền rồi Import lại.`
+        : 'Tất cả tài khoản chuẩn TT99 & tiểu khoản công ty đã có sẵn trong bảng.'
+    );
+    setTimeout(() => setOpeningSaveBanner(''), 7000);
+  };
+
+  const handleAddCustomOpeningAccountRow = () => {
+    const newRow = {
+      id: `ob-custom-${Date.now()}`,
+      groupLabel: 'Tiểu khoản tự mở (TT99)',
+      account_code: '1121-',
+      accountCode: '1121-',
+      account_name: '',
+      accountName: '',
+      opening_debit: 0,
+      debitOpening: 0,
+      opening_credit: 0,
+      creditOpening: 0,
+      note: '',
+    };
+    setOpeningBalances((prev) => ({
+      ...(prev || {}),
+      accounts: [...(accountsList || []), newRow],
+    }));
+  };
+
   const handleRestoreOpeningDefaults = () => {
     setConfirmDialog({
-      title: 'Khôi phục số dư đầu kỳ mặc định',
-      message: 'Khôi phục toàn bộ Số dư đầu kỳ về giá trị mẫu chuẩn ban đầu? Các chỉnh sửa chưa lưu sẽ bị thay thế.',
+      title: 'Khởi tạo lại khung Tài khoản TT99 (số dư 0 đ)',
+      message: 'Tạo mới bộ khung toàn bộ Tài khoản đầu kỳ chuẩn TT99/2025 (kèm tiểu khoản 4 TK ngân hàng) với số dư 0 đ? Các số chưa lưu sẽ bị đặt lại.',
       tone: 'danger',
-      confirmLabel: 'Khôi phục mặc định',
+      confirmLabel: 'Nạp khung 0 đ',
       onConfirm: () => {
         setConfirmDialog(null);
-        setOpeningBalances(INITIAL_OPENING_BALANCES);
-        setOpeningSaveBanner('Đã khôi phục số dư đầu kỳ về chuẩn ban đầu.');
+        const zeroAccounts = buildTt99ZeroOpeningAccounts();
+        setOpeningBalances({
+          ...(openingBalances || {}),
+          accounts: zeroAccounts,
+        });
+        setOpeningSaveBanner(`Đã nạp lại khung ${zeroAccounts.length} tài khoản TT99 với số dư 0 đ.`);
         setTimeout(() => setOpeningSaveBanner(''), 6000);
       },
     });
@@ -1333,8 +1431,16 @@ export default function GeneralAccounting({ setActiveTab }) {
         const data = new Uint8Array(evt.target.result);
         const workbook = XLSX.read(data, { type: 'array' });
 
-        // 1. Sheet 1: Số dư tài khoản (1_CanDoiTaiKhoan / So_Du_Tai_Khoan hoặc Sheet đơn)
-        const nonGuideSheets = workbook.SheetNames.filter((n) => !n.toLowerCase().includes('huong') && !n.toLowerCase().includes('guide'));
+        // 1. Sheet 1: Số dư tài khoản (bỏ qua mọi sheet hướng dẫn / Truong_Mau_Tham_Chieu)
+        const nonGuideSheets = workbook.SheetNames.filter((n) => {
+          const low = n.toLowerCase();
+          return (
+            !low.includes('huong') &&
+            !low.includes('guide') &&
+            !low.includes('truong_mau') &&
+            !low.includes('tham_chieu')
+          );
+        });
         const s1Name =
           nonGuideSheets.find((n) => {
             const norm = n.toLowerCase().replace(/[_ ]/g, '');
@@ -4032,9 +4138,25 @@ export default function GeneralAccounting({ setActiveTab }) {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={handleLoadTt99Skeleton}
+                className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                title="Tự tạo sẵn toàn bộ danh sách số hiệu TK chuẩn TT99 (kèm 4 TK ngân hàng tự mở) với số dư = 0 đ"
+              >
+                <i className="ph ph-list-checks"></i> Nạp khung TK TT99 (0 đ)
+              </button>
+              <button
+                type="button"
+                onClick={handleAddCustomOpeningAccountRow}
+                className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                title="Thêm 1 dòng tài khoản / tiểu khoản mới ngay trong bảng"
+              >
+                <i className="ph ph-plus"></i> Thêm dòng TK
+              </button>
+              <button
+                type="button"
                 onClick={() => downloadOpeningBalanceTemplate(systemConfig?.companyLegal, stations)}
-                className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
-                title="Tải file mẫu Excel gộp 3 Sheet chuẩn Số dư Đầu kỳ TT99/2025"
+                className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                title="Tải file mẫu Excel gộp 3 Sheet + Sheet kế bên Truong_Mau_Tham_Chieu"
               >
                 <i className="ph ph-download-simple text-teal-600"></i> Tải mẫu (.xlsx)
               </button>
@@ -4092,8 +4214,35 @@ export default function GeneralAccounting({ setActiveTab }) {
                     {accountsList.map((row, idx) => (
                       <tr key={row.id || idx} className="hover:bg-slate-50/70 transition-colors">
                         <td className="p-3 font-semibold text-slate-900">{row.groupLabel || `Mục ${idx + 1}`}</td>
-                        <td className="p-3 font-mono font-bold text-teal-700">{row.account_code || row.accountCode}</td>
-                        <td className="p-3 text-slate-800">{row.account_name || row.accountName}</td>
+                        <td className="p-3 font-mono font-bold text-teal-700">
+                          <input
+                            type="text"
+                            value={row.account_code || row.accountCode || ''}
+                            onChange={(e) => {
+                              const val = e.target.value.toUpperCase();
+                              const updated = accountsList.map((a, i) =>
+                                i === idx ? { ...a, account_code: val, accountCode: val } : a
+                              );
+                              setOpeningBalances((prev) => ({ ...prev, accounts: updated }));
+                            }}
+                            className="w-28 px-2 py-1 border border-transparent hover:border-slate-200 focus:border-teal-400 rounded font-mono font-bold text-teal-700 bg-transparent focus:bg-white"
+                          />
+                        </td>
+                        <td className="p-3 text-slate-800">
+                          <input
+                            type="text"
+                            value={row.account_name || row.accountName || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              const updated = accountsList.map((a, i) =>
+                                i === idx ? { ...a, account_name: val, accountName: val } : a
+                              );
+                              setOpeningBalances((prev) => ({ ...prev, accounts: updated }));
+                            }}
+                            placeholder="Nhập tên tài khoản..."
+                            className="w-full min-w-[180px] px-2 py-1 border border-transparent hover:border-slate-200 focus:border-teal-400 rounded text-xs text-slate-800 bg-transparent focus:bg-white"
+                          />
+                        </td>
                         <td className="p-3 text-right">
                           <CurrencyInput
                             value={row.opening_debit ?? row.debitOpening ?? 0}
