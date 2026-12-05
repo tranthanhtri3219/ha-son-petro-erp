@@ -975,7 +975,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       )}
 
       <ErpProcessHub
-        title="Tiền gửi ngân hàng & Khế ước vay (1121 / 341)"
+        title="Tiền gửi ngân hàng & Khế ước vay"
         headerBadge={
           <Badge tone="teal" variant="soft" className="tabular-nums">
             Số dư 1121: {formatVND(unifiedCashflow?.balance112 || 0)} ₫

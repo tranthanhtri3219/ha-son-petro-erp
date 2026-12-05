@@ -139,10 +139,11 @@ export default function VoucherTemplates() {
 
   const signatories = useMemo(() => {
     return {
-      director: systemConfig?.companyLegal?.signatories?.director || COMPANY_LEGAL_INFO.directorName || '',
-      chiefAccountant: systemConfig?.companyLegal?.signatories?.chiefAccountant || COMPANY_LEGAL_INFO.chiefAccountantName || '',
+      director: systemConfig?.companyLegal?.signatories?.director || '',
+      chiefAccountant: systemConfig?.companyLegal?.signatories?.chiefAccountant || '',
       treasurer: systemConfig?.companyLegal?.signatories?.treasurer || '',
       preparer: systemConfig?.companyLegal?.signatories?.preparer || userProfile?.full_name || '',
+      storeManager: systemConfig?.companyLegal?.signatories?.storeManager || '',
     };
   }, [systemConfig, userProfile]);
 
@@ -165,42 +166,80 @@ export default function VoucherTemplates() {
   const [reconcileFromDate, setReconcileFromDate] = useState('2026-11-01');
   const [reconcileToDate, setReconcileToDate] = useState('2026-11-30');
 
-  // Dữ liệu điền mẫu linh hoạt cho 12 biểu mẫu còn lại
-  const [form, setForm] = useState({
-    voucher_date: '2026-11-16',
-    book_no: '01/2026',
-    debit_acc: '1111',
-    credit_acc: '131',
-    person_name: 'Chị Hai Trâm / Đại diện khách hàng',
-    department: 'Cửa Hàng Xăng Dầu Số 01',
-    station_code: 'CH01',
-    reason: 'Thu tiền thanh toán công nợ xăng dầu / Chi phí hoạt động trạm',
-    amount: 4500000,
-    attached_docs: '02',
-    payment_method: 'CASH', // CASH | BANK
-    bank_account_name: 'CÔNG TY TNHH VẬN TẢI XĂNG DẦU MIỀN NAM',
-    bank_account_no: '0071001234567',
-    bank_name: 'Vietcombank - CN TP.HCM',
-    prev_advance_debt: 0,
-    advance_due_date: '2026-11-21',
-    actual_spent: 1850000,
-    // Kho & Nhập xuất
-    supplier_or_receiver: 'CÔNG TY CP THƯƠNG MẠI - DỊCH VỤ - NĂNG LƯỢNG HOÀNG GIA',
-    contract_ref: '1710/2025/HĐĐL/HOANGGIA-HASON ngày 17/10/2025',
-    invoice_ref: 'HĐĐT số 00048912 ngày 16/11/2026',
-    warehouse_location: 'Bồn chứa ngầm số 01 & 02 - Cửa Hàng Xăng Dầu Số 01',
-    fuel_item_name: 'Dầu Điêzen 0,05S Mức 2',
-    fuel_code: 'DO005',
-    quantity_liters: 8000,
-    discount_per_liter: 920,
-    unit_price: 25900,
-    // Bàn giao & Cam kết nhân sự
-    handover_from: 'Đại diện Kế Toán Doanh Nghiệp',
-    handover_to: 'Lê Trọng Hùng - Cửa Hàng Trưởng Trạm 01',
-    staff_dob: '15/05/1992',
-    staff_cccd: '079092001234',
-    staff_cccd_date: '10/05/2021',
-    staff_cccd_place: 'Cục Cảnh sát QLHC về TTXH',
+  // Dữ liệu điền mẫu linh hoạt cho 12 biểu mẫu còn lại (Supabase mode: sạch hoàn toàn, không gán cứng tên/số liệu mẫu)
+  const [form, setForm] = useState(() => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const curYear = todayIso.slice(0, 4);
+    if (isSupabaseMode()) {
+      return {
+        voucher_date: todayIso,
+        book_no: `01/${curYear}`,
+        debit_acc: '1111',
+        credit_acc: '131',
+        person_name: '',
+        department: '',
+        station_code: '',
+        reason: '',
+        amount: 0,
+        attached_docs: '',
+        payment_method: 'CASH',
+        bank_account_name: '',
+        bank_account_no: '',
+        bank_name: '',
+        prev_advance_debt: 0,
+        advance_due_date: todayIso,
+        actual_spent: 0,
+        supplier_or_receiver: '',
+        contract_ref: '',
+        invoice_ref: '',
+        warehouse_location: '',
+        fuel_item_name: '',
+        fuel_code: '',
+        quantity_liters: 0,
+        discount_per_liter: 0,
+        unit_price: 0,
+        handover_from: '',
+        handover_to: '',
+        staff_dob: '',
+        staff_cccd: '',
+        staff_cccd_date: '',
+        staff_cccd_place: '',
+      };
+    }
+    return {
+      voucher_date: '2026-11-16',
+      book_no: '01/2026',
+      debit_acc: '1111',
+      credit_acc: '131',
+      person_name: 'Đại diện khách hàng',
+      department: 'Cửa Hàng Xăng Dầu Số 01',
+      station_code: 'CH01',
+      reason: 'Thu tiền thanh toán công nợ xăng dầu / Chi phí hoạt động trạm',
+      amount: 4500000,
+      attached_docs: '02',
+      payment_method: 'CASH', // CASH | BANK
+      bank_account_name: 'CÔNG TY TNHH VẬN TẢI XĂNG DẦU MIỀN NAM',
+      bank_account_no: '0071001234567',
+      bank_name: 'Vietcombank - CN TP.HCM',
+      prev_advance_debt: 0,
+      advance_due_date: '2026-11-21',
+      actual_spent: 1850000,
+      supplier_or_receiver: 'CÔNG TY CP THƯƠNG MẠI - DỊCH VỤ - NĂNG LƯỢNG HOÀNG GIA',
+      contract_ref: '1710/2025/HĐĐL ngày 17/10/2025',
+      invoice_ref: 'HĐĐT số 00048912 ngày 16/11/2026',
+      warehouse_location: 'Bồn chứa ngầm số 01 & 02 - Cửa Hàng Xăng Dầu Số 01',
+      fuel_item_name: 'Dầu Điêzen 0,05S Mức 2',
+      fuel_code: 'DO005',
+      quantity_liters: 8000,
+      discount_per_liter: 920,
+      unit_price: 25900,
+      handover_from: 'Đại diện Kế Toán Doanh Nghiệp',
+      handover_to: 'Cửa Hàng Trưởng Trạm 01',
+      staff_dob: '',
+      staff_cccd: '',
+      staff_cccd_date: '',
+      staff_cccd_place: '',
+    };
   });
 
   const formatVND = (num) =>

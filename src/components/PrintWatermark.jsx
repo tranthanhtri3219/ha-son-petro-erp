@@ -37,6 +37,7 @@ export default function PrintWatermark({
       <div className="flex flex-col items-center justify-center transform -rotate-12 scale-105 opacity-[0.045] print:opacity-[0.055] transition-all">
         <BrandLogo
           size="xl"
+          hideIfEmpty
           className="w-72 sm:w-84 max-w-[65vw] object-contain grayscale brightness-90 filter"
         />
         <div className="mt-3 flex items-center gap-2">

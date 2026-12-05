@@ -139,13 +139,13 @@ export default function GeneralAccounting({ setActiveTab }) {
   };
 
   const legalInfo = safeSystemConfig?.companyLegal || systemConfig?.companyLegal || {};
-  const companyLegalName = legalInfo.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO';
-  const companyShortName = legalInfo.shortName || 'Hà Sơn Petro';
-  const companyTaxCode = legalInfo.taxCode || '0317729257';
-  const companyAddress = legalInfo.address || '36/68 Nguyễn Gia Trí, P. Thạnh Mỹ Tây, TP.HCM';
-  const dirName = legalInfo.signatories?.director || 'Phan Thăng Long';
-  const chiefAccName = legalInfo.signatories?.chiefAccountant || 'Trần Thành Trí';
-  const preparerName = legalInfo.signatories?.preparer || userProfile?.full_name || 'Trần Thành Trí';
+  const companyLegalName = legalInfo.companyName || '';
+  const companyShortName = legalInfo.shortName || legalInfo.companyName || '';
+  const companyTaxCode = legalInfo.taxCode || '';
+  const companyAddress = legalInfo.address || '';
+  const dirName = legalInfo.signatories?.director || '';
+  const chiefAccName = legalInfo.signatories?.chiefAccountant || '';
+  const preparerName = legalInfo.signatories?.preparer || userProfile?.full_name || '';
 
   // Tab cấp 1: 4 phân hệ liên thông (Quy trình + 3 phân hệ tác nghiệp TT99)
   const [mainTab, setMainTab] = useState('PROCESS'); // 'PROCESS' | 'JOURNALS_AND_EQUITY' | 'OPENING_BALANCES' | 'PERIOD_CLOSING'
@@ -382,12 +382,12 @@ export default function GeneralAccounting({ setActiveTab }) {
   const [showSmartImport, setShowSmartImport] = useState(false);
   const [equityForm, setEquityForm] = useState({
     tx_type: 'EQUITY_TRANSFER',
-    tx_date: '2026-11-16',
-    from_partner: 'Phan Thăng Long',
-    to_partner: 'Phạm Thị Yến',
-    amount: 6000000000,
-    legal_doc_no: 'HĐCNVG-06/2026',
-    note: 'Chuyển nhượng 6 tỷ đồng vốn góp giữa các thành viên sáng lập (Nợ 4111 / Có 4111)',
+    tx_date: new Date().toISOString().slice(0, 10),
+    from_partner: '',
+    to_partner: '',
+    amount: 0,
+    legal_doc_no: '',
+    note: '',
   });
 
   // Chứng từ nghiệp vụ khác (NVK) đa dòng định khoản chuẩn TT99/2025
@@ -1790,8 +1790,8 @@ export default function GeneralAccounting({ setActiveTab }) {
           <h1 className="text-[22px] leading-[30px] font-bold tracking-[-0.02em] text-[var(--ink)]">
             Kế toán tổng hợp
           </h1>
-          <Badge tone="ok" variant="soft">
-            Khóa sổ đến: {accountingLockDate}
+          <Badge tone={accountingLockDate ? 'ok' : 'mute'} variant="soft">
+            {accountingLockDate ? `Khóa sổ đến: ${accountingLockDate}` : 'Chưa khóa sổ'}
           </Badge>
         </div>
 
@@ -2876,7 +2876,7 @@ export default function GeneralAccounting({ setActiveTab }) {
                   required
                   value={equityForm.from_partner}
                   onChange={(e) => setEquityForm({ ...equityForm, from_partner: e.target.value })}
-                  placeholder="VD: Phan Thăng Long"
+                  placeholder="VD: Họ tên thành viên góp vốn"
                   className="w-full px-2.5 py-2 border border-gray-200 rounded-lg font-semibold"
                 />
               </div>

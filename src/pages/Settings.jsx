@@ -286,6 +286,12 @@ export default function Settings() {
           notifyUiError(res?.error || 'Không thể tải Logo lên Supabase Storage.');
           return;
         }
+        const nextLegal = {
+          ...(configForm?.companyLegal || {}),
+          logo_storage_path: res.path,
+          logoUrl: res.publicUrl,
+          logoDataUrl: res.publicUrl,
+        };
         setConfigForm((prev) => ({
           ...prev,
           companyLegal: {
@@ -295,7 +301,8 @@ export default function Settings() {
             logoDataUrl: res.publicUrl,
           },
         }));
-        setSaveSuccessBanner('✓ Đã tải Logo lên Supabase Storage (company-branding) và tự động dọn ảnh cũ!');
+        updateSystemConfig('companyLegal', nextLegal, userProfile);
+        setSaveSuccessBanner('✓ Đã tải Logo lên Supabase Storage và áp dụng ngay cho toàn hệ thống & mẫu in!');
         setTimeout(() => setSaveSuccessBanner(''), 4000);
       } finally {
         setUploadingBranding(false);
@@ -329,6 +336,12 @@ export default function Settings() {
           notifyUiError(res?.error || 'Không thể tải Favicon lên Supabase Storage.');
           return;
         }
+        const nextLegal = {
+          ...(configForm?.companyLegal || {}),
+          favicon_storage_path: res.path,
+          faviconUrl: res.publicUrl,
+          faviconDataUrl: res.publicUrl,
+        };
         setConfigForm((prev) => ({
           ...prev,
           companyLegal: {
@@ -338,7 +351,8 @@ export default function Settings() {
             faviconDataUrl: res.publicUrl,
           },
         }));
-        setSaveSuccessBanner('✓ Đã tải Favicon lên Supabase Storage (company-branding) và tự động dọn icon cũ!');
+        updateSystemConfig('companyLegal', nextLegal, userProfile);
+        setSaveSuccessBanner('✓ Đã tải Favicon lên Supabase Storage và áp dụng ngay!');
         setTimeout(() => setSaveSuccessBanner(''), 4000);
       } finally {
         setUploadingBranding(false);
@@ -2162,94 +2176,189 @@ export default function Settings() {
           {/* ======================================================== */}
           {/* TAB 4: LƯƠNG, BHXH, PHỤ CẤP & TNCN                        */}
           {/* ======================================================== */}
-          {activeTab === 'PAYROLL_TAX' && (
+          {activeTab === 'PAYROLL_TAX' && (() => {
+            const basePolicy = DEFAULT_PAYROLL_POLICY_2026 || {};
+            const curPolicy = {
+              ...basePolicy,
+              ...(configForm?.extra_config?.payroll_policy || configForm?.payrollPolicy || {}),
+            };
+            const enableUnion = Boolean(curPolicy.enable_union_fee);
+            const ins = configForm?.payrollConfig?.insuranceRates || {};
+            const empBhxh = Number(ins.employer_bhxh ?? (curPolicy.employer_bh_rates?.bhxh ?? 0.175) * 100);
+            const empBhyt = Number(ins.employer_bhyt ?? (curPolicy.employer_bh_rates?.bhyt ?? 0.03) * 100);
+            const empBhtn = Number(ins.employer_bhtn ?? (curPolicy.employer_bh_rates?.bhtn ?? 0.01) * 100);
+            const empKpcd = enableUnion
+              ? Number(ins.employer_kpcd ?? (curPolicy.employer_union_rate ?? 0.02) * 100) || 2.0
+              : 0;
+            const totalEmployerPct = Number((empBhxh + empBhyt + empBhtn + empKpcd).toFixed(2));
+
+            const eeBhxh = Number(ins.employee_bhxh ?? (curPolicy.employee_bh_rates?.bhxh ?? 0.08) * 100);
+            const eeBhyt = Number(ins.employee_bhyt ?? (curPolicy.employee_bh_rates?.bhyt ?? 0.015) * 100);
+            const eeBhtn = Number(ins.employee_bhtn ?? (curPolicy.employee_bh_rates?.bhtn ?? 0.01) * 100);
+            const totalEmployeePct = Number((eeBhxh + eeBhyt + eeBhtn).toFixed(2));
+
+            const updatePayrollPolicy = (patch, extraSync = {}) => {
+              setConfigForm((prev) => {
+                const nextPolicy = {
+                  ...basePolicy,
+                  ...(prev?.extra_config?.payroll_policy || prev?.payrollPolicy || {}),
+                  ...patch,
+                };
+                const nextPayrollTax = {
+                  ...(prev?.payrollTax || {}),
+                  ...(patch.personal_deduction !== undefined ? { personalDeduction: patch.personal_deduction } : {}),
+                  ...(patch.dependent_deduction !== undefined ? { dependentDeduction: patch.dependent_deduction } : {}),
+                };
+                const nextPitDeductions = {
+                  ...(prev?.payrollConfig?.pitDeductions || {}),
+                  ...(patch.personal_deduction !== undefined
+                    ? { personal: patch.personal_deduction, personalDeduction: patch.personal_deduction }
+                    : {}),
+                  ...(patch.dependent_deduction !== undefined
+                    ? { dependent: patch.dependent_deduction, dependentDeduction: patch.dependent_deduction }
+                    : {}),
+                  ...(extraSync.pitDeductions || {}),
+                };
+                const nextInsuranceRates = {
+                  ...(prev?.payrollConfig?.insuranceRates || {}),
+                  ...(extraSync.insuranceRates || {}),
+                  ...(patch.enable_union_fee !== undefined
+                    ? { employer_kpcd: patch.enable_union_fee ? (Number(nextPolicy.employer_union_rate ?? 0.02) * 100 || 2.0) : 0 }
+                    : {}),
+                };
+                return {
+                  ...prev,
+                  payrollPolicy: nextPolicy,
+                  payrollTax: nextPayrollTax,
+                  payrollConfig: {
+                    ...(prev?.payrollConfig || {}),
+                    insuranceRates: nextInsuranceRates,
+                    pitDeductions: nextPitDeductions,
+                  },
+                  extra_config: {
+                    ...(prev?.extra_config || {}),
+                    payroll_policy: nextPolicy,
+                  },
+                };
+              });
+            };
+
+            const bonusTiers = Array.isArray(curPolicy.station_volume_bonus_tiers)
+              ? curPolicy.station_volume_bonus_tiers
+              : basePolicy.station_volume_bonus_tiers || [];
+            const holidaysStr = Array.isArray(curPolicy.public_holidays_2026)
+              ? curPolicy.public_holidays_2026.join(', ')
+              : '';
+
+            return (
             <div className="space-y-6">
+              {/* 1. Tỷ lệ trích đóng Bảo hiểm & Công tắc Kinh phí Công đoàn */}
               <div className="space-y-3">
-                <h3 className="text-sm font-bold text-slate-900">
-                  1. Tỷ Lệ Trích Đóng Bảo Hiểm & Kinh Phí Công Đoàn
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      1. Tỷ Lệ Trích Đóng Bảo Hiểm & Kinh Phí Công Đoàn
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Công ty chưa có tổ chức Công đoàn cơ sở thì bỏ tích ô KPCĐ (hệ thống tự tính 0 đ, tổng DN chịu 21.5%).
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 cursor-pointer text-xs font-semibold text-slate-800 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={enableUnion}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        updatePayrollPolicy({
+                          enable_union_fee: checked,
+                          employer_union_rate: checked ? (Number(curPolicy.employer_union_rate) || 0.02) : 0.02,
+                        });
+                      }}
+                      className="rounded border-slate-300 text-[var(--teal)] focus:ring-[var(--teal)]"
+                    />
+                    <span>Trích đóng Kinh phí Công đoàn (DN 2% & NLĐ 1%)</span>
+                    <Badge tone={enableUnion ? 'emerald' : 'slate'} variant="soft">
+                      {enableUnion ? 'ĐANG BẬT (TK 3382)' : 'CHƯA ĐÓNG (0 đ)'}
+                    </Badge>
+                  </label>
+                </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="p-3.5 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200/80 space-y-2.5">
                     <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                      <span>Doanh nghiệp chịu (Tổng 23.5%)</span>
+                      <span>Doanh nghiệp chịu (Tổng {totalEmployerPct}%)</span>
                       <span className="text-[var(--teal)]">TK 642 / 641</span>
                     </div>
                     <div className="grid grid-cols-2 gap-2 text-xs">
                       <div>
-                        <span className="text-slate-500 block">BHXH (17.5%):</span>
+                        <span className="text-slate-500 block">BHXH (%):</span>
                         <input
                           type="number"
                           step="0.1"
-                          value={configForm?.payrollConfig?.insuranceRates?.employer_bhxh || 17.5}
+                          value={empBhxh}
                           onChange={(e) => {
                             const val = Number(e.target.value || 0);
-                            setConfigForm((prev) => ({
-                              ...prev,
-                              payrollConfig: {
-                                ...prev.payrollConfig,
-                                insuranceRates: { ...prev.payrollConfig.insuranceRates, employer_bhxh: val },
-                              },
-                            }));
+                            updatePayrollPolicy(
+                              { employer_bh_rates: { ...(curPolicy.employer_bh_rates || {}), bhxh: val / 100 } },
+                              { insuranceRates: { employer_bhxh: val } }
+                            );
                           }}
                           className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-bold tabular-nums"
                         />
                       </div>
                       <div>
-                        <span className="text-slate-500 block">BHYT (3.0%):</span>
+                        <span className="text-slate-500 block">BHYT (%):</span>
                         <input
                           type="number"
                           step="0.1"
-                          value={configForm?.payrollConfig?.insuranceRates?.employer_bhyt || 3.0}
+                          value={empBhyt}
                           onChange={(e) => {
                             const val = Number(e.target.value || 0);
-                            setConfigForm((prev) => ({
-                              ...prev,
-                              payrollConfig: {
-                                ...prev.payrollConfig,
-                                insuranceRates: { ...prev.payrollConfig.insuranceRates, employer_bhyt: val },
-                              },
-                            }));
+                            updatePayrollPolicy(
+                              { employer_bh_rates: { ...(curPolicy.employer_bh_rates || {}), bhyt: val / 100 } },
+                              { insuranceRates: { employer_bhyt: val } }
+                            );
                           }}
                           className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-bold tabular-nums"
                         />
                       </div>
                       <div>
-                        <span className="text-slate-500 block">BHTN (1.0%):</span>
+                        <span className="text-slate-500 block">BHTN (%):</span>
                         <input
                           type="number"
                           step="0.1"
-                          value={configForm?.payrollConfig?.insuranceRates?.employer_bhtn || 1.0}
+                          value={empBhtn}
                           onChange={(e) => {
                             const val = Number(e.target.value || 0);
-                            setConfigForm((prev) => ({
-                              ...prev,
-                              payrollConfig: {
-                                ...prev.payrollConfig,
-                                insuranceRates: { ...prev.payrollConfig.insuranceRates, employer_bhtn: val },
-                              },
-                            }));
+                            updatePayrollPolicy(
+                              { employer_bh_rates: { ...(curPolicy.employer_bh_rates || {}), bhtn: val / 100 } },
+                              { insuranceRates: { employer_bhtn: val } }
+                            );
                           }}
                           className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-bold tabular-nums"
                         />
                       </div>
                       <div>
-                        <span className="text-slate-500 block">KPCĐ (2.0%):</span>
+                        <span className="text-slate-500 block">
+                          KPCĐ (%) {!enableUnion && <em className="text-slate-400">(đang tắt)</em>}:
+                        </span>
                         <input
                           type="number"
                           step="0.1"
-                          value={configForm?.payrollConfig?.insuranceRates?.employer_kpcd || 2.0}
+                          disabled={!enableUnion}
+                          value={empKpcd}
                           onChange={(e) => {
                             const val = Number(e.target.value || 0);
-                            setConfigForm((prev) => ({
-                              ...prev,
-                              payrollConfig: {
-                                ...prev.payrollConfig,
-                                insuranceRates: { ...prev.payrollConfig.insuranceRates, employer_kpcd: val },
-                              },
-                            }));
+                            updatePayrollPolicy(
+                              { employer_union_rate: val / 100 },
+                              { insuranceRates: { employer_kpcd: val } }
+                            );
                           }}
-                          className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-bold tabular-nums"
+                          className={`w-full px-2 py-1 border rounded text-xs font-bold tabular-nums ${
+                            enableUnion
+                              ? 'bg-white border-slate-200 text-slate-900'
+                              : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                          }`}
                         />
                       </div>
                     </div>
@@ -2257,82 +2366,279 @@ export default function Settings() {
 
                   <div className="p-3.5 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200/80 space-y-2.5">
                     <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                      <span>Người lao động trích lương (Tổng 10.5%)</span>
+                      <span>
+                        Người lao động trích lương (Tổng {totalEmployeePct}%{enableUnion ? ' + 1% Đoàn phí' : ''})
+                      </span>
                       <span className="text-[var(--teal)]">TK 338</span>
                     </div>
                     <div className="grid grid-cols-3 gap-2 text-xs">
                       <div>
-                        <span className="text-slate-500 block">BHXH (8.0%):</span>
+                        <span className="text-slate-500 block">BHXH (%):</span>
                         <input
                           type="number"
                           step="0.1"
-                          value={configForm?.payrollConfig?.insuranceRates?.employee_bhxh || 8.0}
+                          value={eeBhxh}
                           onChange={(e) => {
                             const val = Number(e.target.value || 0);
-                            setConfigForm((prev) => ({
-                              ...prev,
-                              payrollConfig: {
-                                ...prev.payrollConfig,
-                                insuranceRates: { ...prev.payrollConfig.insuranceRates, employee_bhxh: val },
-                              },
-                            }));
+                            updatePayrollPolicy(
+                              { employee_bh_rates: { ...(curPolicy.employee_bh_rates || {}), bhxh: val / 100 } },
+                              { insuranceRates: { employee_bhxh: val } }
+                            );
                           }}
                           className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-bold tabular-nums"
                         />
                       </div>
                       <div>
-                        <span className="text-slate-500 block">BHYT (1.5%):</span>
+                        <span className="text-slate-500 block">BHYT (%):</span>
                         <input
                           type="number"
                           step="0.1"
-                          value={configForm?.payrollConfig?.insuranceRates?.employee_bhyt || 1.5}
+                          value={eeBhyt}
                           onChange={(e) => {
                             const val = Number(e.target.value || 0);
-                            setConfigForm((prev) => ({
-                              ...prev,
-                              payrollConfig: {
-                                ...prev.payrollConfig,
-                                insuranceRates: { ...prev.payrollConfig.insuranceRates, employee_bhyt: val },
-                              },
-                            }));
+                            updatePayrollPolicy(
+                              { employee_bh_rates: { ...(curPolicy.employee_bh_rates || {}), bhyt: val / 100 } },
+                              { insuranceRates: { employee_bhyt: val } }
+                            );
                           }}
                           className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-bold tabular-nums"
                         />
                       </div>
                       <div>
-                        <span className="text-slate-500 block">BHTN (1.0%):</span>
+                        <span className="text-slate-500 block">BHTN (%):</span>
                         <input
                           type="number"
                           step="0.1"
-                          value={configForm?.payrollConfig?.insuranceRates?.employee_bhtn || 1.0}
+                          value={eeBhtn}
                           onChange={(e) => {
                             const val = Number(e.target.value || 0);
-                            setConfigForm((prev) => ({
-                              ...prev,
-                              payrollConfig: {
-                                ...prev.payrollConfig,
-                                insuranceRates: { ...prev.payrollConfig.insuranceRates, employee_bhtn: val },
-                              },
-                            }));
+                            updatePayrollPolicy(
+                              { employee_bh_rates: { ...(curPolicy.employee_bh_rates || {}), bhtn: val / 100 } },
+                              { insuranceRates: { employee_bhtn: val } }
+                            );
                           }}
                           className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-bold tabular-nums"
                         />
                       </div>
                     </div>
 
-                    <div className="pt-1 text-[11px] text-slate-500 flex justify-between">
-                      <span>Lương tối thiểu vùng: <b>4.960.000 đ</b></span>
-                      <span>Trần BHXH (20x): <b>46.800.000 đ</b></span>
+                    <div className="pt-1 text-[11px] text-slate-500 flex flex-wrap justify-between gap-2">
+                      <span>
+                        LTTV đang áp dụng:{' '}
+                        <b className="text-slate-800">{Number(curPolicy.regional_min_wage || 0).toLocaleString('vi-VN')} đ</b>
+                      </span>
+                      <span>
+                        Trần BHXH (20×):{' '}
+                        <b className="text-slate-800">
+                          {((curPolicy.base_statutory_salary || 0) * (curPolicy.bhxh_bhyt_cap_multiplier || 20)).toLocaleString('vi-VN')} đ
+                        </b>
+                      </span>
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* 2. Danh mục Phụ cấp */}
+              {/* 2. Chính sách Lương, LTTV, Giảm trừ TNCN & Thưởng Sản lượng (Gộp duy nhất 1 bảng chuẩn) */}
+              <div className="space-y-4 pt-4 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <i className="ph ph-sliders-horizontal text-[var(--teal)]"></i>
+                      2. Chính Sách Lương, Lương Tối Thiểu Vùng, Giảm Trừ TNCN & Thưởng Sản Lượng
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Nguồn cấu hình duy nhất cho toàn bộ công thức bảng lương, trần BHXH/BHTN, giảm trừ gia cảnh TNCN và bậc thưởng sản lượng.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => updatePayrollPolicy({ regional_min_wage: 5310000 })}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                        Number(curPolicy.regional_min_wage) === 5310000
+                          ? 'bg-teal-50 border-teal-300 text-teal-800'
+                          : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      LTTV 2026 (5,31 tr)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updatePayrollPolicy({ regional_min_wage: 5700000 })}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                        Number(curPolicy.regional_min_wage) === 5700000
+                          ? 'bg-teal-50 border-teal-300 text-teal-800'
+                          : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      LTTV 2027 (5,70 tr)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updatePayrollPolicy({ personal_deduction: 15500000, dependent_deduction: 6200000 })}
+                      className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700"
+                    >
+                      TNCN 2026 (15.5M / 6.2M)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
+                    <label className="font-semibold text-slate-600 block">Lương cơ sở (LCS — đ)</label>
+                    <CurrencyInput
+                      value={curPolicy.base_statutory_salary ?? 2340000}
+                      onChange={(val) => updatePayrollPolicy({ base_statutory_salary: Number(val || 0) })}
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono font-bold text-slate-900"
+                    />
+                    <p className="text-[11px] text-slate-500">
+                      Trần BHXH/BHYT (20×): {((curPolicy.base_statutory_salary || 0) * (curPolicy.bhxh_bhyt_cap_multiplier || 20)).toLocaleString('vi-VN')} đ
+                    </p>
+                  </div>
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
+                    <label className="font-semibold text-slate-600 block">Lương tối thiểu vùng (LTTV — đ)</label>
+                    <CurrencyInput
+                      value={curPolicy.regional_min_wage ?? 5310000}
+                      onChange={(val) => updatePayrollPolicy({ regional_min_wage: Number(val || 0) })}
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono font-bold text-slate-900"
+                    />
+                    <p className="text-[11px] text-slate-500">
+                      Trần BHTN (20×): {((curPolicy.regional_min_wage || 0) * (curPolicy.bhtn_cap_multiplier || 20)).toLocaleString('vi-VN')} đ
+                    </p>
+                  </div>
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
+                    <label className="font-semibold text-slate-600 block">Giảm trừ Bản thân (đ/tháng)</label>
+                    <CurrencyInput
+                      value={curPolicy.personal_deduction ?? 15500000}
+                      onChange={(val) => updatePayrollPolicy({ personal_deduction: Number(val || 0) })}
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono font-bold text-slate-900"
+                    />
+                  </div>
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
+                    <label className="font-semibold text-slate-600 block">Giảm trừ Người phụ thuộc (đ/NPT)</label>
+                    <CurrencyInput
+                      value={curPolicy.dependent_deduction ?? 6200000}
+                      onChange={(val) => updatePayrollPolicy({ dependent_deduction: Number(val || 0) })}
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono font-bold text-slate-900"
+                    />
+                  </div>
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
+                    <label className="font-semibold text-slate-600 block">Công chuẩn tháng (ngày)</label>
+                    <input
+                      type="number"
+                      value={curPolicy.standard_work_days ?? 26}
+                      onChange={(e) => updatePayrollPolicy({ standard_work_days: Number(e.target.value || 26) })}
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-slate-900"
+                    />
+                  </div>
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
+                    <label className="font-semibold text-slate-600 block">Đơn giá thông ca (đ/buổi)</label>
+                    <CurrencyInput
+                      value={curPolicy.extra_shift_unit_rate ?? 60000}
+                      onChange={(val) => updatePayrollPolicy({ extra_shift_unit_rate: Number(val || 0) })}
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-slate-900"
+                    />
+                  </div>
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
+                    <label className="font-semibold text-slate-600 block">Tỷ lệ thưởng CHT (%)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={Math.round((curPolicy.bonus_lead_share_pct ?? 0.2) * 100)}
+                      onChange={(e) => {
+                        const leadPct = Math.min(100, Math.max(0, Number(e.target.value || 0))) / 100;
+                        updatePayrollPolicy({
+                          bonus_lead_share_pct: leadPct,
+                          bonus_staff_share_pct: Number((1 - leadPct).toFixed(2)),
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-slate-900"
+                    />
+                    <p className="text-[11px] text-slate-500">
+                      NVBH còn lại: {Math.round((curPolicy.bonus_staff_share_pct ?? 0.8) * 100)}%
+                    </p>
+                  </div>
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
+                    <label className="font-semibold text-slate-600 block">Biểu thuế TNCN 5 bậc</label>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      ≤10tr: 5% • ≤30tr: 10% • ≤60tr: 20% • ≤100tr: 30% • &gt;100tr: 35%
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
+                    <label className="font-semibold text-slate-600 block">Ngày hiệu lực chính sách lương & TNCN</label>
+                    <input
+                      type="date"
+                      value={configForm?.payrollConfig?.pitDeductions?.effective_from || ''}
+                      onChange={(e) => updatePayrollPolicy({}, { pitDeductions: { effective_from: e.target.value } })}
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-slate-900"
+                    />
+                  </div>
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
+                    <label className="font-semibold text-slate-600 block">Người phê duyệt chính sách</label>
+                    <input
+                      type="text"
+                      placeholder="Ghi rõ chức danh / người ký duyệt"
+                      value={configForm?.payrollConfig?.pitDeductions?.approved_by || ''}
+                      onChange={(e) => updatePayrollPolicy({}, { pitDeductions: { approved_by: e.target.value } })}
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded text-slate-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-2">
+                    <span className="font-semibold text-slate-700 block">Bảng bậc thưởng sản lượng trạm (đ/Lít)</span>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {bonusTiers.map((tier, tIdx) => (
+                        <div key={tIdx} className="p-2 bg-white border border-slate-200 rounded space-y-1">
+                          <span className="text-[11px] text-slate-500 block">
+                            {tier.max_liters ? `< ${(tier.max_liters / 1000).toFixed(0)}k L` : 'Bậc cao nhất'}
+                          </span>
+                          <input
+                            type="number"
+                            value={tier.rate_vnd_per_liter ?? 0}
+                            onChange={(e) => {
+                              const nextTiers = bonusTiers.map((t, i) =>
+                                i === tIdx ? { ...t, rate_vnd_per_liter: Number(e.target.value || 0) } : t
+                              );
+                              updatePayrollPolicy({ station_volume_bonus_tiers: nextTiers });
+                            }}
+                            className="w-full px-2 py-1 border border-slate-200 rounded font-mono text-slate-900"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
+                    <label className="font-semibold text-slate-700 block">
+                      Danh sách ngày Quốc lễ trong năm (YYYY-MM-DD, cách nhau dấu phẩy)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={holidaysStr}
+                      onChange={(e) =>
+                        updatePayrollPolicy({
+                          public_holidays_2026: e.target.value
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-xs text-slate-900"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. Danh mục Phụ cấp */}
               <div className="space-y-3 pt-3 border-t border-slate-100">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold text-slate-900">
-                    2. Danh Mục Phụ Cấp & Quy Tắc Tính Thuế / Bảo Hiểm
+                    3. Danh Mục Phụ Cấp & Quy Tắc Tính Thuế / Bảo Hiểm
                   </h3>
                   <button
                     type="button"
@@ -2459,353 +2765,9 @@ export default function Settings() {
                   </table>
                 </div>
               </div>
-
-              {/* 3. Mức Giảm trừ Gia cảnh */}
-              <div className="space-y-3 pt-3 border-t border-slate-100">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-slate-900">
-                    3. Mức Giảm Trừ Gia Cảnh Thuế Thu Nhập Cá Nhân (TNCN)
-                  </h3>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfigForm((prev) => ({
-                          ...prev,
-                          payrollTax: { ...(prev.payrollTax || {}), personalDeduction: 11000000, dependentDeduction: 4400000 },
-                          payrollConfig: {
-                            ...prev.payrollConfig,
-                            pitDeductions: { personal: 11000000, dependent: 4400000 },
-                            pitDeductionsByYear: {
-                              ...(prev.payrollConfig?.pitDeductionsByYear || {}),
-                              '2025': { personal: 11000000, dependent: 4400000 },
-                            },
-                          },
-                        }));
-                      }}
-                      className="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700"
-                    >
-                      Mốc 2025 (11M / 4.4M)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfigForm((prev) => ({
-                          ...prev,
-                          payrollTax: { ...(prev.payrollTax || {}), personalDeduction: 15500000, dependentDeduction: 6200000 },
-                          payrollConfig: {
-                            ...prev.payrollConfig,
-                            pitDeductions: { personal: 15500000, dependent: 6200000 },
-                            pitDeductionsByYear: {
-                              ...(prev.payrollConfig?.pitDeductionsByYear || {}),
-                              '2026': { personal: 15500000, dependent: 6200000 },
-                            },
-                          },
-                        }));
-                      }}
-                      className="px-2.5 py-1 bg-teal-50 hover:bg-teal-100 border border-teal-300 rounded-lg text-xs font-semibold text-teal-800"
-                    >
-                      Mốc 2026 (15.5M / 6.2M)
-                    </button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="p-3 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200/70 space-y-1">
-                    <label className="block text-xs font-semibold text-slate-600">
-                      Giảm trừ bản thân người nộp thuế (VNĐ/tháng)
-                    </label>
-                    <CurrencyInput
-                      emptyWhenZero
-                      placeholder="Chưa cấu hình"
-                      value={configForm?.payrollTax?.personalDeduction ?? configForm?.payrollConfig?.pitDeductions?.personal ?? ''}
-                      onChange={(val) => {
-                        setConfigForm((prev) => ({
-                          ...prev,
-                          payrollTax: {
-                            ...(prev.payrollTax || {}),
-                            personalDeduction: val,
-                          },
-                          payrollConfig: {
-                            ...prev.payrollConfig,
-                            pitDeductions: {
-                              ...prev.payrollConfig?.pitDeductions,
-                              personal: val,
-                              personalDeduction: val,
-                            },
-                          },
-                        }));
-                      }}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm font-bold text-slate-900"
-                    />
-                  </div>
-
-                  <div className="p-3 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200/70 space-y-1">
-                    <label className="block text-xs font-semibold text-slate-600">
-                      Giảm trừ mỗi người phụ thuộc (VNĐ/tháng)
-                    </label>
-                    <CurrencyInput
-                      emptyWhenZero
-                      placeholder="Chưa cấu hình"
-                      value={configForm?.payrollTax?.dependentDeduction ?? configForm?.payrollConfig?.pitDeductions?.dependent ?? ''}
-                      onChange={(val) => {
-                        setConfigForm((prev) => ({
-                          ...prev,
-                          payrollTax: {
-                            ...(prev.payrollTax || {}),
-                            dependentDeduction: val,
-                          },
-                          payrollConfig: {
-                            ...prev.payrollConfig,
-                            pitDeductions: {
-                              ...prev.payrollConfig?.pitDeductions,
-                              dependent: val,
-                              dependentDeduction: val,
-                            },
-                          },
-                        }));
-                      }}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm font-bold text-slate-900"
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                  <div className="p-3 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200/70 space-y-1">
-                    <label className="block text-xs font-semibold text-slate-600">
-                      Ngày hiệu lực biểu mức giảm trừ (effective_from)
-                    </label>
-                    <input
-                      type="date"
-                      value={configForm?.payrollConfig?.pitDeductions?.effective_from || ''}
-                      onChange={(e) => {
-                        const eff = e.target.value;
-                        setConfigForm((prev) => ({
-                          ...prev,
-                          payrollConfig: {
-                            ...prev.payrollConfig,
-                            pitDeductions: { ...prev.payrollConfig?.pitDeductions, effective_from: eff },
-                          },
-                        }));
-                      }}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono text-slate-900"
-                    />
-                  </div>
-                  <div className="p-3 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200/70 space-y-1">
-                    <label className="block text-xs font-semibold text-slate-600">
-                      Người phê duyệt mức giảm trừ (approved_by)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Ghi rõ chức danh / người ký duyệt"
-                      value={configForm?.payrollConfig?.pitDeductions?.approved_by || ''}
-                      onChange={(e) => {
-                        const app = e.target.value;
-                        setConfigForm((prev) => ({
-                          ...prev,
-                          payrollConfig: {
-                            ...prev.payrollConfig,
-                            pitDeductions: { ...prev.payrollConfig?.pitDeductions, approved_by: app },
-                          },
-                        }));
-                      }}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-900"
-                    />
-                  </div>
-                </div>
-              </div>
-              {/* 4.4 Chính sách Lương, Bảo hiểm, Công đoàn & Thuế TNCN 2026 (extra_config.payroll_policy) */}
-              {(() => {
-                const basePolicy = DEFAULT_PAYROLL_POLICY_2026 || {};
-                const curPolicy = {
-                  ...basePolicy,
-                  ...(configForm?.extra_config?.payroll_policy || configForm?.payrollPolicy || {}),
-                };
-                const updatePayrollPolicy = (patch) => {
-                  setConfigForm((prev) => {
-                    const nextPolicy = {
-                      ...basePolicy,
-                      ...(prev?.extra_config?.payroll_policy || prev?.payrollPolicy || {}),
-                      ...patch,
-                    };
-                    return {
-                      ...prev,
-                      payrollPolicy: nextPolicy,
-                      extra_config: {
-                        ...(prev?.extra_config || {}),
-                        payroll_policy: nextPolicy,
-                      },
-                    };
-                  });
-                };
-                const bonusTiers = Array.isArray(curPolicy.station_volume_bonus_tiers)
-                  ? curPolicy.station_volume_bonus_tiers
-                  : basePolicy.station_volume_bonus_tiers || [];
-                const holidaysStr = Array.isArray(curPolicy.public_holidays_2026)
-                  ? curPolicy.public_holidays_2026.join(', ')
-                  : '';
-
-                return (
-                  <div className="space-y-4 pt-4 border-t border-slate-200">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                          <i className="ph ph-sliders-horizontal text-[var(--teal)]"></i>
-                          Chính Sách Lương, Bảo Hiểm, Công Đoàn & Thuế TNCN 2026 (Lưu DB system_configs)
-                        </h3>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          Toàn bộ công thức bảng lương 2026, trần BHXH/BHTN, công tắc KPCĐ và bậc thưởng sản lượng đọc trực tiếp từ cấu hình này.
-                        </p>
-                      </div>
-                      <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer text-xs font-semibold text-slate-800">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(curPolicy.enable_union_fee)}
-                          onChange={(e) => updatePayrollPolicy({ enable_union_fee: e.target.checked })}
-                          className="rounded border-slate-300 text-[var(--teal)] focus:ring-[var(--teal)]"
-                        />
-                        <span>Trích KPCĐ DN (2%) & Đoàn phí NLĐ (1%)</span>
-                        <Badge tone={curPolicy.enable_union_fee ? 'emerald' : 'slate'} variant="soft">
-                          {curPolicy.enable_union_fee ? 'ĐANG BẬT (TK 3382)' : 'ĐANG TẮT (0 đ)'}
-                        </Badge>
-                      </label>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
-                        <label className="font-semibold text-slate-600 block">Lương cơ sở (LCS — đ)</label>
-                        <input
-                          type="number"
-                          value={curPolicy.base_statutory_salary ?? 2340000}
-                          onChange={(e) => updatePayrollPolicy({ base_statutory_salary: Number(e.target.value || 0) })}
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-slate-900"
-                        />
-                        <p className="text-[11px] text-slate-500">
-                          Trần BHXH/BHYT (20×): {((curPolicy.base_statutory_salary || 0) * (curPolicy.bhxh_bhyt_cap_multiplier || 20)).toLocaleString('vi-VN')} đ
-                        </p>
-                      </div>
-                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
-                        <label className="font-semibold text-slate-600 block">Lương tối thiểu vùng (LTTV — đ)</label>
-                        <input
-                          type="number"
-                          value={curPolicy.regional_min_wage ?? 5310000}
-                          onChange={(e) => updatePayrollPolicy({ regional_min_wage: Number(e.target.value || 0) })}
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-slate-900"
-                        />
-                        <p className="text-[11px] text-slate-500">
-                          Trần BHTN (20×): {((curPolicy.regional_min_wage || 0) * (curPolicy.bhtn_cap_multiplier || 20)).toLocaleString('vi-VN')} đ
-                        </p>
-                      </div>
-                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
-                        <label className="font-semibold text-slate-600 block">Giảm trừ Bản thân 2026 (đ)</label>
-                        <input
-                          type="number"
-                          value={curPolicy.personal_deduction ?? 15500000}
-                          onChange={(e) => updatePayrollPolicy({ personal_deduction: Number(e.target.value || 0) })}
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-slate-900"
-                        />
-                      </div>
-                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
-                        <label className="font-semibold text-slate-600 block">Giảm trừ Người phụ thuộc (đ/NPT)</label>
-                        <input
-                          type="number"
-                          value={curPolicy.dependent_deduction ?? 6200000}
-                          onChange={(e) => updatePayrollPolicy({ dependent_deduction: Number(e.target.value || 0) })}
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-slate-900"
-                        />
-                      </div>
-                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
-                        <label className="font-semibold text-slate-600 block">Công chuẩn tháng (ngày)</label>
-                        <input
-                          type="number"
-                          value={curPolicy.standard_work_days ?? 26}
-                          onChange={(e) => updatePayrollPolicy({ standard_work_days: Number(e.target.value || 26) })}
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-slate-900"
-                        />
-                      </div>
-                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
-                        <label className="font-semibold text-slate-600 block">Đơn giá thông ca (đ/buổi)</label>
-                        <input
-                          type="number"
-                          value={curPolicy.extra_shift_unit_rate ?? 60000}
-                          onChange={(e) => updatePayrollPolicy({ extra_shift_unit_rate: Number(e.target.value || 0) })}
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-slate-900"
-                        />
-                      </div>
-                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
-                        <label className="font-semibold text-slate-600 block">Tỷ lệ thưởng CHT (%)</label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          value={Math.round((curPolicy.bonus_lead_share_pct ?? 0.2) * 100)}
-                          onChange={(e) => {
-                            const leadPct = Math.min(100, Math.max(0, Number(e.target.value || 0))) / 100;
-                            updatePayrollPolicy({
-                              bonus_lead_share_pct: leadPct,
-                              bonus_staff_share_pct: Number((1 - leadPct).toFixed(2)),
-                            });
-                          }}
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-slate-900"
-                        />
-                        <p className="text-[11px] text-slate-500">
-                          NVBH còn lại: {Math.round((curPolicy.bonus_staff_share_pct ?? 0.8) * 100)}%
-                        </p>
-                      </div>
-                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
-                        <label className="font-semibold text-slate-600 block">Biểu thuế TNCN 5 bậc 2026</label>
-                        <p className="text-[11px] text-slate-600 leading-relaxed">
-                          ≤10tr: 5% • ≤30tr: 10% • ≤60tr: 20% • ≤100tr: 30% • &gt;100tr: 35%
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
-                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-2">
-                        <span className="font-semibold text-slate-700 block">Bảng bậc thưởng sản lượng trạm (đ/Lít)</span>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                          {bonusTiers.map((tier, tIdx) => (
-                            <div key={tIdx} className="p-2 bg-white border border-slate-200 rounded space-y-1">
-                              <span className="text-[11px] text-slate-500 block">
-                                {tier.max_liters ? `< ${(tier.max_liters / 1000).toFixed(0)}k L` : 'Bậc cao nhất'}
-                              </span>
-                              <input
-                                type="number"
-                                value={tier.rate_vnd_per_liter ?? 0}
-                                onChange={(e) => {
-                                  const nextTiers = bonusTiers.map((t, i) =>
-                                    i === tIdx ? { ...t, rate_vnd_per_liter: Number(e.target.value || 0) } : t
-                                  );
-                                  updatePayrollPolicy({ station_volume_bonus_tiers: nextTiers });
-                                }}
-                                className="w-full px-2 py-1 border border-slate-200 rounded font-mono text-slate-900"
-                              />
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                      <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
-                        <label className="font-semibold text-slate-700 block">
-                          Danh sách ngày Quốc lễ 2026 (YYYY-MM-DD, cách nhau dấu phẩy)
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={holidaysStr}
-                          onChange={(e) =>
-                            updatePayrollPolicy({
-                              public_holidays_2026: e.target.value
-                                .split(',')
-                                .map((s) => s.trim())
-                                .filter(Boolean),
-                            })
-                          }
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-xs text-slate-900"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
             </div>
-          )}
+            );
+          })()}
 
           {/* ======================================================== */}
           {/* TAB 5: PHÁP NHÂN, NGƯỜI KÝ & CHỨNG TỪ (MỤC 6 MỚI)       */}
@@ -4950,15 +4912,44 @@ export default function Settings() {
                 </button>
               </div>
 
+              {/* Tài khoản & Phiên đăng nhập (luôn hiển thị rõ nút Đăng xuất) */}
+              <div className="border border-slate-200 rounded-[var(--radius-md)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                    <i className="ph ph-user-circle text-xl"></i>
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900">
+                      Tài Khoản & Phiên Đăng Nhập
+                    </h4>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Đang đăng nhập: <b className="text-slate-800">{userProfile?.full_name || 'Người dùng'}</b>
+                      {userProfile?.role_name ? ` (${userProfile.role_name})` : ''}
+                      {userProfile?.email ? ` • ${userProfile.email}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={logout}
+                  className="px-4 py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer"
+                >
+                  <i className="ph ph-sign-out text-sm"></i>
+                  <span>Đăng xuất tài khoản</span>
+                </button>
+              </div>
+
+              {/* Công cụ kiểm thử dữ liệu mẫu: CHỈ hiển thị ở môi trường dev cục bộ, ẩn tuyệt đối trên Production / Supabase */}
+              {!import.meta.env.PROD && !isSupabaseMode() && (
               <div className="border border-slate-200 rounded-[var(--radius-md)] p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
                   <div className="flex items-start gap-3">
                     <div className="w-9 h-9 rounded-lg bg-[var(--teal-soft)] text-[var(--teal)] flex items-center justify-center shrink-0">
-                      <i className="ph ph-shield-check text-xl"></i>
+                      <i className="ph ph-flask text-xl"></i>
                     </div>
                     <div>
                       <h4 className="text-sm font-bold text-slate-900">
-                        Chế Độ Vận Hành Thực Tế (Khóa Go-Live & Làm Sạch Dữ Liệu Mẫu)
+                        Công Cụ Kiểm Thử Cục Bộ (Local Dev Only)
                       </h4>
                     </div>
                   </div>
@@ -4981,9 +4972,7 @@ export default function Settings() {
                       <span>Nạp dữ liệu mẫu 1 tháng chuẩn</span>
                     </button>
 
-                    {!import.meta.env.PROD &&
-                      !isSupabaseMode() &&
-                      canWipeOperationalData({ actor: userProfile, isProd: Boolean(import.meta.env.PROD), dataMode: isSupabaseMode() ? 'supabase' : 'local' }).allowed && (
+                    {canWipeOperationalData({ actor: userProfile, isProd: Boolean(import.meta.env.PROD), dataMode: isSupabaseMode() ? 'supabase' : 'local' }).allowed && (
                       <button
                         type="button"
                         onClick={() => {
@@ -5008,14 +4997,6 @@ export default function Settings() {
                     >
                       {showRoleSwitcher ? 'Đang BẬT thanh đổi vai trò' : '✓ Đã KHÓA thanh đổi vai trò'}
                     </button>
-
-                    <button
-                      type="button"
-                      onClick={logout}
-                      className="px-3.5 py-2 bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 rounded-lg text-xs font-semibold transition-colors"
-                    >
-                      Đăng xuất
-                    </button>
                   </div>
                 </div>
 
@@ -5025,9 +5006,8 @@ export default function Settings() {
                   </div>
                 )}
 
-                {!import.meta.env.PROD && !isSupabaseMode() && (
                 <div>
-                  <p className="text-[11px] font-bold text-slate-400  tracking-wider mb-2.5">
+                  <p className="text-[11px] font-bold text-slate-400 tracking-wider mb-2.5">
                     Danh sách Tài khoản Công vụ (Mật khẩu mặc định kiểm thử cục bộ)
                   </p>
                   <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
@@ -5043,8 +5023,8 @@ export default function Settings() {
                     ))}
                   </div>
                 </div>
-                )}
               </div>
+              )}
             </div>
           )}
         </div>

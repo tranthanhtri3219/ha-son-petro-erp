@@ -511,10 +511,10 @@ export default function PurchasingHub({ setActiveTab }) {
       )}
 
       <ErpProcessHub
-        title="Mua hàng & Công nợ đầu mối (1561 / 1562 / 331)"
+        title="Mua hàng & Công nợ đầu mối"
         headerBadge={
           <Badge tone="neutral" variant="outline">
-            Khóa sổ đến: {accountingLockDate}
+            {accountingLockDate ? `Khóa sổ đến: ${accountingLockDate}` : 'Chưa khóa sổ'}
           </Badge>
         }
         headerRight={

@@ -112,13 +112,13 @@ export const NAV_GROUPS = [
       },
       {
         id: 'purchasing_hub',
-        label: 'Mua hàng (156/331)',
+        label: 'Mua hàng',
         icon: 'ph-shopping-cart',
         roles: ['DIRECTOR', 'ACCOUNTANT'],
       },
       {
         id: 'sales_hub',
-        label: 'Bán hàng (511/131)',
+        label: 'Bán hàng',
         icon: 'ph-storefront',
         roles: ['DIRECTOR', 'ACCOUNTANT', 'SALES'],
       },
@@ -197,13 +197,13 @@ export const NAV_GROUPS = [
     items: [
       {
         id: 'cash_fund',
-        label: 'Quỹ tiền mặt (1111)',
+        label: 'Quỹ tiền mặt',
         icon: 'ph-wallet',
         roles: ['DIRECTOR', 'ACCOUNTANT', 'STATION_MGR'],
       },
       {
         id: 'treasury_loans',
-        label: 'Tiền gửi & Vay (1121/341)',
+        label: 'Tiền gửi & Vay',
         icon: 'ph-coins',
         roles: ['DIRECTOR', 'ACCOUNTANT'],
         badgeKey: 'loanAlertCount',

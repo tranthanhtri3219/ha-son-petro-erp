@@ -93,7 +93,7 @@ export default function PayrollPayslipPrint({
                 {/* Header Công ty */}
                 <div className="flex items-start justify-between gap-4 pb-3 border-b-2 border-slate-800">
                   <div className="flex items-center gap-3">
-                    <BrandLogo size="sm" className="h-9 w-auto object-contain" />
+                    <BrandLogo size="sm" hideIfEmpty className="h-9 w-auto object-contain" />
                     <div>
                       <div className="font-bold uppercase text-sm text-slate-900">
                         {legal.companyName || 'DOANH NGHIỆP'}

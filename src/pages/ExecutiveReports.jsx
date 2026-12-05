@@ -102,9 +102,9 @@ export default function ExecutiveReports({ setActiveTab }) {
   } = useData();
 
   const legalInfo = systemConfig?.companyLegal || {};
-  const companyLegalName = legalInfo.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO';
-  const companyTaxCode = legalInfo.taxCode || '0317729257';
-  const companyAddress = legalInfo.address || '36/68 Nguyễn Gia Trí, P. Thạnh Mỹ Tây, TP.HCM';
+  const companyLegalName = legalInfo.companyName || '';
+  const companyTaxCode = legalInfo.taxCode || '';
+  const companyAddress = legalInfo.address || '';
 
   const [mainTab, setMainTab] = useState('BI'); // 'BI' | 'A4'
   const [activeReport, setActiveReport] = useState('B01_B02_DN');
@@ -2223,15 +2223,15 @@ export default function ExecutiveReports({ setActiveTab }) {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-slate-50/70 rounded-xl border border-slate-200">
                     <div>
                       <span className="font-semibold text-slate-500">1. Tên doanh nghiệp:</span>{' '}
-                      <b className="text-slate-900">{systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}</b>
+                      <b className="text-slate-900">{systemConfig?.companyLegal?.companyName || 'Chưa cấu hình trong Cài đặt'}</b>
                     </div>
                     <div>
                       <span className="font-semibold text-slate-500">2. Mã số thuế:</span>{' '}
-                      <b className="font-mono text-slate-900">{systemConfig?.companyLegal?.taxCode || '0317729257'}</b>
+                      <b className="font-mono text-slate-900">{systemConfig?.companyLegal?.taxCode || '—'}</b>
                     </div>
                     <div className="sm:col-span-2">
                       <span className="font-semibold text-slate-500">3. Địa chỉ trụ sở chính:</span>{' '}
-                      <span className="text-slate-900">{systemConfig?.companyLegal?.address || 'Ấp Tiền Lân 1, Xã Bà Điểm, Huyện Hóc Môn, TP. Hồ Chí Minh'}</span>
+                      <span className="text-slate-900">{systemConfig?.companyLegal?.address || '—'}</span>
                     </div>
                     <div>
                       <span className="font-semibold text-slate-500">4. Hình thức sở hữu:</span> Công ty TNHH hai thành viên trở lên
@@ -2551,7 +2551,7 @@ export default function ExecutiveReports({ setActiveTab }) {
                 <p className="text-[11px] text-slate-500 italic">(Ký, họ tên)</p>
                 <div className="h-20"></div>
                 <p className="font-bold text-slate-900">
-                  {systemConfig?.companyLegal?.signatories?.preparer || 'Trần Thành Trí'}
+                  {systemConfig?.companyLegal?.signatories?.preparer || ''}
                 </p>
               </div>
 
@@ -2560,7 +2560,7 @@ export default function ExecutiveReports({ setActiveTab }) {
                 <p className="text-[11px] text-slate-500 italic">(Ký, họ tên)</p>
                 <div className="h-20"></div>
                 <p className="font-bold text-slate-900">
-                  {systemConfig?.companyLegal?.signatories?.chiefAccountant || 'Trần Thành Trí'}
+                  {systemConfig?.companyLegal?.signatories?.chiefAccountant || ''}
                 </p>
               </div>
 
@@ -2569,7 +2569,7 @@ export default function ExecutiveReports({ setActiveTab }) {
                 <p className="text-[11px] text-slate-500 italic">(Ký, họ tên, đóng dấu)</p>
                 <div className="h-20"></div>
                 <p className="font-bold text-slate-900">
-                  {systemConfig?.companyLegal?.signatories?.director || 'Phan Thăng Long'}
+                  {systemConfig?.companyLegal?.signatories?.director || ''}
                 </p>
               </div>
             </div>

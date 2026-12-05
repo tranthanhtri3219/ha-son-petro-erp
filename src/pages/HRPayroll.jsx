@@ -1434,7 +1434,7 @@ export default function HRPayroll({ setActiveTab }) {
                 BẢNG CHẤM CÔNG THÁNG {monthStr} NĂM {yearStr}
               </h2>
               <p className="italic text-[10pt] text-black">
-                (Đơn vị: {stationFilter === 'ALL' ? 'Toàn Công Ty TNHH Hà Sơn Petro' : stationFilter} - Số ngày công chuẩn: {standardWorkDays} ngày)
+                (Đơn vị: {stationFilter === 'ALL' ? (systemConfig?.companyLegal?.companyName || 'Toàn Doanh Nghiệp') : stationFilter} - Số ngày công chuẩn: {standardWorkDays} ngày)
               </p>
             </div>
 
@@ -1521,28 +1521,28 @@ export default function HRPayroll({ setActiveTab }) {
               <div className="space-y-16">
                 <p className="font-bold uppercase text-[9.5pt]">NGƯỜI LẬP BIỂU</p>
                 <p className="font-bold text-[10pt]">
-                  {systemConfig?.companyLegal?.signatories?.preparer || 'Trần Thành Trí'}
+                  {systemConfig?.companyLegal?.signatories?.preparer || ''}
                 </p>
               </div>
 
               <div className="space-y-16">
                 <p className="font-bold uppercase text-[9.5pt]">KẾ TOÁN TRƯỞNG</p>
                 <p className="font-bold text-[10pt]">
-                  {systemConfig?.companyLegal?.signatories?.chiefAccountant || 'Trần Thành Trí'}
+                  {systemConfig?.companyLegal?.signatories?.chiefAccountant || ''}
                 </p>
               </div>
 
               <div className="space-y-16">
                 <p className="font-bold uppercase text-[9.5pt]">CỬA HÀNG TRƯỞNG</p>
                 <p className="font-bold text-[10pt]">
-                  {systemConfig?.companyLegal?.signatories?.treasurer || 'Lê Trọng Hùng'}
+                  {systemConfig?.companyLegal?.signatories?.storeManager || systemConfig?.companyLegal?.signatories?.treasurer || ''}
                 </p>
               </div>
 
               <div className="space-y-16">
                 <p className="font-bold uppercase text-[9.5pt]">GIÁM ĐỐC DUYỆT</p>
                 <p className="font-bold text-[10pt]">
-                  {systemConfig?.companyLegal?.signatories?.director || 'Phan Thăng Long'}
+                  {systemConfig?.companyLegal?.signatories?.director || ''}
                 </p>
               </div>
             </div>

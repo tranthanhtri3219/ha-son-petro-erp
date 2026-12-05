@@ -1256,8 +1256,8 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
           (printVoucherRequest.request_code || '').toUpperCase().startsWith('TU-');
         const voucherTitle = isAdvance ? 'GIẤY ĐỀ NGHỊ TẠM ỨNG' : 'GIẤY ĐỀ NGHỊ THANH TOÁN';
         const voucherCodeTT = isAdvance ? 'Mẫu số 03 - TT' : 'Mẫu số 04 - TT';
-        const chiefAccountant = systemConfig?.companyLegal?.signatories?.chiefAccountant || 'Trần Thành Trí';
-        const directorName = systemConfig?.companyLegal?.signatories?.director || 'Phan Thăng Long';
+        const chiefAccountant = systemConfig?.companyLegal?.signatories?.chiefAccountant || '';
+        const directorName = systemConfig?.companyLegal?.signatories?.director || '';
         const amountWords = numberToVietnameseWords
           ? numberToVietnameseWords(printVoucherRequest.amount)
           : docSoThanhChu(printVoucherRequest.amount);
@@ -1805,9 +1805,9 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
         const totalSpent = spentItems.reduce((acc, it) => acc + Number(it.amount || 0), 0);
         const diff = advAmount - totalSpent;
 
-        const directorName = systemConfig?.companyLegal?.signatories?.director || systemConfig?.companyInfo?.director || 'Phan Thăng Long';
-        const chiefAccountant = systemConfig?.companyLegal?.signatories?.chiefAccountant || systemConfig?.companyInfo?.chief_accountant || 'Trần Thành Trí';
-        const cashierName = systemConfig?.companyLegal?.signatories?.treasurer || 'Thủ quỹ';
+        const directorName = systemConfig?.companyLegal?.signatories?.director || systemConfig?.companyInfo?.director || '';
+        const chiefAccountant = systemConfig?.companyLegal?.signatories?.chiefAccountant || systemConfig?.companyInfo?.chief_accountant || '';
+        const cashierName = systemConfig?.companyLegal?.signatories?.treasurer || '';
 
         return (
           <div className="fixed inset-0 bg-gray-900 bg-opacity-70 z-50 flex items-center justify-center p-4">

@@ -101,13 +101,13 @@ export default function LedgersAndTax() {
   } = useData();
 
   const legalInfo = systemConfig?.companyLegal || {};
-  const companyLegalName = legalInfo.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO';
-  const companyShortName = legalInfo.shortName || 'Hệ thống';
-  const companyTaxCode = legalInfo.taxCode || '0317729257';
-  const companyAddress = legalInfo.address || '36/68 Nguyễn Gia Trí, P. Thạnh Mỹ Tây, TP.HCM';
-  const dirName = legalInfo.signatories?.director || legalInfo.directorName || 'Phan Thăng Long';
-  const chiefAccName = legalInfo.signatories?.chiefAccountant || legalInfo.chiefAccountantName || 'Trần Thành Trí';
-  const preparerName = legalInfo.signatories?.preparer || userProfile?.full_name || 'Kế toán viên';
+  const companyLegalName = legalInfo.companyName || '';
+  const companyShortName = legalInfo.shortName || legalInfo.companyName || '';
+  const companyTaxCode = legalInfo.taxCode || '';
+  const companyAddress = legalInfo.address || '';
+  const dirName = legalInfo.signatories?.director || legalInfo.directorName || '';
+  const chiefAccName = legalInfo.signatories?.chiefAccountant || legalInfo.chiefAccountantName || '';
+  const preparerName = legalInfo.signatories?.preparer || userProfile?.full_name || '';
 
   const [activeSubTab, setActiveSubTab] = useState(() => {
     try {
@@ -2238,7 +2238,7 @@ export default function LedgersAndTax() {
 
       // Sheet 2: NKC (S03a-DN)
       const nkcData = [
-        ['CÔNG TY TNHH HÀ SƠN PETRO', '', '', '', '', '', ''],
+        [companyLegalName, '', '', '', '', '', ''],
         ['SỔ NHẬT KÝ CHUNG (MẪU S03a-DN - TT 99/2025/TT-BTC)', '', '', '', '', '', ''],
         [`Kỳ báo cáo: ${bookDateRange.label}`, '', '', '', '', '', ''],
         ['', '', '', '', '', '', ''],
@@ -2251,7 +2251,7 @@ export default function LedgersAndTax() {
 
       // Sheet 3: Sổ Cái (S03b-DN)
       const soCaiData = [
-        ['CÔNG TY TNHH HÀ SƠN PETRO', '', '', '', '', ''],
+        [companyLegalName, '', '', '', '', ''],
         [`SỔ CÁI TÀI KHOẢN ${selectedBookAccount} (MẪU S03b-DN - TT 99/2025/TT-BTC)`, '', '', '', '', ''],
         [`Kỳ báo cáo: ${bookDateRange.label}`, '', '', '', '', ''],
         ['', '', '', '', '', ''],
@@ -2264,7 +2264,7 @@ export default function LedgersAndTax() {
 
       // Sheet 4: Sổ Quỹ & NH (S07-S08)
       const soQuyData = [
-        ['CÔNG TY TNHH HÀ SƠN PETRO', '', '', '', '', ''],
+        [companyLegalName, '', '', '', '', ''],
         ['SỔ QUỸ TIỀN MẶT & SỔ TIỀN GỬI NGÂN HÀNG (S07-DN & S08-DN)', '', '', '', '', ''],
         [`Kỳ báo cáo: ${bookDateRange.label}`, '', '', '', '', ''],
         ['', '', '', '', '', ''],
@@ -2277,7 +2277,7 @@ export default function LedgersAndTax() {
 
       // Sheet 5: Công Nợ 131-331
       const congNoData = [
-        ['CÔNG TY TNHH HÀ SƠN PETRO', '', '', '', '', '', '', ''],
+        [companyLegalName, '', '', '', '', '', '', ''],
         ['BẢNG TỔNG HỢP CÔNG NỢ PHẢI THU (131) & PHẢI TRẢ (331)', '', '', '', '', '', '', ''],
         [`Kỳ báo cáo: ${bookDateRange.label}`, '', '', '', '', '', '', ''],
         ['', '', '', '', '', '', '', ''],
@@ -2289,7 +2289,7 @@ export default function LedgersAndTax() {
 
       // Sheet 6: NXT Kho (S10-DN)
       const nxtData = [
-        ['CÔNG TY TNHH HÀ SƠN PETRO', '', '', '', '', '', '', '', '', '', '', ''],
+        [companyLegalName, '', '', '', '', '', '', '', '', '', '', ''],
         ['BÁO CÁO TỔNG HỢP NHẬP XUẤT TỒN KHO HÀNG HÓA (MẪU S10-DN)', '', '', '', '', '', '', '', '', '', '', ''],
         [`Kỳ báo cáo: ${bookDateRange.label}`, '', '', '', '', '', '', '', '', '', '', ''],
         ['', '', '', '', '', '', '', '', '', '', '', ''],
@@ -2301,7 +2301,7 @@ export default function LedgersAndTax() {
 
       // Sheet 7: TSCD & CCDC (S09-DN & 242)
       const tscdData = [
-        ['CÔNG TY TNHH HÀ SƠN PETRO', '', '', '', '', ''],
+        [companyLegalName, '', '', '', '', ''],
         ['SỔ TÀI SẢN CỐ ĐỊNH & PHÂN BỔ CHI PHÍ TRẢ TRƯỚC (S09-DN & TK 242)', '', '', '', '', ''],
         [`Kỳ báo cáo: ${bookDateRange.label}`, '', '', '', '', ''],
         ['', '', '', '', '', ''],
@@ -2313,7 +2313,7 @@ export default function LedgersAndTax() {
 
       // Sheet 8: Sổ Chi Tiết Tài Khoản Đa Năng (Mẫu S38-DN)
       const s38ExportData = [
-        ['CÔNG TY TNHH HÀ SƠN PETRO', '', '', '', '', '', '', ''],
+        [companyLegalName, '', '', '', '', '', '', ''],
         [`SỔ CHI TIẾT TÀI KHOẢN ${selectedS38Account} (MẪU S38-DN - TT 99/2025/TT-BTC)`, '', '', '', '', '', '', ''],
         [`Kỳ báo cáo: ${bookDateRange.label} | Trạm: ${bookStation === 'ALL' ? 'Toàn công ty' : bookStation} | Đối tượng: ${s38PartnerFilter}`, '', '', '', '', '', '', ''],
         ['', '', '', '', '', '', '', ''],

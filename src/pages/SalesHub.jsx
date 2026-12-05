@@ -492,10 +492,14 @@ export default function SalesHub({ setActiveTab }) {
       )}
 
       <ErpProcessHub
-        title="Bán hàng & Công nợ khách hàng (5111 / 131)"
+        title="Bán hàng & Công nợ khách hàng"
         headerBadge={
           <Badge tone="neutral" variant="outline">
-            {isSalesRole ? 'Chế độ Kinh doanh (Đã ẩn giá vốn)' : `Khóa sổ đến: ${accountingLockDate}`}
+            {isSalesRole
+              ? 'Chế độ Kinh doanh (Đã ẩn giá vốn)'
+              : accountingLockDate
+                ? `Khóa sổ đến: ${accountingLockDate}`
+                : 'Chưa khóa sổ'}
           </Badge>
         }
         headerRight={

@@ -779,7 +779,7 @@ export default function CashFund({ setActiveTab }) {
   return (
     <>
       <ErpProcessHub
-        title="Quỹ Tiền Mặt (TK 1111)"
+        title="Quỹ Tiền Mặt"
         headerBadge={
           <span className="px-2.5 py-0.5 rounded-[var(--radius-sm)] text-xs font-bold bg-[#E8F7F4] text-[#0D9488] tabular-nums">
             Tổng tồn {isStationMgr ? authorizedSafes[0]?.shortLabel : 'các két'}: {formatVND(totalCashOnHand)} ₫

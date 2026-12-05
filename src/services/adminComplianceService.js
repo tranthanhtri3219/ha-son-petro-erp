@@ -1672,8 +1672,8 @@ export const buildSafeSystemConfig = ({
     payrollTax: {
       ...INITIAL_SYSTEM_CONFIG.payrollTax,
       ...(cfg.payrollTax || {}),
-      personalDeduction: cfg.payrollTax?.personalDeduction || payrollPolicy.personal_deduction || DEFAULT_PAYROLL_POLICY_2026.personal_deduction,
-      dependentDeduction: cfg.payrollTax?.dependentDeduction || payrollPolicy.dependent_deduction || DEFAULT_PAYROLL_POLICY_2026.dependent_deduction,
+      personalDeduction: payrollPolicy.personal_deduction || cfg.payrollTax?.personalDeduction || DEFAULT_PAYROLL_POLICY_2026.personal_deduction,
+      dependentDeduction: payrollPolicy.dependent_deduction || cfg.payrollTax?.dependentDeduction || DEFAULT_PAYROLL_POLICY_2026.dependent_deduction,
     },
     companyLegal: {
       ...legalBase,

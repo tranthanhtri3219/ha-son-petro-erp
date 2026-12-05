@@ -484,7 +484,7 @@ export function buildPriceDecisionVoucherSnapshot(publishedAdjustment, systemCon
     attached_docs_note: `Công văn ${publishedAdjustment.bct_dispatch_no} của Bộ Công Thương`,
     doc_status: 'POSTED',
     signatories: {
-      director: systemConfig?.companyLegal?.signatories?.director || 'Phan Thăng Long',
+      director: systemConfig?.companyLegal?.signatories?.director || '',
     },
   };
 }

@@ -51,12 +51,11 @@ export default function PrintCompanyHeader({
       {/* Khối bên trái: Pháp nhân công ty chuẩn lề trái theo NĐ 30/2020 & TT 99/2025 */}
       <div className="flex-1 min-w-0 pr-3 sm:pr-4 text-left flex flex-col items-start">
         {showTopLogo && (
-          <div className="mb-2">
-            <BrandLogo
-              size="sm"
-              className="h-7 sm:h-8 print:h-8 w-auto object-contain"
-            />
-          </div>
+          <BrandLogo
+            size="sm"
+            hideIfEmpty
+            className="mb-2 h-7 sm:h-8 print:h-8 w-auto object-contain"
+          />
         )}
         <div className="flex flex-col w-full">
           <p className="font-bold uppercase text-[10.5pt] sm:text-[11pt] tracking-tight sm:tracking-normal leading-snug text-black whitespace-nowrap">

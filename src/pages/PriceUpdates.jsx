@@ -945,7 +945,7 @@ export default function PriceUpdates() {
       )
       .join('\n');
 
-    const companyLegalName = systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO';
+    const companyLegalName = systemConfig?.companyLegal?.companyName || 'DOANH NGHIỆP XĂNG DẦU';
     const fullMessage = `⛽ ${companyLegalName}
 📢 THÔNG BÁO ĐIỀU CHỈNH GIÁ BÁN LẺ XĂNG DẦU
 📄 Theo Công văn số: ${adj.bct_dispatch_no || '9846/BCT-TTTN'} của Liên Bộ Công Thương - Tài chính
@@ -1411,11 +1411,11 @@ Trân trọng thông báo.`;
                   <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                     <div className="flex items-center gap-3">
                       <div className="w-12 h-12 rounded-[var(--radius-md)] bg-teal-700 text-white flex items-center justify-center font-extrabold text-xl">
-                        HSP
+                        {systemConfig?.companyLegal?.shortCode || 'ERP'}
                       </div>
                       <div>
                         <h2 className="text-base font-extrabold text-teal-900 tracking-tight uppercase">
-                          {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
+                          {systemConfig?.companyLegal?.companyName || 'Chưa cấu hình pháp nhân'}
                         </h2>
                         <span className="text-[11px] font-semibold text-slate-500">
                           Hệ thống Cửa hàng Bán lẻ Xăng dầu & Vận tải Chuyên dụng
@@ -1557,7 +1557,7 @@ Trân trọng thông báo.`;
               <div className="flex justify-between items-start pb-4 border-b border-black">
                 <div className="text-center space-y-1">
                   <p className="font-bold text-xs uppercase text-slate-900">
-                    {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
+                    {systemConfig?.companyLegal?.companyName || 'Chưa cấu hình pháp nhân'}
                   </p>
                   <p className="text-xs font-semibold text-slate-700">
                     Số: <span className="font-mono">{activeAdjustment.decision_no || 'QĐDG-2611-01'}</span>
@@ -1588,7 +1588,7 @@ Trân trọng thông báo.`;
                   Về việc điều chỉnh giá bán lẻ xăng dầu tại hệ thống Cửa hàng Xăng dầu trực thuộc
                 </p>
                 <p className="text-xs font-extrabold uppercase tracking-wider text-slate-900 pt-1">
-                  GIÁM ĐỐC {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
+                  GIÁM ĐỐC {systemConfig?.companyLegal?.companyName || ''}
                 </p>
               </div>
 
@@ -1607,7 +1607,7 @@ Trân trọng thông báo.`;
                   của Liên Bộ Công Thương – Tài chính về việc điều hành kinh doanh xăng dầu;
                 </p>
                 <p>
-                  - Căn cứ Điều lệ tổ chức và hoạt động của {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'} và tình hình kinh doanh xăng dầu thực tế,
+                  - Căn cứ Điều lệ tổ chức và hoạt động của {systemConfig?.companyLegal?.companyName || 'Doanh nghiệp'} và tình hình kinh doanh xăng dầu thực tế,
                 </p>
               </div>
 
@@ -1618,7 +1618,7 @@ Trân trọng thông báo.`;
               {/* Nội dung các Điều */}
               <div className="space-y-4 text-xs leading-relaxed text-slate-900 text-justify">
                 <p>
-                  <b>Điều 1.</b> Ban hành giá bán lẻ các mặt hàng xăng dầu áp dụng thống nhất tại hệ thống Cửa hàng Xăng dầu trực thuộc {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'} kể từ <b>{activeAdjustment.effective_time || '15h00'} ngày {activeAdjustment.effective_date ? activeAdjustment.effective_date.split('-').reverse().join('/') : '19/11/2026'}</b> chi tiết như sau (Đã bao gồm Thuế BVMT và Thuế GTGT):
+                  <b>Điều 1.</b> Ban hành giá bán lẻ các mặt hàng xăng dầu áp dụng thống nhất tại hệ thống Cửa hàng Xăng dầu trực thuộc {systemConfig?.companyLegal?.companyName || 'Doanh nghiệp'} kể từ <b>{activeAdjustment.effective_time || '15h00'} ngày {activeAdjustment.effective_date ? activeAdjustment.effective_date.split('-').reverse().join('/') : '19/11/2026'}</b> chi tiết như sau (Đã bao gồm Thuế BVMT và Thuế GTGT):
                 </p>
 
                 {/* Bảng giá trong Quyết định */}
@@ -1680,7 +1680,7 @@ Trân trọng thông báo.`;
                     (Ký sống & đóng dấu đỏ)
                   </div>
                   <p className="font-bold text-slate-900">
-                    {systemConfig?.companyLegal?.signatories?.director || 'Phan Thăng Long'}
+                    {systemConfig?.companyLegal?.signatories?.director || ''}
                   </p>
                 </div>
               </div>
