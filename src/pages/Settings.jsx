@@ -2804,22 +2804,6 @@ export default function Settings() {
                   </div>
                 );
               })()}
-
-              {/* 4.5 Tự Thiết Kế Tiểu Khoản TT99/2025/TT-BTC (4 TK Ngân hàng 1121-..., 1388, 3388...) */}
-              <Tt99CustomAccountsPanel
-                customAccounts={configForm?.extra_config?.custom_accounts || configForm?.customAccounts || []}
-                bankAccounts={configForm?.bankingAndCredit?.bankAccounts || []}
-                onChangeCustomAccounts={(nextAccounts) => {
-                  setConfigForm((prev) => ({
-                    ...prev,
-                    customAccounts: nextAccounts,
-                    extra_config: {
-                      ...(prev?.extra_config || {}),
-                      custom_accounts: nextAccounts,
-                    },
-                  }));
-                }}
-              />
             </div>
           )}
 
@@ -4371,6 +4355,22 @@ export default function Settings() {
                   )}
                 </div>
               </div>
+
+              {/* Tự Thiết Kế Tiểu Khoản TT99/2025/TT-BTC (4 TK Ngân hàng 1121-..., 1388, 3388, 141...) */}
+              <Tt99CustomAccountsPanel
+                customAccounts={configForm?.extra_config?.custom_accounts || configForm?.customAccounts || []}
+                bankAccounts={configForm?.bankingAndCredit?.bankAccounts || []}
+                onChangeCustomAccounts={(nextAccounts) => {
+                  setConfigForm((prev) => ({
+                    ...prev,
+                    customAccounts: nextAccounts,
+                    extra_config: {
+                      ...(prev?.extra_config || {}),
+                      custom_accounts: nextAccounts,
+                    },
+                  }));
+                }}
+              />
             </div>
           )}
 
@@ -4408,38 +4408,70 @@ export default function Settings() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-slate-800">
-                      {(configForm?.bankingAndCredit?.bankAccounts || []).map((acc, aIdx) => (
-                        <tr key={acc.id || aIdx} className="hover:bg-slate-50">
-                          <td className="py-2 px-3 font-bold text-slate-900">{acc.bank_name}</td>
-                          <td className="py-2 px-3 font-mono font-semibold text-[var(--teal)]">{maskBankAccount(acc.account_no)}</td>
-                          <td className="py-2 px-3">{acc.account_holder}</td>
-                          <td className="py-2 px-3 font-mono text-[11px] font-bold text-slate-700">{acc.sub_account}</td>
-                          <td className="py-2 px-3">
-                            <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-700">
-                              {acc.station_id === 'ALL' ? 'Toàn công ty' : `Trạm HSP-CH0${acc.station_id}`}
-                            </span>
-                          </td>
-                          <td className="py-2 px-3 text-center">
-                            {acc.is_default && (
-                              <span className="px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                Mặc định
+                      {(configForm?.bankingAndCredit?.bankAccounts || []).map((acc, aIdx) => {
+                        const matchedStation =
+                          acc.station_id && acc.station_id !== 'ALL'
+                            ? (stations || []).find(
+                                (s) =>
+                                  sameStationId(s.id, acc.station_id) ||
+                                  String(s.station_code || s.code || '') === String(acc.station_id)
+                              ) ||
+                              (configForm?.stations || []).find((s) => sameStationId(s.id, acc.station_id))
+                            : null;
+                        const stationLabel =
+                          !acc.station_id || acc.station_id === 'ALL'
+                            ? 'Toàn công ty'
+                            : matchedStation
+                              ? `${matchedStation.station_code || matchedStation.code} — ${matchedStation.station_name || matchedStation.name}`
+                              : String(acc.station_id);
+
+                        return (
+                          <tr key={acc.id || aIdx} className="hover:bg-slate-50">
+                            <td className="py-2 px-3 font-bold text-slate-900">{acc.bank_name}</td>
+                            <td className="py-2 px-3 font-mono font-semibold text-[var(--teal)]">{maskBankAccount(acc.account_no)}</td>
+                            <td className="py-2 px-3">{acc.account_holder}</td>
+                            <td className="py-2 px-3">
+                              <input
+                                type="text"
+                                value={acc.sub_account || ''}
+                                onChange={(e) => {
+                                  const val = e.target.value.toUpperCase();
+                                  const next = (configForm?.bankingAndCredit?.bankAccounts || []).map((item, idx) =>
+                                    idx === aIdx ? { ...item, sub_account: val } : item
+                                  );
+                                  updateConfigField('bankingAndCredit', 'bankAccounts', next);
+                                }}
+                                placeholder="VD: 1121.MB"
+                                className="w-32 px-2 py-1 border border-slate-200 focus:border-teal-500 rounded font-mono text-[11px] font-bold text-slate-800 bg-white"
+                              />
+                            </td>
+                            <td className="py-2 px-3">
+                              <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-700">
+                                {stationLabel}
                               </span>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = configForm.bankingAndCredit.bankAccounts.filter((_, i) => i !== aIdx);
-                                updateConfigField('bankingAndCredit', 'bankAccounts', next);
-                              }}
-                              className="text-red-400 hover:text-red-600 p-1"
-                            >
-                              <i className="ph ph-trash"></i>
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                            <td className="py-2 px-3 text-center">
+                              {acc.is_default && (
+                                <span className="px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  Mặc định
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = configForm.bankingAndCredit.bankAccounts.filter((_, i) => i !== aIdx);
+                                  updateConfigField('bankingAndCredit', 'bankAccounts', next);
+                                }}
+                                className="text-red-400 hover:text-red-600 p-1 cursor-pointer"
+                              >
+                                <i className="ph ph-trash"></i>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

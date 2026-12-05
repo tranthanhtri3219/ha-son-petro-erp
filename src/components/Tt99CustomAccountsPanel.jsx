@@ -102,15 +102,18 @@ export default function Tt99CustomAccountsPanel({
     const existingCodes = new Set(safeList.map((a) => String(a.code).toUpperCase()));
     const additions = [];
     banks.forEach((b, idx) => {
-      const bankLabel = b.shortName || b.bankName || b.bank_name || `NH${idx + 1}`;
-      const accNo = b.accountNumber || b.account_number || '';
-      const generatedCode = suggestBankSubAccountCode(bankLabel, accNo);
+      const bankLabel = b.shortName || b.bank_name || b.bankName || `NH${idx + 1}`;
+      const accNo = b.account_no || b.accountNumber || b.account_number || '';
+      const declaredSub = String(b.sub_account || b.accountCode || '').trim().toUpperCase();
+      const generatedCode = declaredSub && declaredSub.startsWith('112')
+        ? declaredSub
+        : suggestBankSubAccountCode(bankLabel, accNo);
       if (existingCodes.has(generatedCode)) return;
       existingCodes.add(generatedCode);
       additions.push(
         buildCustomSubAccountRecord({
           code: generatedCode,
-          name: `Tiền gửi ${bankLabel}${accNo ? ` (STK ${accNo})` : ''}`,
+          name: `Tiền gửi ${bankLabel}${accNo ? ` (STK ...${String(accNo).slice(-4)})` : ''}`,
           parentStandardCode: '112',
           requires_partner: false,
           requires_station: false,
@@ -131,7 +134,7 @@ export default function Tt99CustomAccountsPanel({
         <div>
           <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
             <i className="ph ph-tree-structure text-teal-600 text-lg" />
-            <span>4.5 Tự Thiết Kế Tiểu Khoản Kế Toán Chuẩn Thông Tư 99/2025/TT-BTC</span>
+            <span>Tự Thiết Kế Tiểu Khoản Kế Toán Chuẩn Thông Tư 99/2025/TT-BTC</span>
           </h4>
           <p className="text-xs text-slate-500 mt-0.5">
             TT99 bỏ quy định cứng TK cấp 2 — anh tự mở tiểu khoản riêng cho 4 Ngân hàng (<code>1121-VCB</code>, <code>1121-ACB</code>…),{' '}
