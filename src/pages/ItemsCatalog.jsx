@@ -3,6 +3,7 @@ import { useData } from '../contexts/DataContext';
 import { useAuth } from '../contexts/AuthContext';
 import { getTodayVN } from '../utils/vnDate';
 import CurrencyInput from '../components/CurrencyInput';
+import ExcelImportExportBar from '../components/ExcelImportExportBar';
 
 const formatVND = (num) => Number(num || 0).toLocaleString('vi-VN');
 
@@ -367,12 +368,73 @@ export default function ItemsCatalog() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <ExcelImportExportBar
+            schemaKey="ITEMS"
+            exportRows={(itemsCatalog || []).map((it) => ({
+              item_code: it.item_code || it.code || '',
+              item_name: it.item_name || it.name || '',
+              item_type: it.item_type || 'HANG_HOA',
+              item_group: it.item_group || '',
+              unit: it.unit || 'Lít',
+              vat_rate: it.vat_rate ?? '10',
+              env_tax_per_unit: Number(it.env_tax_per_unit || 0),
+              warehouse_account: it.warehouse_account || '1561',
+              revenue_account: it.revenue_account || '5111',
+              expense_cogs_account: it.expense_cogs_account || '632',
+            }))}
+            hideImport={!canManage}
+            onImportRows={
+              canManage
+                ? async (validRows) => {
+                    let count = 0;
+                    const existingCodes = new Set(
+                      (itemsCatalog || []).map((i) => String(i.item_code || '').trim().toUpperCase())
+                    );
+                    for (const r of validRows) {
+                      const code = String(r.item_code || '').trim().toUpperCase();
+                      if (!code || existingCodes.has(code)) continue;
+                      const rawType = String(r.item_type || 'HANG_HOA').trim().toUpperCase();
+                      const normType =
+                        rawType === 'NHIEN_LIEU'
+                          ? 'HANG_HOA'
+                          : ['HANG_HOA', 'VAT_TU', 'CCDC', 'DICH_VU'].includes(rawType)
+                            ? rawType
+                            : 'HANG_HOA';
+                      await Promise.resolve(
+                        addItemCatalog?.({
+                          item_code: code,
+                          item_name: r.item_name,
+                          item_type: normType,
+                          item_group: r.item_group || (rawType === 'NHIEN_LIEU' ? 'Xăng dầu thương mại' : 'Hàng hóa'),
+                          unit: r.unit || 'Lít',
+                          vat_rate: String(r.vat_rate ?? '10'),
+                          env_tax_per_unit: Number(r.env_tax_per_unit || 0),
+                          warehouse_account: r.warehouse_account || '1561',
+                          revenue_account: r.revenue_account || '5111',
+                          expense_cogs_account: r.expense_cogs_account || '632',
+                          costing_method: 'BQGQ',
+                          is_active: true,
+                        })
+                      );
+                      existingCodes.add(code);
+                      count += 1;
+                    }
+                    return { importedCount: count, message: count < validRows.length ? 'đã bỏ qua mã trùng' : '' };
+                  }
+                : null
+            }
+            onNotify={({ text }) => {
+              setBanner(text);
+              setTimeout(() => setBanner(''), 5500);
+            }}
+          />
+
           <button
             type="button"
             onClick={handleExportCSV}
-            className="px-3.5 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-[var(--radius-md)] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="px-3 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-[var(--radius-md)] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
           >
-            <i className="ph ph-file-csv text-emerald-600 text-base"></i> Xuất CSV
+            <i className="ph ph-file-csv text-emerald-600 text-base"></i> CSV
           </button>
 
           {canManage && (

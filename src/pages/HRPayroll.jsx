@@ -20,6 +20,7 @@ import {
   Payroll2026BonusAndExportBar,
 } from '../components/HrPayroll2026Workspace';
 import { Badge, Button } from '../components/ui/IndustrialUI';
+import ExcelImportExportBar from '../components/ExcelImportExportBar';
 
 // Bộ mã ký hiệu chấm công chuẩn 2026 (hỗ trợ cả mã mẫu 2026 và mã cũ)
 const ATTENDANCE_CODE_LABELS = {
@@ -604,6 +605,71 @@ export default function HRPayroll({ setActiveTab }) {
             <span>In bảng công</span>
           </button>
         </div>
+
+        {(userProfile?.role_code === 'DIRECTOR' || userProfile?.role_code === 'ACCOUNTANT') && (
+          <ExcelImportExportBar
+            schemaKey="EMPLOYEES"
+            compact
+            exportRows={(staffList.length > 0 ? staffList : payrollRecords || []).map((emp) => {
+              const st = (stations || []).find(
+                (s) => String(s.id) === String(emp.station_id) || s.station_code === emp.station_code
+              );
+              return {
+                emp_code: emp.emp_code || emp.employee_code || '',
+                full_name: emp.full_name || emp.name || '',
+                role_title: emp.role_title || emp.position || '',
+                station_code: st?.station_code || emp.station_code || 'VP',
+                base_salary: Number(emp.base_salary || 0),
+                insurance_salary: Number(emp.insurance_salary || 0),
+                dependents_count: Number(emp.dependents_count ?? emp.dependents ?? 0),
+                phone: emp.phone || '',
+                bank_name: emp.bank_name || '',
+                bank_account: emp.bank_account || '',
+              };
+            })}
+            onImportRows={async (validRows) => {
+              let count = 0;
+              const existingCodes = new Set(
+                (staffList || []).map((e) => String(e.emp_code || e.employee_code || '').trim().toUpperCase())
+              );
+              for (const r of validRows) {
+                const code = String(r.emp_code || '').trim().toUpperCase();
+                if (!code || existingCodes.has(code)) continue;
+                const matchedSt = (stations || []).find(
+                  (s) =>
+                    String(s.station_code || s.code || '').toUpperCase() ===
+                    String(r.station_code || '').trim().toUpperCase()
+                );
+                await Promise.resolve(
+                  addStaffMember?.({
+                    emp_code: code,
+                    full_name: r.full_name,
+                    role_title: r.role_title || 'Nhân viên bán hàng',
+                    station_id: matchedSt?.id || null,
+                    station_code: matchedSt?.station_code || r.station_code || 'VP',
+                    base_salary: Number(r.base_salary || 0),
+                    insurance_salary: Number(r.insurance_salary || 0),
+                    dependents_count: Number(r.dependents_count || 0),
+                    phone: r.phone || '',
+                    bank_name: r.bank_name || '',
+                    bank_account: r.bank_account || '',
+                    status: 'ACTIVE',
+                  })
+                );
+                existingCodes.add(code);
+                count += 1;
+              }
+              return { importedCount: count, message: count < validRows.length ? 'đã bỏ qua mã NV trùng' : '' };
+            }}
+            onNotify={({ type, text }) => {
+              if (type === 'error') notifyUiError(text);
+              else {
+                setSuccessBanner(text);
+                setTimeout(() => setSuccessBanner(''), 5500);
+              }
+            }}
+          />
+        )}
       </div>
 
       {uiErrorBanner && (

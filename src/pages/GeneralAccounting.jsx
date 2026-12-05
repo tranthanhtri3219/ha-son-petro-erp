@@ -8,6 +8,7 @@ import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import AccountingHealthCheckWidget from '../components/AccountingHealthCheckWidget';
 import CurrencyInput, { parseCurrencyString } from '../components/CurrencyInput';
 import SmartImportWizard from '../components/SmartImportWizard';
+import ExcelImportExportBar from '../components/ExcelImportExportBar';
 import ErpProcessHub from '../components/ErpProcessHub';
 import BccTierSettlementPanel from '../components/BccTierSettlementPanel';
 import { isSupabaseMode } from '../utils/dataMode';
@@ -4041,6 +4042,19 @@ export default function GeneralAccounting({ setActiveTab }) {
                 <i className="ph ph-upload-simple"></i> Import Excel
                 <input type="file" accept=".xlsx,.xls,.csv" onChange={handleImportOpeningExcel} className="hidden" />
               </label>
+              <ExcelImportExportBar
+                schemaKey="OPENING_BALANCES"
+                compact
+                hideTemplate
+                hideImport
+                exportRows={(accountsList || []).map((a) => ({
+                  account_code: a.account_code || a.accountCode || '',
+                  account_name: a.account_name || a.accountName || '',
+                  opening_debit: Number(a.opening_debit ?? a.debitOpening ?? 0),
+                  opening_credit: Number(a.opening_credit ?? a.creditOpening ?? 0),
+                  note: a.note || '',
+                }))}
+              />
               <button
                 type="button"
                 onClick={handleRestoreOpeningDefaults}

@@ -19,6 +19,7 @@ import {
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import GdtOneTouchPostDrawer from './GdtOneTouchPostDrawer';
 import GdtBatchPrintModal from './GdtBatchPrintModal';
+import ExcelImportExportBar from './ExcelImportExportBar';
 
 const fmtVnd = (n) => `${Math.round(Number(n || 0)).toLocaleString('vi-VN')} ₫`;
 
@@ -500,6 +501,27 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
             <i className={`ph ${reconcilingExcel ? 'ph-spinner animate-spin' : 'ph-microsoft-excel-logo'} text-sm`} />
             <span>{reconcilingExcel ? 'Đang đối chiếu...' : 'Đối chiếu Excel TCT'}</span>
           </button>
+
+          <ExcelImportExportBar
+            schemaKey="GDT_INVOICES"
+            hideImport
+            exportRows={(rows || []).map((r) => ({
+              invoice_form: r.invoice_form || '1',
+              invoice_series: r.invoice_series || '',
+              invoice_no: r.invoice_no || '',
+              invoice_date: r.invoice_date || '',
+              seller_tax_code: r.seller_tax_code || '',
+              seller_name: r.seller_name || '',
+              buyer_tax_code: r.buyer_tax_code || '',
+              buyer_name: r.buyer_name || '',
+              total_before_tax: Number(r.total_before_tax || 0),
+              env_tax_amount: Number(r.env_tax_amount || 0),
+              total_tax: Number(r.total_tax || 0),
+              total_amount: Number(r.total_amount || 0),
+              tct_status: r.tct_status || 'ORIGINAL',
+            }))}
+            onNotify={({ type, text }) => setBanner({ type: type === 'error' ? 'error' : 'success', text })}
+          />
 
           {direction === 'OUTBOUND' && (
             <label

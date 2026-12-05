@@ -5,6 +5,7 @@ import CurrencyInput from '../components/CurrencyInput';
 import TankFormModal from '../components/infrastructure/TankFormModal';
 import { sameStationId } from '../services/stationInfrastructureService';
 import { checkEntityUsage } from '../utils/deleteGuard';
+import ExcelImportExportBar from '../components/ExcelImportExportBar';
 
 export default function AssetsAndBarem() {
   const { userProfile } = useAuth();
@@ -185,7 +186,73 @@ export default function AssetsAndBarem() {
         </h1>
 
         {canManageAssets && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ExcelImportExportBar
+              schemaKey="FIXED_ASSETS"
+              exportRows={[
+                ...(fixedAssets || []).map((fa) => ({
+                  asset_kind: 'TSCD',
+                  asset_code: fa.asset_code || fa.code || '',
+                  asset_name: fa.asset_name || fa.name || '',
+                  station_code: fa.station_code || 'VP',
+                  start_date: fa.put_in_use_date || fa.start_date || '',
+                  original_cost: Number(fa.original_cost || 0),
+                  useful_months: Number(fa.useful_months || 60),
+                  opening_accumulated: Number(fa.accumulated_depreciation ?? fa.opening_accumulated ?? 0),
+                  expense_account: fa.expense_account || '641',
+                })),
+                ...(ccdcTools || []).map((cc) => ({
+                  asset_kind: 'CCDC',
+                  asset_code: cc.tool_code || cc.code || '',
+                  asset_name: cc.tool_name || cc.name || '',
+                  station_code: cc.station_code || 'VP',
+                  start_date: cc.issue_date || cc.start_date || '',
+                  original_cost: Number(cc.total_value ?? cc.original_cost ?? 0),
+                  useful_months: Number(cc.total_months ?? cc.useful_months ?? 12),
+                  opening_accumulated: Number(cc.allocated_value ?? cc.opening_accumulated ?? 0),
+                  expense_account: cc.expense_account || '641',
+                })),
+              ]}
+              onImportRows={async (validRows) => {
+                let count = 0;
+                for (const r of validRows) {
+                  const kind = String(r.asset_kind || 'TSCD').trim().toUpperCase();
+                  if (kind.includes('CCDC') || kind.includes('242')) {
+                    await Promise.resolve(
+                      addCcdcTool?.({
+                        tool_code: r.asset_code,
+                        tool_name: r.asset_name,
+                        station_code: r.station_code || 'VP',
+                        issue_date: r.start_date,
+                        total_value: Number(r.original_cost || 0),
+                        total_months: Math.max(1, Number(r.useful_months || 12)),
+                        allocated_value: Number(r.opening_accumulated || 0),
+                        expense_account: r.expense_account || '641',
+                      })
+                    );
+                  } else {
+                    await Promise.resolve(
+                      addFixedAsset?.({
+                        asset_code: r.asset_code,
+                        asset_name: r.asset_name,
+                        station_code: r.station_code || 'VP',
+                        put_in_use_date: r.start_date,
+                        original_cost: Number(r.original_cost || 0),
+                        useful_months: Math.max(1, Number(r.useful_months || 60)),
+                        accumulated_depreciation: Number(r.opening_accumulated || 0),
+                        expense_account: r.expense_account || '641',
+                      })
+                    );
+                  }
+                  count += 1;
+                }
+                return { importedCount: count };
+              }}
+              onNotify={({ text }) => {
+                setStatusBanner(text);
+                setTimeout(() => setStatusBanner(''), 5500);
+              }}
+            />
             <input
               type="month"
               value={depreciationMonth}

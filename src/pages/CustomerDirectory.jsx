@@ -12,6 +12,7 @@ import {
 } from '../components/ui/IndustrialUI';
 import { formatMaskedField } from '../utils/piiMasking';
 import { filterByStationScope, getAllowedStations } from '../utils/appSafetyGuards';
+import ExcelImportExportBar from '../components/ExcelImportExportBar';
 
 const formatMoney = (num) => {
   if (num === null || num === undefined || Number.isNaN(Number(num))) return 'Chưa có dữ liệu';
@@ -325,11 +326,78 @@ export default function CustomerDirectory({ searchQuery = '' }) {
           </p>
         </div>
 
-        {canEdit && (
-          <Button variant="primary" size="md" icon="ph-plus" onClick={openCreateModal}>
-            Thêm khách hàng
-          </Button>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          <ExcelImportExportBar
+            schemaKey="PARTNERS"
+            exportRows={(scopedCustomers || []).map((c) => {
+              const st = (stations || []).find((s) => String(s.id) === String(c.station_id));
+              return {
+                partner_type: c.partner_type || 'CUSTOMER',
+                code: c.customer_code || c.code || '',
+                name: c.company_name || c.name || '',
+                tax_code: c.tax_code || '',
+                phone: c.phone_number || c.phone || '',
+                email: c.email || '',
+                address: c.address || '',
+                credit_limit: Number(c.credit_limit || 0),
+                payment_term_days: Number(c.payment_term_days || 15),
+                opening_balance: Number(c.opening_debt ?? c.opening_balance ?? 0),
+                station_code: st?.station_code || st?.code || '',
+              };
+            })}
+            hideImport={!canEdit}
+            onImportRows={
+              canEdit
+                ? async (validRows) => {
+                    let count = 0;
+                    const existingKeys = new Set(
+                      (creditCustomers || [])
+                        .flatMap((c) => [c.tax_code, c.customer_code])
+                        .filter(Boolean)
+                        .map((k) => String(k).trim().toUpperCase())
+                    );
+                    for (const r of validRows) {
+                      const mst = String(r.tax_code || '').trim();
+                      const code = String(r.code || '').trim();
+                      if ((mst && existingKeys.has(mst.toUpperCase())) || (code && existingKeys.has(code.toUpperCase()))) {
+                        continue;
+                      }
+                      const matchedSt = (stations || []).find(
+                        (s) =>
+                          String(s.station_code || s.code || '').toUpperCase() ===
+                          String(r.station_code || '').trim().toUpperCase()
+                      );
+                      await Promise.resolve(
+                        createCreditCustomer?.({
+                          customer_code: code || undefined,
+                          company_name: r.name,
+                          tax_code: mst,
+                          phone_number: r.phone || '',
+                          email: r.email || '',
+                          address: r.address || '',
+                          credit_limit: Number(r.credit_limit || 0),
+                          payment_term_days: Number(r.payment_term_days || 15),
+                          opening_debt: Number(r.opening_balance || 0),
+                          station_id: matchedSt?.id || allowedStations?.[0]?.id || '',
+                          partner_type: String(r.partner_type || 'CUSTOMER').toUpperCase(),
+                        })
+                      );
+                      if (mst) existingKeys.add(mst.toUpperCase());
+                      if (code) existingKeys.add(code.toUpperCase());
+                      count += 1;
+                    }
+                    return { importedCount: count, message: count < validRows.length ? 'đã bỏ qua các MST/mã trùng' : '' };
+                  }
+                : null
+            }
+            onNotify={({ type, text }) => showNotice(type === 'error' ? 'flame' : 'ok', text)}
+          />
+          {canEdit && (
+            <Button variant="primary" size="md" icon="ph-plus" onClick={openCreateModal}>
+              Thêm khách hàng
+            </Button>
+          )}
+        </div>
       </div>
 
       {notice.text && (

@@ -71,19 +71,27 @@ export function downloadOpeningBalanceTemplate(companyLegal, stations = []) {
   const ws3 = XLSX.utils.aoa_to_sheet(sheet3Rows);
   autoSetCols(ws3, [16, 40, 16, 22, 22, 40]);
 
-  const wsGuide = buildGuideSheet([
-    ['Nguyên tắc cân đối', 'Tổng Dư Nợ đầu kỳ PHẢI BẰNG Tổng Dư Có đầu kỳ trên Sheet 1_CanDoiTaiKhoan (1.000.000.000 = 1.000.000.000).'],
-    ['Khớp chi tiết Kho 1561', 'Tổng cột Thành Tiền Tồn Đầu trên Sheet 2_TonKho1561 nên khớp với số dư TK 1561 trên Sheet 1.'],
-    ['Khớp chi tiết Công nợ', 'Tổng Dư Nợ (131) và Dư Có (331) trên Sheet 3_CongNo131_331 nên khớp số dư TK 131 & 331 trên Sheet 1.'],
-    ['Lưu ý nhập số', 'Nhập số nguyên thuần (VD: 50000000), không nhập ký tự chữ hoặc đơn vị "VNĐ" vào ô số.'],
-    ['Dòng tổng cộng', 'Không chèn dòng TỔNG CỘNG ở cuối hoặc nếu có phải ghi chữ TỔNG ở cột đầu để hệ thống tự bỏ qua.'],
+  const wsGuide = XLSX.utils.aoa_to_sheet([
+    ['BẢNG MÔ TẢ TRƯỜNG MẪU & QUY TẮC NHẬP SỐ DƯ ĐẦU KỲ (TT99/2025/TT-BTC)'],
+    [],
+    ['Sheet', 'Tên cột (Giữ nguyên)', 'Bắt buộc?', 'Định dạng', 'Quy tắc / Giá trị hợp lệ', 'Ví dụ mẫu'],
+    ['1_CanDoiTaiKhoan', 'Số hiệu TK (TT99)', 'BẮT BUỘC', 'Mã TK TT99', 'Cấp 1 chuẩn TT99 hoặc tiểu khoản 1121-..., 1111-CH01', '1121-VCB'],
+    ['1_CanDoiTaiKhoan', 'Dư Nợ đầu kỳ (VNĐ)', 'BẮT BUỘC', 'Số nguyên >= 0', 'Tổng cột Nợ PHẢI BẰNG Tổng cột Có trên Sheet 1', 400000000],
+    ['1_CanDoiTaiKhoan', 'Dư Có đầu kỳ (VNĐ)', 'BẮT BUỘC', 'Số nguyên >= 0', 'Hao mòn 214, Công nợ 331, Vay 3411, Vốn 4111', 950000000],
+    ['2_TonKho1561', 'Trạm Xăng / Kho', 'BẮT BUỘC', 'Mã Cửa hàng', 'Khớp mã trạm đã khai báo (VD: HSP-CH01, HSP-CH02)', stationCode1],
+    ['2_TonKho1561', 'Mã Nhiên Liệu', 'BẮT BUỘC', 'Mã VTHH', 'RON95_III | E5_RON92 | DO_005S | DO_0001S | NHOT-1L', 'RON95_III'],
+    ['2_TonKho1561', 'Thành Tiền Tồn Đầu (VNĐ)', 'BẮT BUỘC', 'Số nguyên VNĐ', 'Tổng thành tiền nên khớp Dư Nợ TK 1561 ở Sheet 1', 190000000],
+    ['3_CongNo131_331', 'Loại Đối Tác', 'BẮT BUỘC', 'Mã chọn', 'CUSTOMER (Khách 131) hoặc SUPPLIER (NCC 331)', 'CUSTOMER'],
+    ['3_CongNo131_331', 'Mã Số Thuế', 'Tùy chọn', 'Chuỗi 10–14 số', 'Dùng đối chiếu tự động hóa đơn HĐĐT & sao kê NH', '0109998881'],
+    ['3_CongNo131_331', 'Dư Nợ (131) / Dư Có (331)', 'BẮT BUỘC', 'Số nguyên >= 0', 'Tổng Nợ 131 & Có 331 khớp với Sheet 1', 40000000],
   ]);
+  autoSetCols(wsGuide, [20, 26, 14, 18, 48, 20]);
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws1, '1_CanDoiTaiKhoan');
   XLSX.utils.book_append_sheet(wb, ws2, '2_TonKho1561');
   XLSX.utils.book_append_sheet(wb, ws3, '3_CongNo131_331');
-  XLSX.utils.book_append_sheet(wb, wsGuide, 'Huong_dan');
+  XLSX.utils.book_append_sheet(wb, wsGuide, 'Truong_Mau_Tham_Chieu');
 
   XLSX.writeFile(wb, `Mau_So_Du_Dau_Ky_${slug}.xlsx`);
 }
@@ -223,16 +231,24 @@ export function downloadBankStatementTemplate(bankAccount = '1121.VCB', companyL
   const ws = XLSX.utils.aoa_to_sheet(rows);
   autoSetCols(ws, [6, 14, 22, 16, 32, 52, 18, 18, 18, 18]);
 
-  const wsGuide = buildGuideSheet([
-    ['Cột bắt buộc', 'Ngày giao dịch, Nội dung / Diễn giải, và một trong hai cột Ghi Nợ (Tiền ra) hoặc Ghi Có (Tiền vào).'],
-    ['Định dạng ngày', 'YYYY-MM-DD (VD: 2026-11-15) hoặc DD/MM/YYYY.'],
-    ['Lưu ý số tiền', 'Chỉ điền số dương thuần vào cột Ghi Nợ hoặc Ghi Có tương ứng; cột còn lại để 0.'],
-    ['Tự động đối khớp', 'Hệ thống tự nhận diện MST / tên đối tác, QR bán lẻ M16, tiền nộp ca CHT, chi lương #UNC-LUONG, gốc/lãi vay.'],
+  const wsGuide = XLSX.utils.aoa_to_sheet([
+    ['BẢNG MÔ TẢ TRƯỜNG MẪU SAO KÊ NGÂN HÀNG (TK 1121)'],
+    [],
+    ['STT', 'Tên cột trên Sheet 1', 'Bắt buộc?', 'Định dạng', 'Quy tắc / Giá trị hợp lệ', 'Ví dụ mẫu'],
+    [1, 'Ngày giao dịch', 'BẮT BUỘC', 'YYYY-MM-DD / DD/MM/YYYY', 'Ngày hạch toán trên sao kê ngân hàng', '2026-11-15'],
+    [2, 'Mã tham chiếu', 'Tùy chọn', 'Chữ / Số', 'Mã bút toán / FT ngân hàng để chống nhập trùng', `${bankTag}-20261115-001`],
+    [3, 'Tài khoản trích/nhận', 'BẮT BUỘC', 'Mã TK 1121-...', 'Đúng tiểu khoản 1 trong 4 ngân hàng (VD: 1121-VCB, 1121-ACB)', bankAccount],
+    [4, 'Đối tác / Người nộp - nhận', 'Tùy chọn', 'Chữ', 'Tên KH / NCC / Cửa hàng / Ngân hàng', 'Công ty TNHH Vận tải Minh Anh'],
+    [5, 'Nội dung / Diễn giải', 'BẮT BUỘC', 'Chữ', 'Ghi rõ MST/tên để tự động khớp 131/331/QR/Lương', 'MST 0109998881 CK tien xang dau'],
+    [6, 'Ghi Nợ (Tiền ra)', '1 trong 2', 'Số nguyên VNĐ >= 0', 'Tiền chi ra khỏi TK (nếu thu vào để 0)', 120000000],
+    [7, 'Ghi Có (Tiền vào)', '1 trong 2', 'Số nguyên VNĐ >= 0', 'Tiền thu vào TK (nếu chi ra để 0)', 40000000],
+    [8, 'TK Đối ứng gợi ý', 'Tùy chọn', 'Mã TK TT99', '131 | 331 | 1111-CH01 | 131-POS | 334 | 642 | 6351', '131'],
   ]);
+  autoSetCols(wsGuide, [6, 26, 14, 22, 48, 28]);
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Sao_Ke_Ngan_Hang');
-  XLSX.utils.book_append_sheet(wb, wsGuide, 'Huong_dan');
+  XLSX.utils.book_append_sheet(wb, wsGuide, 'Truong_Mau_Tham_Chieu');
 
   XLSX.writeFile(wb, `Mau_Sao_Ke_${bankTag}_${slug}.xlsx`);
 }

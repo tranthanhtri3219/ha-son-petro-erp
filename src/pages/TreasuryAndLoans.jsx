@@ -14,6 +14,7 @@ import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import Requests from './Requests';
 import { parseBankStatementFile } from '../utils/bankStatementReconcileEngine';
 import { downloadBankStatementTemplate } from '../utils/excelTemplateGenerator';
+import ExcelImportExportBar from '../components/ExcelImportExportBar';
 import { nextMonotonicVoucherNo } from '../utils/ledgerGuards';
 import {
   computeCashflowStartingCash,
@@ -1312,6 +1313,25 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                   <span>Import Sao Kê (.xlsx / .csv)</span>
                   <input type="file" accept=".xlsx,.xls,.csv" onChange={handleImportStatementExcelHere} className="hidden" />
                 </label>
+                <ExcelImportExportBar
+                  schemaKey="BANK_TRANSACTIONS"
+                  compact
+                  hideTemplate
+                  hideImport
+                  exportRows={(filteredBankVouchers || []).map((v) => {
+                    const isIn = String(v.debit_account || '').startsWith('112');
+                    return {
+                      tx_date: v.voucher_date || '',
+                      ref_no: v.voucher_no || '',
+                      bank_account: isIn ? v.debit_account : v.credit_account,
+                      counterparty: v.partner_name || '',
+                      description: v.reason || '',
+                      debit_out: isIn ? 0 : Number(v.amount || 0),
+                      credit_in: isIn ? Number(v.amount || 0) : 0,
+                      contra_account: isIn ? v.credit_account : v.debit_account,
+                    };
+                  })}
+                />
               </div>
             </div>
 
