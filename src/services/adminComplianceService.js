@@ -151,6 +151,7 @@ const PRESERVED_EXTRA_KEYS = [
   'lube_inventory',
   'xml_input_invoices',
   'output_invoices',
+  'user_permissions_overrides',
 ];
 
 export const patchSystemConfigExtraRemote = async ({ companyId, patch = {}, userId = null } = {}) => {

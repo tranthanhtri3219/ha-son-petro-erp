@@ -30,6 +30,7 @@ import StationBccSection from '../components/infrastructure/StationBccSection';
 import StationFormModal from '../components/infrastructure/StationFormModal';
 import TankFormModal from '../components/infrastructure/TankFormModal';
 import PumpNozzleFormModal from '../components/infrastructure/PumpNozzleFormModal';
+import PermissionsTab from '../components/settings/PermissionsTab';
 
 export default function Settings() {
   const { userProfile, showRoleSwitcher, toggleRoleSwitcher, logout } = useAuth();
@@ -73,9 +74,18 @@ export default function Settings() {
     userProfile?.role_code === 'DIRECTOR' || userProfile?.role_code === 'ACCOUNTANT';
 
   // Quản lý Tab chính (3 nhóm: Vận hành & Nhân sự, Pháp nhân & Kế toán TT99, Hệ thống & Sao lưu)
-  const [activeTab, setActiveTab] = useState('STATIONS');
+  const [activeTab, setActiveTab] = useState(() => {
+    try {
+      const pending = window.sessionStorage?.getItem('hsp_pending_settings_tab');
+      if (pending) {
+        window.sessionStorage.removeItem('hsp_pending_settings_tab');
+        return pending;
+      }
+    } catch { /* ignore */ }
+    return 'STATIONS';
+  });
   const [activeLossVersionIdx, setActiveLossVersionIdx] = useState(0); 
-  // STATIONS | BAREM_LOSS | WORK_SCHEDULE | PAYROLL_TAX | COMPANY_LEGAL | ACCOUNTING_TAX | BANKING_CREDIT | ALERT_RULES | BACKUP_RESTORE
+  // STATIONS | BAREM_LOSS | WORK_SCHEDULE | PAYROLL_TAX | COMPANY_LEGAL | ACCOUNTING_TAX | BANKING_CREDIT | ALERT_RULES | BACKUP_RESTORE | PERMISSIONS
 
   // State cục bộ chỉnh sửa cấu hình (đồng bộ với systemConfig)
   const [configForm, setConfigForm] = useState(() => systemConfig || INITIAL_SYSTEM_CONFIG);
@@ -782,6 +792,19 @@ export default function Settings() {
               >
                 <i className="ph ph-database text-base shrink-0"></i>
                 <span className="truncate">9. Sao lưu & Khôi phục</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('PERMISSIONS')}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-md)] text-xs transition-all text-left ${
+                  activeTab === 'PERMISSIONS'
+                    ? 'bg-[var(--teal)] text-white font-semibold'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 font-medium'
+                }`}
+              >
+                <i className="ph ph-shield-check text-base shrink-0"></i>
+                <span className="truncate">10. Phân quyền chi tiết</span>
               </button>
             </nav>
           </div>
@@ -5055,6 +5078,11 @@ export default function Settings() {
               )}
             </div>
           )}
+
+          {/* ======================================================== */}
+          {/* TAB 10: PHÂN QUYỀN CHI TIẾT THEO TỪNG TÀI KHOẢN          */}
+          {/* ======================================================== */}
+          {activeTab === 'PERMISSIONS' && <PermissionsTab />}
         </div>
       </div>
 

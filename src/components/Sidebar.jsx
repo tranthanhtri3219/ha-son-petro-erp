@@ -2,6 +2,7 @@ import React from 'react';
 import BrandLogo from './BrandLogo';
 import { NAV_GROUPS } from '../constants/navConfig';
 import { useOptionalData } from '../contexts/DataContext';
+import { canAccessNavItem } from '../utils/permissionResolver';
 
 /**
  * Sidebar điều hướng công nghiệp tinh gọn (NOTE UI-1)
@@ -54,7 +55,7 @@ export default function Sidebar({
       <nav className="flex-1 overflow-y-auto sidebar-scroll-hidden py-[8px]">
         {NAV_GROUPS.map((group) => {
           const allowedItems = group.items.filter((item) =>
-            item.roles.includes(userProfile?.role_code)
+            canAccessNavItem(item, userProfile, data?.safeSystemConfig || data?.systemConfig)
           );
           if (allowedItems.length === 0) return null;
 

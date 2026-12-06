@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { DataProvider, useData } from './contexts/DataContext';
 import MainLayout from './layouts/MainLayout';
 import { NAV_GROUPS } from './constants/navConfig';
+import { canAccessNavItem } from './utils/permissionResolver';
 import SplashScreen from './components/SplashScreen';
 import ErrorBoundary from './components/ErrorBoundary';
 import { LoadingSkeleton } from './components/ui/IndustrialUI';
@@ -98,20 +99,20 @@ function Workspace() {
     return () => clearTimeout(timer);
   }, []);
 
-  // ROUTE GUARD: Kiểm tra quyền truy cập theo role_code của vai trò hiện tại
+  // ROUTE GUARD: Kiểm tra quyền truy cập theo role_code + phân quyền bổ trợ chi tiết từng tài khoản
   useEffect(() => {
     const canonicalId = ROUTE_ALIASES[activeTab] || activeTab;
     const allItems = NAV_GROUPS.flatMap((g) => g.items);
     const targetItem = allItems.find((i) => i.id === canonicalId);
 
-    // Nếu màn hình không tồn tại hoặc không nằm trong danh sách quyền của vai trò hiện hành
+    // Nếu màn hình không tồn tại hoặc không nằm trong quyền hiệu lực của tài khoản hiện hành
     if (!userProfile) return;
-    if (!targetItem || !targetItem.roles.includes(userProfile?.role_code)) {
+    if (!targetItem || !canAccessNavItem(targetItem, userProfile, safeSystemConfig || systemConfig)) {
       if (activeTab !== 'dashboard') {
         setActiveTab('dashboard');
         setRouteNotice({
           title: 'Phân Quyền Hạn Chế / Truy Cập Bị Từ Chối',
-          message: `Phân hệ "${targetItem ? targetItem.label : activeTab}" không thuộc thẩm quyền truy cập của vai trò ${userProfile?.role_name} (${userProfile?.role_code}). Hệ thống đã tự động chuyển hướng bạn về Bảng điều khiển Tổng quan KPI.`,
+          message: `Phân hệ "${targetItem ? targetItem.label : activeTab}" không thuộc thẩm quyền truy cập hiện tại của tài khoản ${userProfile?.full_name || userProfile?.role_name}. Hệ thống đã tự động chuyển hướng bạn về Bảng điều khiển Tổng quan KPI.`,
           time: Date.now(),
         });
       }
@@ -119,7 +120,7 @@ function Workspace() {
       // Chuẩn hóa alias về ID chính
       setActiveTab(canonicalId);
     }
-  }, [userProfile?.role_code, activeTab]);
+  }, [userProfile, safeSystemConfig, systemConfig, activeTab]);
 
   // Tự động tắt thông báo sau 5 giây
   useEffect(() => {
@@ -272,7 +273,7 @@ function Workspace() {
           {activeTab === 'compliance_maintenance' && <ComplianceAndMaintenance searchQuery={searchQuery} />}
           {activeTab === 'treasury_loans' && <TreasuryAndLoans searchQuery={searchQuery} setActiveTab={setActiveTab} />}
           {activeTab === 'executive_reports' && <ExecutiveReports setActiveTab={setActiveTab} />}
-          {activeTab === 'users' && <UsersManagement />}
+          {activeTab === 'users' && <UsersManagement setActiveTab={setActiveTab} />}
           {activeTab === 'audit_logs' && <AuditLogs searchQuery={searchQuery} />}
           {activeTab === 'settings' && <Settings />}
           {activeTab === 'accountant_vault' && (
