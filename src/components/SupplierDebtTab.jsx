@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { getTodayVN, getCurrentMonthVN, formatDateVN } from '../utils/vnDate';
@@ -14,7 +14,7 @@ const formatMoney = (num) => {
 
 const formatMoneyNum = (num) => Math.round(Number(num || 0)).toLocaleString('vi-VN');
 
-export default function SupplierDebtTab({ partnerBalancesMap, onNotify }) {
+export default function SupplierDebtTab({ partnerBalancesMap, onNotify, openPaySignal = 0 }) {
   const { userProfile } = useAuth();
   const {
     partners = [],
@@ -50,13 +50,19 @@ export default function SupplierDebtTab({ partnerBalancesMap, onNotify }) {
       : Object.values(partnerBalancesMap || {});
 
     const supMap = new Map();
+    const nameToKey = new Map();
+    const normalizeNameKey = (raw) =>
+      String(raw || '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
     const resolveKey = ({ tax_code, partner_code, id, name }) => {
       const tk = normalizeTaxCodeKey(tax_code);
       if (tk.length >= 9) return `TAX:${tk}`;
       const pc = String(partner_code || '').trim().toUpperCase();
       if (pc) return `CODE:${pc}`;
       if (id) return `ID:${id}`;
-      return `NAME:${String(name || '').trim().toLowerCase()}`;
+      return `NAME:${normalizeNameKey(name)}`;
     };
 
     // 1. Nguồn partners có role SUPPLIER / BOTH
@@ -64,53 +70,66 @@ export default function SupplierDebtTab({ partnerBalancesMap, onNotify }) {
       if (!p) return;
       const pType = String(p.partner_type || '').toUpperCase();
       if (!(pType === 'SUPPLIER' || pType === 'BOTH' || p.is_supplier)) return;
+      const displayName = p.partner_name || p.full_name || p.company_name || p.partner_code || 'Nhà cung cấp';
       const key = resolveKey({
         tax_code: p.tax_code,
         partner_code: p.partner_code,
         id: p.id,
-        name: p.partner_name || p.full_name || p.company_name,
+        name: displayName,
       });
       supMap.set(key, {
         rowKey: key,
         id: p.id || key,
         partner_code: p.partner_code || p.tax_code || '',
         tax_code: p.tax_code || '',
-        displayName: p.partner_name || p.full_name || p.company_name || p.partner_code || 'Nhà cung cấp',
+        displayName,
         phone: p.phone || p.phone_number || '',
         address: p.address || '',
         payment_term_days: Number(p.payment_term_days || 15),
         fallbackOpen331: Number(p.opening_credit_331 || 0),
       });
+      const nk = normalizeNameKey(displayName);
+      if (nk && !nameToKey.has(nk)) nameToKey.set(nk, key);
     });
 
-    // 2. Nguồn openingBalances.partners (SUPPLIER / TK 331)
+    // 2. Nguồn openingBalances.partners (SUPPLIER / TK 331) — khử trùng cả theo MST/mã lẫn tên chuẩn hóa
     (Array.isArray(openingBalances?.partners) ? openingBalances.partners : []).forEach((row) => {
       if (!row) return;
       const pType = String(row.partner_type || row.role || '').trim().toUpperCase();
       const acc = String(row.account_code || '').trim();
       if (!(pType === 'SUPPLIER' || acc.startsWith('331'))) return;
+      const displayName = row.partner_name || row.name || row.tax_code || 'Nhà cung cấp';
       const key = resolveKey({
         tax_code: row.tax_code,
         partner_code: row.partner_code || row.partner_id,
         id: row.id,
-        name: row.partner_name || row.name,
+        name: displayName,
       });
-      if (!supMap.has(key)) {
-        supMap.set(key, {
-          rowKey: key,
-          id: row.partner_id || row.id || key,
-          partner_code: row.partner_code || row.tax_code || row.partner_id || '',
-          tax_code: row.tax_code || '',
-          displayName: row.partner_name || row.name || row.tax_code || 'Nhà cung cấp',
-          phone: '',
-          address: '',
-          payment_term_days: 15,
-          fallbackOpen331: Number(row.opening_credit || 0) - Number(row.opening_debit || 0),
-        });
+      const nk = normalizeNameKey(displayName);
+      const existingKey = supMap.has(key) ? key : (nk && nameToKey.get(nk)) || null;
+      const openNet = Number(row.opening_credit || 0) - Number(row.opening_debit || 0);
+      if (existingKey) {
+        const cur = supMap.get(existingKey);
+        if (cur && cur.fallbackOpen331 === 0 && openNet !== 0) {
+          cur.fallbackOpen331 = openNet;
+        }
+        return;
       }
+      supMap.set(key, {
+        rowKey: key,
+        id: row.partner_id || row.id || key,
+        partner_code: row.partner_code || row.tax_code || row.partner_id || '',
+        tax_code: row.tax_code || '',
+        displayName,
+        phone: '',
+        address: '',
+        payment_term_days: 15,
+        fallbackOpen331: openNet,
+      });
+      if (nk && !nameToKey.has(nk)) nameToKey.set(nk, key);
     });
 
-    // 3. Nguồn ledgerRows có phát sinh hoặc số dư 331
+    // 3. Nguồn ledgerRows có phát sinh hoặc số dư 331 — khử trùng cả theo MST/mã lẫn tên chuẩn hóa
     ledgerRows.forEach((r) => {
       if (!r) return;
       const hasAp =
@@ -120,25 +139,27 @@ export default function SupplierDebtTab({ partnerBalancesMap, onNotify }) {
         Number(r.ap_period_credit || 0) !== 0;
       const role = String(r.role || '').toUpperCase();
       if (!hasAp && role !== 'SUPPLIER' && role !== 'BOTH') return;
+      const displayName = r.name || r.partner_code || 'Nhà cung cấp';
       const key = resolveKey({
         tax_code: r.tax_code,
         partner_code: r.partner_code,
         id: r.partner_id,
-        name: r.name,
+        name: displayName,
       });
-      if (!supMap.has(key)) {
-        supMap.set(key, {
-          rowKey: key,
-          id: r.partner_id || key,
-          partner_code: r.partner_code || r.tax_code || '',
-          tax_code: r.tax_code || '',
-          displayName: r.name || r.partner_code || 'Nhà cung cấp',
-          phone: '',
-          address: '',
-          payment_term_days: 15,
-          fallbackOpen331: 0,
-        });
-      }
+      const nk = normalizeNameKey(displayName);
+      if (supMap.has(key) || (nk && nameToKey.has(nk))) return;
+      supMap.set(key, {
+        rowKey: key,
+        id: r.partner_id || key,
+        partner_code: r.partner_code || r.tax_code || '',
+        tax_code: r.tax_code || '',
+        displayName,
+        phone: '',
+        address: '',
+        payment_term_days: 15,
+        fallbackOpen331: 0,
+      });
+      if (nk && !nameToKey.has(nk)) nameToKey.set(nk, key);
     });
 
     return Array.from(supMap.values())
@@ -363,9 +384,16 @@ export default function SupplierDebtTab({ partnerBalancesMap, onNotify }) {
     });
   };
 
+  useEffect(() => {
+    if (openPaySignal > 0 && supplierRows.length > 0) {
+      openPayModal(activeSupplier || supplierRows[0]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openPaySignal]);
+
   return (
-    <div className="space-y-[16px]">
-      {/* 4 Thẻ KPI Công nợ NCC (331) theo đúng mẫu B2B */}
+    <div className="space-y-[20px]">
+      {/* 4 Thẻ KPI Công nợ NCC (331) đồng bộ 100% khung lưới với Công nợ KH (131) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-[16px]">
         <div className="min-h-[96px] p-[16px] bg-[var(--surface)] border border-[var(--line)] rounded-[var(--radius-md)] flex flex-col justify-between gap-1.5">
           <span className="text-[11px] font-semibold leading-4 text-[var(--mute)]">
@@ -408,61 +436,40 @@ export default function SupplierDebtTab({ partnerBalancesMap, onNotify }) {
         </div>
       </div>
 
-      {/* Thanh chuyển nhanh Bảng tổng hợp 331 / Sổ chi tiết 331 */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex items-center gap-1 p-1 bg-[var(--surface)] border border-[var(--line)] rounded-[var(--radius-md)]">
-          <button
-            type="button"
-            onClick={() => setViewMode('LIST')}
-            className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-[12px] font-semibold cursor-pointer ${
-              viewMode === 'LIST'
-                ? 'bg-[var(--teal)] text-white'
-                : 'text-[var(--ink-2)] hover:bg-[var(--surface-muted)]'
-            }`}
-          >
-            Bảng công nợ NCC ({supplierRows.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('LEDGER_331')}
-            className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-[12px] font-semibold cursor-pointer ${
-              viewMode === 'LEDGER_331'
-                ? 'bg-[var(--teal)] text-white'
-                : 'text-[var(--ink-2)] hover:bg-[var(--surface-muted)]'
-            }`}
-          >
-            Sổ chi tiết 331 (S31-DN)
-          </button>
-        </div>
-
-        {supplierRows.length > 0 && (
-          <Button
-            variant="primary"
-            size="md"
-            icon="ph-paper-plane-tilt"
-            onClick={() => openPayModal(activeSupplier || supplierRows[0])}
-          >
-            Lập lệnh trả nợ NCC
-          </Button>
-        )}
-      </div>
-
       {viewMode === 'LIST' ? (
         <DataTableShell>
           <div className="px-3 py-2.5 border-b border-[var(--line)] bg-[var(--surface)] flex flex-col md:flex-row md:items-center justify-between gap-2">
-            <div className="relative w-full md:w-[300px]">
-              <i
-                className="ph ph-magnifying-glass text-[16px] leading-none text-[var(--mute)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Tìm mã NCC, tên công ty, MST..."
-                aria-label="Tìm công nợ nhà cung cấp"
-                className="erp-input erp-input-search w-full !pl-9"
-              />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full md:w-[280px]">
+                <i
+                  className="ph ph-magnifying-glass text-[16px] leading-none text-[var(--mute)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Tìm mã NCC, tên công ty, MST..."
+                  aria-label="Tìm công nợ nhà cung cấp"
+                  className="erp-input erp-input-search w-full !pl-9"
+                />
+              </div>
+              <div className="inline-flex items-center gap-1 p-0.5 bg-[var(--surface-muted)] border border-[var(--line)] rounded-[var(--radius-md)]">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('LIST')}
+                  className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[12px] font-semibold bg-[var(--surface)] text-[var(--teal)] shadow-xs cursor-pointer"
+                >
+                  Bảng công nợ ({supplierRows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('LEDGER_331')}
+                  className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[12px] font-semibold text-[var(--ink-2)] hover:text-[var(--ink)] cursor-pointer"
+                >
+                  Sổ chi tiết 331
+                </button>
+              </div>
             </div>
 
             <select
@@ -510,17 +517,17 @@ export default function SupplierDebtTab({ partnerBalancesMap, onNotify }) {
                         {sup.tax_code || sup.partner_code || '—'}
                       </div>
                     </td>
-                    <td className="num erp-mono">{formatMoney(sup.openCredit)}</td>
-                    <td className="num erp-mono">{formatMoney(sup.periodCredit)}</td>
-                    <td className="num erp-mono">{formatMoney(sup.periodDebit)}</td>
-                    <td className="num erp-mono font-semibold text-[var(--ink)]">
+                    <td className="num erp-mono whitespace-nowrap">{formatMoney(sup.openCredit)}</td>
+                    <td className="num erp-mono whitespace-nowrap">{formatMoney(sup.periodCredit)}</td>
+                    <td className="num erp-mono whitespace-nowrap">{formatMoney(sup.periodDebit)}</td>
+                    <td className="num erp-mono font-semibold text-[var(--ink)] whitespace-nowrap">
                       {sup.payable331 > 0
                         ? formatMoney(sup.payable331)
                         : sup.prepaid331 > 0
                         ? `-${formatMoney(sup.prepaid331)}`
                         : '0 ₫'}
                     </td>
-                    <td>
+                    <td className="whitespace-nowrap">
                       <Badge tone={sup.statusTone} variant="soft">
                         {sup.statusLabel}
                       </Badge>
@@ -564,10 +571,26 @@ export default function SupplierDebtTab({ partnerBalancesMap, onNotify }) {
         <DataTableShell>
           <div className="px-3 py-2.5 border-b border-[var(--line)] bg-[var(--surface)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[12px] font-semibold text-[var(--mute)]">Nhà cung cấp:</span>
+              <div className="inline-flex items-center gap-1 p-0.5 bg-[var(--surface-muted)] border border-[var(--line)] rounded-[var(--radius-md)]">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('LIST')}
+                  className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[12px] font-semibold text-[var(--ink-2)] hover:text-[var(--ink)] cursor-pointer"
+                >
+                  Bảng công nợ ({supplierRows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('LEDGER_331')}
+                  className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[12px] font-semibold bg-[var(--surface)] text-[var(--teal)] shadow-xs cursor-pointer"
+                >
+                  Sổ chi tiết 331
+                </button>
+              </div>
               <select
                 value={activeSupplier?.rowKey || ''}
                 onChange={(e) => setSelectedSupplierKey(e.target.value)}
+                aria-label="Chọn nhà cung cấp xem sổ chi tiết 331"
                 className="erp-input min-w-[260px] font-semibold"
               >
                 {supplierRows.map((s) => (

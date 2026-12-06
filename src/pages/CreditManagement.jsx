@@ -79,7 +79,8 @@ export default function CreditManagement({ searchQuery = '' }) {
     [userProfile, stations]
   );
 
-  const [subTab, setSubTab] = useState('CONTRACTS'); // CONTRACTS | CUSTOMER_LEDGER | RECONCILIATION_PRINT | VOLUME_DISCOUNT_5211 | PARTNERS
+  const [subTab, setSubTab] = useState('CONTRACTS'); // CONTRACTS | SUPPLIERS_331 | CUSTOMER_LEDGER | RECONCILIATION_PRINT | VOLUME_DISCOUNT_5211 | PARTNERS
+  const [supplierPayTrigger, setSupplierPayTrigger] = useState(0);
   const [localSearch, setLocalSearch] = useState('');
   const [stationFilter, setStationFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -813,7 +814,16 @@ export default function CreditManagement({ searchQuery = '' }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {subTab !== 'SUPPLIERS_331' && (
+          {subTab === 'SUPPLIERS_331' ? (
+            <Button
+              variant="primary"
+              size="md"
+              icon="ph-paper-plane-tilt"
+              onClick={() => setSupplierPayTrigger((n) => n + 1)}
+            >
+              Lập lệnh trả nợ NCC
+            </Button>
+          ) : (
             <>
               <Button
                 variant="secondary"
@@ -861,7 +871,40 @@ export default function CreditManagement({ searchQuery = '' }) {
         </div>
       )}
 
-      {/* 4 Thẻ KPI chuẩn Industrial Minimalism (ẩn khi đang xem Tab 331 vì Tab 331 có 4 thẻ KPI riêng) */}
+      {/* Thanh chuyển phân hệ con cố định ngay dưới Header (không bị nhảy layout khi chuyển tab KH 131 ↔ NCC 331) */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--line)] pb-2">
+        {[
+          { id: 'CONTRACTS', label: 'Công nợ KH (131)', icon: 'ph-credit-card' },
+          ...(canViewSupplierDebt
+            ? [{ id: 'SUPPLIERS_331', label: 'Công nợ NCC (331)', icon: 'ph-buildings' }]
+            : []),
+          { id: 'CUSTOMER_LEDGER', label: 'Sổ chi tiết 131', icon: 'ph-notebook' },
+          { id: 'RECONCILIATION_PRINT', label: 'Đối chiếu A4', icon: 'ph-printer' },
+          { id: 'VOLUME_DISCOUNT_5211', label: 'Chiết khấu 5211', icon: 'ph-percent' },
+          ...(canViewSupplierDebt
+            ? [{ id: 'PARTNERS', label: 'Bù trừ 131/331', icon: 'ph-arrows-left-right' }]
+            : []),
+        ].map((tab) => {
+          const active = subTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSubTab(tab.id)}
+              className={`h-[32px] px-3 rounded-[var(--radius-md)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                active
+                  ? 'bg-[var(--teal-soft)] text-[var(--teal)]'
+                  : 'bg-[var(--surface)] border border-[var(--line)] text-[var(--ink-2)] hover:border-[var(--line-strong)]'
+              }`}
+            >
+              <i className={`ph ${tab.icon} text-[16px] leading-none`} aria-hidden="true" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 4 Thẻ KPI Công nợ Khách hàng 131 (cùng vị trí & kích thước với 4 Thẻ KPI NCC 331) */}
       {subTab !== 'SUPPLIERS_331' && (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-[16px]">
         <div className="min-h-[96px] p-[16px] bg-[var(--surface)] border border-[var(--line)] rounded-[var(--radius-md)] flex flex-col justify-between gap-1.5">
@@ -930,44 +973,12 @@ export default function CreditManagement({ searchQuery = '' }) {
       </div>
       )}
 
-      {/* Thanh chuyển phân hệ con phẳng */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--line)] pb-2">
-        {[
-          { id: 'CONTRACTS', label: 'Công nợ KH (131)', icon: 'ph-credit-card' },
-          ...(canViewSupplierDebt
-            ? [{ id: 'SUPPLIERS_331', label: 'Công nợ NCC (331)', icon: 'ph-buildings' }]
-            : []),
-          { id: 'CUSTOMER_LEDGER', label: 'Sổ chi tiết 131', icon: 'ph-notebook' },
-          { id: 'RECONCILIATION_PRINT', label: 'Đối chiếu A4', icon: 'ph-printer' },
-          { id: 'VOLUME_DISCOUNT_5211', label: 'Chiết khấu 5211', icon: 'ph-percent' },
-          ...(canViewSupplierDebt
-            ? [{ id: 'PARTNERS', label: 'Bù trừ 131/331', icon: 'ph-arrows-left-right' }]
-            : []),
-        ].map((tab) => {
-          const active = subTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setSubTab(tab.id)}
-              className={`h-[32px] px-3 rounded-[var(--radius-md)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                active
-                  ? 'bg-[var(--teal-soft)] text-[var(--teal)]'
-                  : 'bg-[var(--surface)] border border-[var(--line)] text-[var(--ink-2)] hover:border-[var(--line-strong)]'
-              }`}
-            >
-              <i className={`ph ${tab.icon} text-[16px] leading-none`} aria-hidden="true" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
-
       {/* TAB CÔNG NỢ NHÀ CUNG CẤP (TK 331) - CHỈ GIÁM ĐỐC & KẾ TOÁN */}
       {subTab === 'SUPPLIERS_331' && canViewSupplierDebt && (
         <SupplierDebtTab
           partnerBalancesMap={partnerBalances131}
           onNotify={showNotice}
+          openPaySignal={supplierPayTrigger}
         />
       )}
 
