@@ -629,6 +629,7 @@ export default function HRPayroll({ setActiveTab }) {
             })}
             onImportRows={async (validRows) => {
               let count = 0;
+              const failedRows = [];
               const existingCodes = new Set(
                 (staffList || []).map((e) => String(e.emp_code || e.employee_code || '').trim().toUpperCase())
               );
@@ -640,26 +641,52 @@ export default function HRPayroll({ setActiveTab }) {
                     String(s.station_code || s.code || '').toUpperCase() ===
                     String(r.station_code || '').trim().toUpperCase()
                 );
-                await Promise.resolve(
-                  addStaffMember?.({
-                    emp_code: code,
-                    full_name: r.full_name,
-                    role_title: r.role_title || 'Nhân viên bán hàng',
-                    station_id: matchedSt?.id || null,
-                    station_code: matchedSt?.station_code || r.station_code || 'VP',
-                    base_salary: Number(r.base_salary || 0),
-                    insurance_salary: Number(r.insurance_salary || 0),
-                    dependents_count: Number(r.dependents_count || 0),
-                    phone: r.phone || '',
-                    bank_name: r.bank_name || '',
-                    bank_account: r.bank_account || '',
-                    status: 'ACTIVE',
-                  })
-                );
+                const roleTitle = String(r.role_title || 'Nhân viên bán hàng').trim();
+                const titleLower = roleTitle.toLowerCase();
+                const inferredRole =
+                  titleLower.includes('kế toán') || titleLower.includes('ke toan')
+                    ? 'ACCOUNTANT'
+                    : (titleLower.includes('cửa hàng trưởng') || titleLower.includes('cht')) && matchedSt?.id
+                      ? 'STATION_MGR'
+                      : 'SALES';
+                const cleanCodeSlug = code.toLowerCase().replace(/[^a-z0-9]/g, '') || `nv${Date.now()}`;
+                const emailVal = String(r.email || '').trim() || `${cleanCodeSlug}@staff.local`;
+                const res = await addStaffMember?.({
+                  emp_code: code,
+                  employee_code: code,
+                  full_name: r.full_name,
+                  email: emailVal,
+                  role_code: inferredRole,
+                  role_name: roleTitle,
+                  role_title: roleTitle,
+                  station_id: matchedSt?.id || null,
+                  station_code: matchedSt?.station_code || r.station_code || 'VP',
+                  phone: r.phone || '',
+                  phone_number: r.phone || '',
+                  base_salary: Number(r.base_salary || 0),
+                  insurance_salary: Number(r.insurance_salary || 0),
+                  dependents_count: Number(r.dependents_count || 0),
+                  bank_name: r.bank_name || '',
+                  bank_account: r.bank_account || '',
+                  bank_account_no: r.bank_account || '',
+                  status: 'ACTIVE',
+                });
+                if (res && res.success === false) {
+                  failedRows.push(`${code}: ${res.error || 'Lỗi lưu DB'}`);
+                  continue;
+                }
                 existingCodes.add(code);
                 count += 1;
               }
-              return { importedCount: count, message: count < validRows.length ? 'đã bỏ qua mã NV trùng' : '' };
+              if (failedRows.length > 0) {
+                throw new Error(
+                  `Đã lưu ${count} nhân sự lên Supabase. Lỗi ${failedRows.length} dòng: ${failedRows.slice(0, 3).join(' | ')}`
+                );
+              }
+              return {
+                importedCount: count,
+                message: count < validRows.length ? 'đã bỏ qua mã NV trùng & đồng bộ Supabase' : 'đã đồng bộ Supabase',
+              };
             }}
             onNotify={({ type, text }) => {
               if (type === 'error') notifyUiError(text);

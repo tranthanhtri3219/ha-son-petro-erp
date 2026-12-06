@@ -100,6 +100,9 @@ import {
   subscribeStationInfrastructureRealtime,
   computeTankBookBalanceFromData,
   createStationInfrastructureActions,
+  normalizeFuelCategoryToCatalogItem,
+  upsertFuelCategoryRemote,
+  toggleFuelCategoryStatusRemote,
 } from '../services/stationInfrastructureService';
 import {
   loadMoreShiftLogs,
@@ -118,6 +121,8 @@ import {
 } from '../services/stationCashRequestService';
 import {
   subscribeAccountingCoreRealtime,
+  saveB2bCustomerWithPartnerRemote,
+  deleteOrArchiveB2bCustomerRemote,
 } from '../services/b2bCreditService';
 import {
   subscribeGdtInvoicesRealtime,
@@ -418,6 +423,7 @@ export function DataProvider({ children }) {
       setTankBaremTables(res.tanks || []);
       setPumpNozzles(res.pumpNozzles || []);
       setFuelCategories(res.fuelCategories || []);
+      setItemsCatalog((res.fuelCategories || []).map(normalizeFuelCategoryToCatalogItem).filter(Boolean));
       setChartOfAccounts(res.chartOfAccounts || []);
       if (Array.isArray(res.partners)) {
         setPartners(res.partners);
@@ -427,7 +433,7 @@ export function DataProvider({ children }) {
       console.warn('[DataContext] Lỗi tải hạ tầng Trạm/Bồn/Trụ:', res.error);
     }
     return res;
-  }, [userProfile?.company_id, setPartners]);
+  }, [userProfile?.company_id, setPartners, setItemsCatalog]);
 
   useEffect(() => {
     if (!isSupabaseMode()) return undefined;
@@ -1380,7 +1386,7 @@ export function DataProvider({ children }) {
     setCashCountLogs,
   ]);
 
-  const addItemCatalog = (itemData) => {
+  const addItemCatalog = async (itemData) => {
     const rawCode = String(itemData.item_code || '').trim().toUpperCase();
     if (!rawCode) {
       return { success: false, error: 'Mã VTHH không được để trống!' };
@@ -1390,6 +1396,29 @@ export function DataProvider({ children }) {
     );
     if (duplicate) {
       return { success: false, error: `Mã VTHH "${rawCode}" đã tồn tại trên hệ thống!` };
+    }
+    if (isSupabaseMode()) {
+      const res = await upsertFuelCategoryRemote({
+        companyId: userProfile?.company_id,
+        item: { ...itemData, item_code: rawCode },
+      });
+      if (!res?.ok) {
+        return { success: false, error: res?.error || 'Không thể lưu mã VTHH vào Supabase.' };
+      }
+      const saved = res.data;
+      setItemsCatalog((prev) => [saved, ...(Array.isArray(prev) ? prev.filter((x) => x.id !== saved.id && x.item_code !== saved.item_code) : [])]);
+      setFuelCategories((prev) => [saved, ...(Array.isArray(prev) ? prev.filter((x) => x.id !== saved.id && x.item_code !== saved.item_code) : [])]);
+      logAuditEvent({
+        action: 'CREATE_ITEM_CATALOG',
+        action_name: 'Thêm mới mã Danh mục VTHH & CCDC',
+        module: 'DANH_MUC_VTHH',
+        target_id: saved.item_code,
+        details: `Tạo mới mã [${saved.item_code}] ${saved.item_name} (${saved.item_type})`,
+        before_data: null,
+        after_data: saved,
+        is_sensitive: false,
+      });
+      return { success: true, item: saved };
     }
     const newItem = {
       id: `item-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -1426,7 +1455,7 @@ export function DataProvider({ children }) {
     return { success: true, item: newItem };
   };
 
-  const updateItemCatalog = (id, updatedFields) => {
+  const updateItemCatalog = async (id, updatedFields) => {
     const existing = (itemsCatalog || []).find((it) => it.id === id);
     if (!existing) {
       return { success: false, error: 'Không tìm thấy mã VTHH cần chỉnh sửa!' };
@@ -1441,6 +1470,30 @@ export function DataProvider({ children }) {
         return { success: false, error: `Mã VTHH "${newCode}" đã được sử dụng bởi mặt hàng khác!` };
       }
       updatedFields.item_code = newCode;
+    }
+
+    if (isSupabaseMode()) {
+      const res = await upsertFuelCategoryRemote({
+        companyId: userProfile?.company_id,
+        item: { ...existing, ...updatedFields, id },
+      });
+      if (!res?.ok) {
+        return { success: false, error: res?.error || 'Không thể cập nhật mã VTHH trên Supabase.' };
+      }
+      const saved = res.data;
+      setItemsCatalog((prev) => (Array.isArray(prev) ? prev : []).map((it) => (it.id === id ? saved : it)));
+      setFuelCategories((prev) => (Array.isArray(prev) ? prev : []).map((it) => (it.id === id ? saved : it)));
+      logAuditEvent({
+        action: 'UPDATE_ITEM_CATALOG',
+        action_name: 'Cập nhật mã Danh mục VTHH & CCDC',
+        module: 'DANH_MUC_VTHH',
+        target_id: saved.item_code,
+        details: `Cập nhật thông tin mã [${existing.item_code}]`,
+        before_data: existing,
+        after_data: saved,
+        is_sensitive: false,
+      });
+      return { success: true, item: saved };
     }
 
     setItemsCatalog((prev) =>
@@ -1472,16 +1525,27 @@ export function DataProvider({ children }) {
     return { success: true };
   };
 
-  const toggleItemCatalogStatus = (id) => {
+  const toggleItemCatalogStatus = async (id) => {
     const existing = (itemsCatalog || []).find((it) => it.id === id);
     if (!existing) return { success: false };
 
     const nextStatus = !existing.is_active;
-    setItemsCatalog((prev) =>
-      (Array.isArray(prev) ? prev : []).map((it) =>
-        it.id === id ? { ...it, is_active: nextStatus, updated_at: new Date().toISOString() } : it
-      )
-    );
+    if (isSupabaseMode()) {
+      const res = await toggleFuelCategoryStatusRemote({
+        companyId: userProfile?.company_id,
+        id,
+        isActive: nextStatus,
+      });
+      if (!res?.ok) return { success: false, error: res?.error || 'Không thể đổi trạng thái trên Supabase.' };
+      setItemsCatalog((prev) => (Array.isArray(prev) ? prev : []).map((it) => (it.id === id ? { ...it, is_active: nextStatus } : it)));
+      setFuelCategories((prev) => (Array.isArray(prev) ? prev : []).map((it) => (it.id === id ? { ...it, is_active: nextStatus } : it)));
+    } else {
+      setItemsCatalog((prev) =>
+        (Array.isArray(prev) ? prev : []).map((it) =>
+          it.id === id ? { ...it, is_active: nextStatus, updated_at: new Date().toISOString() } : it
+        )
+      );
+    }
 
     logAuditEvent({
       action: 'TOGGLE_ITEM_CATALOG_STATUS',
@@ -6377,17 +6441,52 @@ export function DataProvider({ children }) {
 
   const createCreditCustomer = async (payload) => {
     const stObj = stations.find((s) => sameStationId(s.id, payload.station_id));
+    const partnerType = String(payload.partner_type || 'CUSTOMER').trim().toUpperCase();
+    const resolvedCode =
+      String(payload.customer_code || payload.partner_code || '').trim().toUpperCase() ||
+      `KH-B2B-${Date.now().toString().slice(-6)}`;
+
+    if (isSupabaseMode()) {
+      const { customer, partner } = await saveB2bCustomerWithPartnerRemote({
+        ...payload,
+        company_id: userProfile?.company_id,
+        station_id: stObj ? stObj.id : payload.station_id || null,
+        customer_code: resolvedCode,
+        company_name: payload.company_name || payload.name,
+        partner_type: partnerType,
+      });
+      if (partner) {
+        setPartners((prev) => [
+          partner,
+          ...(Array.isArray(prev) ? prev.filter((p) => p.id !== partner.id && p.partner_code !== partner.partner_code) : []),
+        ]);
+      }
+      if (customer) {
+        const enriched = {
+          ...customer,
+          station_name: stObj ? stObj.station_name : 'Toàn hệ thống trạm',
+          sales_owner_name: payload.sales_owner_name || userProfile?.full_name || '',
+        };
+        setRawCustomers((prev) => [
+          enriched,
+          ...(Array.isArray(prev) ? prev.filter((c) => c.id !== enriched.id && c.customer_code !== enriched.customer_code) : []),
+        ]);
+        return enriched;
+      }
+      return partner;
+    }
+
     const newCust = {
       id: Date.now(),
-      customer_code: payload.customer_code || `KH-B2B-0${rawCustomers.length + 1}`,
+      customer_code: resolvedCode,
       company_name: payload.company_name,
       tax_code: payload.tax_code || '',
-      address: payload.address || 'TP. Hồ Chí Minh',
+      address: payload.address || '',
       contact_person: payload.contact_person || '',
       phone_number: payload.phone_number || '',
       station_id: stObj ? stObj.id : null,
       station_name: stObj ? stObj.station_name : 'Toàn hệ thống trạm',
-      sales_owner_name: 'Trần Văn Thịnh',
+      sales_owner_name: payload.sales_owner_name || userProfile?.full_name || '',
       credit_limit: Number(payload.credit_limit || 50000000),
       credit_limit_liters: Number(payload.credit_limit_liters || 0),
       opening_debt: Number(payload.opening_debt || 0),
@@ -6412,6 +6511,38 @@ export function DataProvider({ children }) {
 
   const updateCreditCustomer = async (customerId, payload) => {
     const stObj = stations.find((s) => sameStationId(s.id, payload.station_id));
+    if (isSupabaseMode()) {
+      const existing = (rawCustomers || []).find((c) => c.id === customerId || String(c.id) === String(customerId));
+      const { customer, partner } = await saveB2bCustomerWithPartnerRemote({
+        ...(existing || {}),
+        ...payload,
+        id: existing?.id || customerId,
+        partner_id: existing?.partner_id || payload.partner_id || null,
+        company_id: userProfile?.company_id,
+        station_id: payload.station_id !== undefined ? (stObj ? stObj.id : null) : existing?.station_id || null,
+        customer_code: existing?.customer_code === 'KH-LE' ? 'KH-LE' : payload.customer_code || existing?.customer_code,
+      });
+      if (partner) {
+        setPartners((prev) =>
+          (Array.isArray(prev) ? prev : []).some((p) => p.id === partner.id)
+            ? prev.map((p) => (p.id === partner.id ? partner : p))
+            : [partner, ...(Array.isArray(prev) ? prev : [])]
+        );
+      }
+      if (customer) {
+        const enriched = {
+          ...customer,
+          station_name: stObj ? stObj.station_name : existing?.station_name || 'Toàn hệ thống trạm',
+        };
+        setRawCustomers((prev) =>
+          (Array.isArray(prev) ? prev : []).map((c) =>
+            c.id === customerId || String(c.id) === String(customerId) ? enriched : c
+          )
+        );
+      }
+      return customer;
+    }
+
     setRawCustomers((prev) =>
       prev.map((c) => {
         if (c.id === customerId || String(c.id) === String(customerId)) {
@@ -6435,9 +6566,6 @@ export function DataProvider({ children }) {
   const deleteCreditCustomer = async (customerId, options = {}) => {
     const target = rawCustomers.find((c) => c.id === customerId || String(c.id) === String(customerId));
     if (target && (target.customer_code === 'KH-LE' || target.is_retail_pool)) {
-      if (typeof window !== 'undefined' && window.alert) {
-        window.alert('Không thể xóa bản ghi hệ thống [KH-LE] Khách hàng bán lẻ vãng lai!');
-      }
       return { success: false, inUse: true, message: 'Không thể xóa bản ghi hệ thống [KH-LE] Khách hàng bán lẻ vãng lai!' };
     }
 
@@ -6459,6 +6587,13 @@ export function DataProvider({ children }) {
     }
 
     if (usage.inUse && options.forceArchive) {
+      if (isSupabaseMode()) {
+        await deleteOrArchiveB2bCustomerRemote({
+          companyId: userProfile?.company_id,
+          customerId,
+          archiveOnly: true,
+        });
+      }
       setRawCustomers((prev) =>
         prev.map((c) =>
           c.id === customerId || String(c.id) === String(customerId)
@@ -6469,11 +6604,25 @@ export function DataProvider({ children }) {
       return { success: true, archived: true };
     }
 
+    if (isSupabaseMode()) {
+      await deleteOrArchiveB2bCustomerRemote({
+        companyId: userProfile?.company_id,
+        customerId,
+        archiveOnly: false,
+      });
+    }
     setRawCustomers((prev) => prev.filter((c) => c.id !== customerId && String(c.id) !== String(customerId)));
     return { success: true };
   };
 
-  const restoreCreditCustomer = (customerId) => {
+  const restoreCreditCustomer = async (customerId) => {
+    if (isSupabaseMode()) {
+      await deleteOrArchiveB2bCustomerRemote({
+        companyId: userProfile?.company_id,
+        customerId,
+        restoreOnly: true,
+      });
+    }
     setRawCustomers((prev) =>
       prev.map((c) =>
         c.id === customerId || String(c.id) === String(customerId)

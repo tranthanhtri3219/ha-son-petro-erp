@@ -160,7 +160,7 @@ export default function ItemsCatalog() {
     setIsModalOpen(true);
   };
 
-  const handleSubmitModal = (e) => {
+  const handleSubmitModal = async (e) => {
     e.preventDefault();
     setFormError('');
 
@@ -178,28 +178,28 @@ export default function ItemsCatalog() {
     }
 
     if (editingItem) {
-      const res = updateItemCatalog(editingItem.id, formData);
-      if (!res.success) {
-        setFormError(res.error || 'Lỗi khi cập nhật!');
+      const res = await updateItemCatalog(editingItem.id, formData);
+      if (!res?.success) {
+        setFormError(res?.error || 'Lỗi khi cập nhật lên Supabase!');
         return;
       }
-      setBanner(`✓ Đã cập nhật thành công mã VTHH [${formData.item_code.toUpperCase()}]!`);
+      setBanner(`✓ Đã cập nhật thành công mã VTHH [${formData.item_code.toUpperCase()}] và lưu Supabase!`);
     } else {
-      const res = addItemCatalog(formData);
-      if (!res.success) {
-        setFormError(res.error || 'Lỗi khi tạo mới!');
+      const res = await addItemCatalog(formData);
+      if (!res?.success) {
+        setFormError(res?.error || 'Lỗi khi tạo mới trên Supabase!');
         return;
       }
-      setBanner(`✓ Đã thêm mới thành công mã VTHH [${formData.item_code.toUpperCase()}] vào danh mục!`);
+      setBanner(`✓ Đã thêm mới thành công mã VTHH [${formData.item_code.toUpperCase()}] vào Supabase!`);
     }
 
     setIsModalOpen(false);
     setTimeout(() => setBanner(''), 5000);
   };
 
-  const handleToggleStatus = (item) => {
-    const res = toggleItemCatalogStatus(item.id);
-    if (res.success) {
+  const handleToggleStatus = async (item) => {
+    const res = await toggleItemCatalogStatus(item.id);
+    if (res?.success) {
       setBanner(
         `✓ Đã ${res.nextStatus ? 'kích hoạt lại' : 'ngừng theo dõi'} mã [${item.item_code}]!`
       );
@@ -390,6 +390,7 @@ export default function ItemsCatalog() {
                     const existingCodes = new Set(
                       (itemsCatalog || []).map((i) => String(i.item_code || '').trim().toUpperCase())
                     );
+                    const failedRows = [];
                     for (const r of validRows) {
                       const code = String(r.item_code || '').trim().toUpperCase();
                       if (!code || existingCodes.has(code)) continue;
@@ -400,26 +401,34 @@ export default function ItemsCatalog() {
                           : ['HANG_HOA', 'VAT_TU', 'CCDC', 'DICH_VU'].includes(rawType)
                             ? rawType
                             : 'HANG_HOA';
-                      await Promise.resolve(
-                        addItemCatalog?.({
-                          item_code: code,
-                          item_name: r.item_name,
-                          item_type: normType,
-                          item_group: r.item_group || (rawType === 'NHIEN_LIEU' ? 'Xăng dầu thương mại' : 'Hàng hóa'),
-                          unit: r.unit || 'Lít',
-                          vat_rate: String(r.vat_rate ?? '10'),
-                          env_tax_per_unit: Number(r.env_tax_per_unit || 0),
-                          warehouse_account: r.warehouse_account || '1561',
-                          revenue_account: r.revenue_account || '5111',
-                          expense_cogs_account: r.expense_cogs_account || '632',
-                          costing_method: 'BQGQ',
-                          is_active: true,
-                        })
-                      );
+                      const res = await addItemCatalog?.({
+                        item_code: code,
+                        item_name: r.item_name,
+                        item_type: normType,
+                        item_group: r.item_group || (rawType === 'NHIEN_LIEU' ? 'Xăng dầu thương mại' : 'Hàng hóa'),
+                        unit: r.unit || 'Lít',
+                        vat_rate: String(r.vat_rate ?? '10'),
+                        env_tax_per_unit: Number(r.env_tax_per_unit || 0),
+                        warehouse_account: r.warehouse_account || '1561',
+                        revenue_account: r.revenue_account || '5111',
+                        expense_cogs_account: r.expense_cogs_account || '632',
+                        costing_method: 'BQGQ',
+                        is_active: true,
+                      });
+                      if (res && res.success === false) {
+                        failedRows.push(`${code}: ${res.error || 'Lỗi lưu DB'}`);
+                        continue;
+                      }
                       existingCodes.add(code);
                       count += 1;
                     }
-                    return { importedCount: count, message: count < validRows.length ? 'đã bỏ qua mã trùng' : '' };
+                    if (failedRows.length > 0) {
+                      throw new Error(`Đã lưu ${count} mã lên Supabase. Lỗi ${failedRows.length} mã: ${failedRows.slice(0, 3).join(' | ')}`);
+                    }
+                    return {
+                      importedCount: count,
+                      message: count < validRows.length ? 'đã bỏ qua mã trùng & đồng bộ Supabase' : 'đã đồng bộ Supabase',
+                    };
                   }
                 : null
             }

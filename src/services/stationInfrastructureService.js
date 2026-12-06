@@ -897,6 +897,97 @@ export async function quickCreatePartnerRemote({
   return { ok: true, data };
 }
 
+export function normalizeFuelCategoryToCatalogItem(row) {
+  if (!row) return null;
+  const code = String(row.item_code || row.code || '').trim().toUpperCase();
+  const isFuel =
+    /^(RON|E5|E10|DO[_-]|DIEZEL|DIESEL|XANG|DAU)/i.test(code) ||
+    Number(row.env_tax_per_unit || 0) > 0;
+  return {
+    ...row,
+    id: row.id,
+    item_code: code,
+    item_name: String(row.item_name || row.name || code).trim(),
+    item_type: row.item_type || 'HANG_HOA',
+    item_group: row.item_group || (isFuel ? 'Xăng dầu thương mại' : 'Hàng hóa / Vật tư'),
+    unit: row.unit || 'Lít',
+    conversion_unit: row.conversion_unit || '',
+    conversion_rate: Number(row.conversion_rate || 1),
+    vat_rate: String(row.vat_rate ?? '10'),
+    env_tax_per_unit: Number(row.env_tax_per_unit || 0),
+    warehouse_account: row.warehouse_account || '1561',
+    revenue_account: row.revenue_account || '5111',
+    expense_cogs_account: row.expense_cogs_account || '632',
+    costing_method: row.costing_method || 'BQGQ',
+    min_stock: Number(row.min_stock || 0),
+    is_active: row.is_active !== false,
+  };
+}
+
+const FUEL_CAT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function upsertFuelCategoryRemote({ companyId, item = {} }) {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { ok: false, error: 'Chế độ hiện tại chưa kết nối Supabase.' };
+  }
+  const cleanCode = String(item.item_code || '').trim().toUpperCase();
+  const cleanName = String(item.item_name || '').trim();
+  if (!companyId || !cleanCode || !cleanName) {
+    return { ok: false, error: 'Thiếu company_id, mã hàng hoặc tên mặt hàng.' };
+  }
+  const dbRow = {
+    company_id: companyId,
+    station_id: item.station_id && FUEL_CAT_UUID_RE.test(String(item.station_id)) ? item.station_id : null,
+    item_code: cleanCode,
+    item_name: cleanName,
+    item_type: String(item.item_type || 'HANG_HOA').trim().toUpperCase(),
+    unit: String(item.unit || 'Lít').trim(),
+    vat_rate: String(item.vat_rate ?? '10'),
+    env_tax_per_unit: Number(item.env_tax_per_unit || 0),
+    warehouse_account: String(item.warehouse_account || '1561').trim(),
+    retail_price_zone1: Number(item.retail_price_zone1 || 0),
+    retail_price_zone2: Number(item.retail_price_zone2 || 0),
+    is_active: item.is_active !== false,
+  };
+
+  const hasUuid = item.id && FUEL_CAT_UUID_RE.test(String(item.id));
+  const query = hasUuid
+    ? supabase
+        .from('fuel_categories')
+        .update(dbRow)
+        .eq('id', item.id)
+        .eq('company_id', companyId)
+        .select('*')
+        .single()
+    : supabase
+        .from('fuel_categories')
+        .upsert([dbRow], { onConflict: 'company_id,item_code' })
+        .select('*')
+        .single();
+
+  const { data, error } = await query;
+  if (error) return { ok: false, error: error.message };
+  return { ok: true, data: normalizeFuelCategoryToCatalogItem({ ...item, ...data }) };
+}
+
+export async function toggleFuelCategoryStatusRemote({ companyId, id, isActive }) {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { ok: false, error: 'Chế độ hiện tại chưa kết nối Supabase.' };
+  }
+  if (!companyId || !id || !FUEL_CAT_UUID_RE.test(String(id))) {
+    return { ok: false, error: 'ID mặt hàng không hợp lệ.' };
+  }
+  const { data, error } = await supabase
+    .from('fuel_categories')
+    .update({ is_active: Boolean(isActive) })
+    .eq('id', id)
+    .eq('company_id', companyId)
+    .select('*')
+    .single();
+  if (error) return { ok: false, error: error.message };
+  return { ok: true, data: normalizeFuelCategoryToCatalogItem(data) };
+}
+
 export async function upsertBccContractWithTiersRemote({ contract, tiers = [], companyId }) {
   if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
     return { ok: false, error: 'Chế độ hiện tại chưa kết nối Supabase.' };

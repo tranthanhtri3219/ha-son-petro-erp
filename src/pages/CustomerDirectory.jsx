@@ -176,14 +176,18 @@ export default function CustomerDirectory({ searchQuery = '' }) {
       return;
     }
 
-    if (editingCustomer) {
-      await updateCreditCustomer(editingCustomer.id, formData);
-      showNotice('ok', `Đã cập nhật hồ sơ khách hàng ${formData.customer_code}.`);
-    } else {
-      await createCreditCustomer(formData);
-      showNotice('ok', `Đã thêm mới hồ sơ khách hàng ${formData.customer_code}.`);
+    try {
+      if (editingCustomer) {
+        await updateCreditCustomer(editingCustomer.id, formData);
+        showNotice('ok', `Đã cập nhật và lưu Supabase hồ sơ khách hàng ${formData.customer_code}.`);
+      } else {
+        await createCreditCustomer(formData);
+        showNotice('ok', `Đã thêm mới và lưu Supabase hồ sơ khách hàng ${formData.customer_code}.`);
+      }
+      setShowModal(false);
+    } catch (err) {
+      setFormError(err?.message || 'Không thể lưu hồ sơ khách hàng lên Supabase.');
     }
-    setShowModal(false);
   };
 
   const openDeleteConfirm = (cust) => {
@@ -201,16 +205,20 @@ export default function CustomerDirectory({ searchQuery = '' }) {
       setDeleteError('Bản ghi Khách hàng bán lẻ vãng lai là hệ thống cố định, không được xóa.');
       return;
     }
-    const res = await deleteCreditCustomer(deleteTarget.id);
-    if (!res?.success) {
-      const cleanMsg = String(
-        res?.message || 'Khách hàng đang còn phát sinh chứng từ trong sổ cái, không thể xóa.'
-      ).replace(/!+$/g, '');
-      setDeleteError(cleanMsg);
-      return;
+    try {
+      const res = await deleteCreditCustomer(deleteTarget.id);
+      if (!res?.success) {
+        const cleanMsg = String(
+          res?.message || 'Khách hàng đang còn phát sinh chứng từ trong sổ cái, không thể xóa.'
+        ).replace(/!+$/g, '');
+        setDeleteError(cleanMsg);
+        return;
+      }
+      showNotice('ok', `Đã xóa hồ sơ khách hàng ${deleteTarget.customer_code}.`);
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err?.message || 'Không thể xóa hồ sơ khách hàng trên Supabase.');
     }
-    showNotice('ok', `Đã xóa hồ sơ khách hàng ${deleteTarget.customer_code}.`);
-    setDeleteTarget(null);
   };
 
   // Fail-closed theo trạm được phép của người dùng
@@ -350,26 +358,47 @@ export default function CustomerDirectory({ searchQuery = '' }) {
               canEdit
                 ? async (validRows) => {
                     let count = 0;
+                    let supplierCount = 0;
                     const existingKeys = new Set(
                       (creditCustomers || [])
                         .flatMap((c) => [c.tax_code, c.customer_code])
                         .filter(Boolean)
                         .map((k) => String(k).trim().toUpperCase())
                     );
-                    for (const r of validRows) {
+                    let autoSeq = (creditCustomers || []).length + 1;
+                    const generateUniqueCode = (prefix, mstVal) => {
+                      if (mstVal) {
+                        const cleanMst = mstVal.replace(/[^0-9A-Z]/gi, '').slice(-6);
+                        const candidate = `${prefix}-${cleanMst}`;
+                        if (cleanMst && !existingKeys.has(candidate.toUpperCase())) return candidate.toUpperCase();
+                      }
+                      while (true) {
+                        const candidate = `${prefix}-${String(autoSeq).padStart(3, '0')}`;
+                        autoSeq += 1;
+                        if (!existingKeys.has(candidate.toUpperCase())) return candidate.toUpperCase();
+                      }
+                    };
+
+                    const failedRows = [];
+                    for (let idx = 0; idx < validRows.length; idx += 1) {
+                      const r = validRows[idx];
                       const mst = String(r.tax_code || '').trim();
-                      const code = String(r.code || '').trim();
-                      if ((mst && existingKeys.has(mst.toUpperCase())) || (code && existingKeys.has(code.toUpperCase()))) {
+                      const partnerType = String(r.partner_type || 'CUSTOMER').trim().toUpperCase();
+                      const rawCode = String(r.code || '').trim().toUpperCase();
+                      if ((mst && existingKeys.has(mst.toUpperCase())) || (rawCode && existingKeys.has(rawCode))) {
                         continue;
                       }
+                      const finalCode =
+                        rawCode ||
+                        generateUniqueCode(partnerType === 'SUPPLIER' ? 'NCC' : 'KH-B2B', mst);
                       const matchedSt = (stations || []).find(
                         (s) =>
                           String(s.station_code || s.code || '').toUpperCase() ===
                           String(r.station_code || '').trim().toUpperCase()
                       );
-                      await Promise.resolve(
-                        createCreditCustomer?.({
-                          customer_code: code || undefined,
+                      try {
+                        await createCreditCustomer?.({
+                          customer_code: finalCode,
                           company_name: r.name,
                           tax_code: mst,
                           phone_number: r.phone || '',
@@ -378,15 +407,29 @@ export default function CustomerDirectory({ searchQuery = '' }) {
                           credit_limit: Number(r.credit_limit || 0),
                           payment_term_days: Number(r.payment_term_days || 15),
                           opening_debt: Number(r.opening_balance || 0),
-                          station_id: matchedSt?.id || allowedStations?.[0]?.id || '',
-                          partner_type: String(r.partner_type || 'CUSTOMER').toUpperCase(),
-                        })
-                      );
-                      if (mst) existingKeys.add(mst.toUpperCase());
-                      if (code) existingKeys.add(code.toUpperCase());
-                      count += 1;
+                          station_id: matchedSt?.id || (allowedStations?.length === 1 ? allowedStations[0].id : null),
+                          partner_type: partnerType,
+                        });
+                        if (mst) existingKeys.add(mst.toUpperCase());
+                        existingKeys.add(finalCode.toUpperCase());
+                        count += 1;
+                        if (partnerType === 'SUPPLIER') supplierCount += 1;
+                      } catch (err) {
+                        failedRows.push(`Dòng ${idx + 1} (${finalCode}): ${err?.message || 'Lỗi lưu DB'}`);
+                      }
                     }
-                    return { importedCount: count, message: count < validRows.length ? 'đã bỏ qua các MST/mã trùng' : '' };
+
+                    if (failedRows.length > 0) {
+                      throw new Error(
+                        `Đã lưu ${count}/${validRows.length} dòng lên Supabase. Lỗi ${failedRows.length} dòng: ${failedRows.slice(0, 3).join(' | ')}`
+                      );
+                    }
+
+                    const notes = [];
+                    if (supplierCount > 0) notes.push(`gồm ${supplierCount} NCC lưu vào danh bạ đối tác`);
+                    if (count < validRows.length) notes.push('đã bỏ qua các MST/mã trùng');
+                    notes.push('đã đồng bộ bền vững lên Supabase');
+                    return { importedCount: count, message: notes.join('; ') };
                   }
                 : null
             }

@@ -141,26 +141,79 @@ export const SALES_INVOICE_SELECT_COLUMNS = [
   'created_at',
 ].join(', ');
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const toValidUuidOrNull = (val) => {
+  const s = String(val || '').trim();
+  return UUID_RE.test(s) ? s : null;
+};
+
+const parseVehiclePlatesArray = (val) => {
+  if (Array.isArray(val)) {
+    return val.map((p) => String(p || '').trim().toUpperCase()).filter(Boolean);
+  }
+  return String(val || '')
+    .split(/[,;\n]+/)
+    .map((p) => p.trim().toUpperCase())
+    .filter(Boolean);
+};
+
+export const normalizeB2bCustomerRow = (c, fallbackPartner = null) => {
+  if (!c) return null;
+  const p = (c.partners && !Array.isArray(c.partners) ? c.partners : null) || fallbackPartner || null;
+  const platesArr = parseVehiclePlatesArray(
+    Array.isArray(c.vehicle_plates) && c.vehicle_plates.length > 0
+      ? c.vehicle_plates
+      : p?.allowed_plates || ''
+  );
+  const phoneVal = c.contact_phone || p?.phone || '';
+  return {
+    ...c,
+    company_name: c.customer_name || p?.partner_name || '',
+    customer_name: c.customer_name || p?.partner_name || '',
+    opening_debt: Number(c.opening_balance ?? p?.opening_debit_131 ?? 0),
+    opening_balance: Number(c.opening_balance ?? p?.opening_debit_131 ?? 0),
+    phone: phoneVal,
+    phone_number: phoneVal,
+    contact_phone: phoneVal,
+    address: c.address || p?.address || '',
+    credit_limit_liters: Number(c.credit_limit_liters ?? p?.credit_limit_liters ?? 0),
+    vehicle_plates: platesArr,
+    allowed_plates: platesArr.join(', '),
+    partner_type: p?.partner_type || c.partner_type || 'CUSTOMER',
+    partner_id: c.partner_id || p?.id || null,
+  };
+};
+
+export const B2B_CUSTOMER_WITH_PARTNER_SELECT = `${B2B_CUSTOMER_SELECT_COLUMNS}, partners(id, partner_code, partner_name, partner_type, address, phone, credit_limit_liters, allowed_plates, opening_debit_131, opening_credit_331)`;
+
 export const fetchB2bCustomers = async ({ companyId, page = 1, pageSize = 200 } = {}) => {
   if (!isSupabaseMode() || !isSupabaseConfigured || !supabase || !companyId) {
     return buildServiceResponse({ data: [], page, pageSize, totalCount: 0 });
   }
   const { page: safePage, pageSize: safeSize, from, to } = getPaginationRange(page, pageSize);
-  const { data, count, error } = await supabase
+  let { data, count, error } = await supabase
     .from('b2b_customers')
-    .select(B2B_CUSTOMER_SELECT_COLUMNS, { count: 'exact' })
+    .select(B2B_CUSTOMER_WITH_PARTNER_SELECT, { count: 'exact' })
     .eq('company_id', companyId)
     .order('customer_code', { ascending: true })
     .range(from, to);
 
+  // Fallback nếu join partners bị chặn do schema cũ
+  if (error && String(error.message || '').toLowerCase().includes('partners')) {
+    const fallback = await supabase
+      .from('b2b_customers')
+      .select(B2B_CUSTOMER_SELECT_COLUMNS, { count: 'exact' })
+      .eq('company_id', companyId)
+      .order('customer_code', { ascending: true })
+      .range(from, to);
+    data = fallback.data;
+    count = fallback.count;
+    error = fallback.error;
+  }
+
   if (error) return buildServiceResponse({ page: safePage, pageSize: safeSize, error });
 
-  const normalized = (data || []).map((c) => ({
-    ...c,
-    company_name: c.customer_name,
-    opening_debt: Number(c.opening_balance || 0),
-    phone: c.contact_phone || '',
-  }));
+  const normalized = (data || []).map((c) => normalizeB2bCustomerRow(c)).filter(Boolean);
   return buildServiceResponse({
     data: normalized,
     page: safePage,
@@ -169,32 +222,201 @@ export const fetchB2bCustomers = async ({ companyId, page = 1, pageSize = 200 } 
   });
 };
 
-export const upsertB2bCustomerRemote = async (payload) => {
+export const upsertPartnerRemote = async (payload = {}) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    throw new Error('Chế độ hiện tại chưa kết nối Supabase.');
+  }
+  const companyId = toValidUuidOrNull(payload.company_id);
+  if (!companyId) throw new Error('Thiếu company_id hợp lệ để lưu đối tác vào Supabase.');
+
+  const partnerTypeRaw = String(payload.partner_type || 'CUSTOMER').trim().toUpperCase();
+  const partnerType = ['CUSTOMER', 'SUPPLIER', 'BOTH'].includes(partnerTypeRaw)
+    ? partnerTypeRaw
+    : 'CUSTOMER';
+  const partnerCode = String(payload.partner_code || payload.customer_code || payload.code || '')
+    .trim()
+    .toUpperCase();
+  const partnerName = String(payload.partner_name || payload.company_name || payload.name || '').trim();
+  if (!partnerCode || !partnerName) {
+    throw new Error('Thiếu mã đối tác hoặc tên doanh nghiệp.');
+  }
+
+  const platesArr = parseVehiclePlatesArray(payload.allowed_plates ?? payload.vehicle_plates);
+  const openingVal = Number(payload.opening_debit_131 ?? payload.opening_debt ?? payload.opening_balance ?? 0);
   const row = {
-    company_id: payload.company_id,
-    station_id: payload.station_id || null,
-    partner_id: payload.partner_id || null,
-    customer_code: String(payload.customer_code || '').trim(),
-    customer_name: String(payload.customer_name || payload.company_name || '').trim(),
-    tax_code: payload.tax_code || null,
+    company_id: companyId,
+    station_id: toValidUuidOrNull(payload.station_id),
+    partner_code: partnerCode,
+    partner_name: partnerName,
+    short_name: payload.short_name || null,
+    tax_code: String(payload.tax_code || '').trim() || null,
+    partner_type: partnerType,
+    is_customer: partnerType === 'CUSTOMER' || partnerType === 'BOTH' || Boolean(payload.is_customer),
+    is_supplier: partnerType === 'SUPPLIER' || partnerType === 'BOTH' || Boolean(payload.is_supplier),
+    address: String(payload.address || '').trim() || null,
+    phone: String(payload.phone || payload.phone_number || payload.contact_phone || '').trim() || null,
     credit_limit: Number(payload.credit_limit || 0),
-    payment_term_days: Number(payload.payment_term_days || 30),
+    credit_limit_liters: Number(payload.credit_limit_liters || 0),
+    payment_term_days: Math.max(0, Number(payload.payment_term_days || 15)),
+    allowed_plates: platesArr.length > 0 ? platesArr.join(', ') : null,
+    opening_debit_131: partnerType === 'SUPPLIER' ? 0 : openingVal,
+    opening_credit_331: partnerType === 'SUPPLIER' ? Number(payload.opening_credit_331 ?? openingVal) : Number(payload.opening_credit_331 || 0),
+    is_active: payload.is_active !== false,
+  };
+
+  const existingId = toValidUuidOrNull(payload.partner_id || payload.id);
+  const query = existingId
+    ? supabase
+        .from('partners')
+        .update(row)
+        .eq('id', existingId)
+        .eq('company_id', companyId)
+        .select('*')
+        .single()
+    : supabase
+        .from('partners')
+        .upsert([row], { onConflict: 'company_id,partner_code' })
+        .select('*')
+        .single();
+
+  const { data, error } = await query;
+  if (error) throw new Error(`Không thể lưu đối tác "${partnerCode}" vào Supabase (partners): ${error.message}`);
+  return {
+    ...data,
+    full_name: data.partner_name,
+    company_name: data.partner_name,
+    phone_number: data.phone || '',
+  };
+};
+
+export const upsertB2bCustomerRemote = async (payload) => {
+  const companyId = toValidUuidOrNull(payload.company_id);
+  if (!companyId) throw new Error('Thiếu company_id hợp lệ để lưu khách hàng B2B.');
+  const platesArr = parseVehiclePlatesArray(payload.vehicle_plates ?? payload.allowed_plates);
+  const row = {
+    company_id: companyId,
+    station_id: toValidUuidOrNull(payload.station_id),
+    partner_id: toValidUuidOrNull(payload.partner_id),
+    customer_code: String(payload.customer_code || '').trim().toUpperCase(),
+    customer_name: String(payload.customer_name || payload.company_name || '').trim(),
+    tax_code: String(payload.tax_code || '').trim() || null,
+    credit_limit: Number(payload.credit_limit || 0),
+    payment_term_days: Math.max(0, Number(payload.payment_term_days || 15)),
     opening_balance: Number(payload.opening_balance ?? payload.opening_debt ?? 0),
     is_active: payload.is_active !== false,
     is_locked: Boolean(payload.is_locked),
     manual_unlock: Boolean(payload.manual_unlock),
-    vehicle_plates: Array.isArray(payload.vehicle_plates) ? payload.vehicle_plates : [],
-    contact_phone: payload.contact_phone || payload.phone || null,
+    vehicle_plates: platesArr,
+    contact_phone: String(payload.contact_phone || payload.phone_number || payload.phone || '').trim() || null,
     contract_no: payload.contract_no || null,
   };
 
-  const { data, error } = await supabase
+  const existingId = toValidUuidOrNull(payload.id);
+  const query = existingId
+    ? supabase
+        .from('b2b_customers')
+        .update(row)
+        .eq('id', existingId)
+        .eq('company_id', companyId)
+        .select(B2B_CUSTOMER_SELECT_COLUMNS)
+        .single()
+    : supabase
+        .from('b2b_customers')
+        .upsert([row], { onConflict: 'company_id,customer_code' })
+        .select(B2B_CUSTOMER_SELECT_COLUMNS)
+        .single();
+
+  const { data, error } = await query;
+  if (error) throw new Error(`Không thể lưu khách hàng "${row.customer_code}" vào Supabase (b2b_customers): ${error.message}`);
+  return normalizeB2bCustomerRow(data);
+};
+
+export const saveB2bCustomerWithPartnerRemote = async (payload = {}) => {
+  const companyId = toValidUuidOrNull(payload.company_id);
+  if (!companyId) throw new Error('Thiếu company_id hợp lệ. Vui lòng đăng nhập lại.');
+
+  const partnerTypeRaw = String(payload.partner_type || 'CUSTOMER').trim().toUpperCase();
+  const partnerType = ['CUSTOMER', 'SUPPLIER', 'BOTH'].includes(partnerTypeRaw)
+    ? partnerTypeRaw
+    : 'CUSTOMER';
+
+  const savedPartner = await upsertPartnerRemote({
+    ...payload,
+    id: toValidUuidOrNull(payload.partner_id),
+    company_id: companyId,
+    partner_type: partnerType,
+    partner_code: payload.customer_code || payload.partner_code || payload.code,
+    partner_name: payload.company_name || payload.customer_name || payload.name,
+  });
+
+  if (partnerType === 'SUPPLIER') {
+    return { customer: null, partner: savedPartner };
+  }
+
+  const savedCustomer = await upsertB2bCustomerRemote({
+    ...payload,
+    company_id: companyId,
+    partner_id: savedPartner?.id || toValidUuidOrNull(payload.partner_id),
+    customer_code: savedPartner?.partner_code || payload.customer_code || payload.code,
+    customer_name: savedPartner?.partner_name || payload.company_name || payload.customer_name,
+  });
+
+  invalidateCachePrefix(B2B_CACHE_PREFIX);
+  return {
+    customer: normalizeB2bCustomerRow(savedCustomer, savedPartner),
+    partner: savedPartner,
+  };
+};
+
+export const deleteOrArchiveB2bCustomerRemote = async ({
+  companyId,
+  customerId,
+  archiveOnly = false,
+  restoreOnly = false,
+} = {}) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  const safeCompanyId = toValidUuidOrNull(companyId);
+  const safeId = toValidUuidOrNull(customerId);
+  if (!safeCompanyId || !safeId) {
+    throw new Error('ID khách hàng hoặc company_id không hợp lệ để cập nhật trên Supabase.');
+  }
+
+  if (restoreOnly) {
+    const { data, error } = await supabase
+      .from('b2b_customers')
+      .update({ is_active: true, is_locked: false })
+      .eq('id', safeId)
+      .eq('company_id', safeCompanyId)
+      .select(B2B_CUSTOMER_SELECT_COLUMNS)
+      .single();
+    if (error) throw new Error(error.message);
+    invalidateCachePrefix(B2B_CACHE_PREFIX);
+    return { ok: true, customer: normalizeB2bCustomerRow(data) };
+  }
+
+  if (archiveOnly) {
+    const { data, error } = await supabase
+      .from('b2b_customers')
+      .update({ is_active: false, is_locked: true })
+      .eq('id', safeId)
+      .eq('company_id', safeCompanyId)
+      .select(B2B_CUSTOMER_SELECT_COLUMNS)
+      .single();
+    if (error) throw new Error(error.message);
+    invalidateCachePrefix(B2B_CACHE_PREFIX);
+    return { ok: true, archived: true, customer: normalizeB2bCustomerRow(data) };
+  }
+
+  const { error } = await supabase
     .from('b2b_customers')
-    .upsert([row], { onConflict: 'company_id,customer_code' })
-    .select(B2B_CUSTOMER_SELECT_COLUMNS)
-    .single();
+    .delete()
+    .eq('id', safeId)
+    .eq('company_id', safeCompanyId);
   if (error) throw new Error(error.message);
-  return { ...data, company_name: data.customer_name, opening_debt: Number(data.opening_balance || 0) };
+  invalidateCachePrefix(B2B_CACHE_PREFIX);
+  return { ok: true };
 };
 
 export const toggleB2bCustomerLockRemote = async (customerId, isLocked, manualUnlock = !isLocked) => {
