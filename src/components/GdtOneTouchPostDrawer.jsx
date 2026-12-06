@@ -7,6 +7,7 @@ import {
   isTctStatusBlocked,
 } from '../services/gdtInvoiceService';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
+import { getEffectiveChartOfAccounts } from '../utils/tt99CustomAccounts';
 
 const VAT_GROUPS = [
   {
@@ -57,6 +58,8 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
     stations = [],
     partners = [],
     tankBaremTables = [],
+    bankAccounts = [],
+    systemConfig = {},
     quickCreatePartner,
     refreshAccountingPeriod,
     refreshStationInfrastructure,
@@ -66,19 +69,74 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
   const tctMeta = getTctStatusMeta(invoice?.tct_status);
   const blockedByTct = isTctStatusBlocked(invoice?.tct_status);
 
+  // Tự nhận diện hóa đơn Lãi vay ngân hàng (TK 635) để gợi ý đúng ngay khi mở Drawer
+  const isBankInterestInvoice = useMemo(() => {
+    if (!isInbound || !invoice) return false;
+    const seller = String(invoice.seller_name || '').toLowerCase();
+    const itemText = (Array.isArray(invoice.items) ? invoice.items : [])
+      .map((it) => `${it?.name || ''} ${it?.lineName || ''}`)
+      .join(' ')
+      .toLowerCase();
+    const fullText = `${seller} ${itemText}`;
+    return /tiền lãi|lãi vay|lãi tiền vay|interest|lãi quá hạn|lãi tín dụng/i.test(fullText);
+  }, [isInbound, invoice]);
+
   const [subTab, setSubTab] = useState('VOUCHER'); // 'VOUCHER' | 'STOCK' | 'TAX'
   const [postingMode, setPostingMode] = useState(() =>
     isInbound && Number(invoice?.env_tax_amount || 0) > 0 ? 'INVENTORY_STOCK' : isInbound ? 'SERVICE_EXPENSE' : 'SALES_B2B'
   );
-  const [stationId, setStationId] = useState(() => invoice?.station_id || stations?.[0]?.id || '');
+  const [stationId, setStationId] = useState(() =>
+    isBankInterestInvoice ? '' : invoice?.station_id || stations?.[0]?.id || ''
+  );
   const [partnerId, setPartnerId] = useState('');
   const [debitAccount, setDebitAccount] = useState(() =>
-    isInbound ? (Number(invoice?.env_tax_amount || 0) > 0 ? '1561' : '6421') : '131'
+    isInbound
+      ? Number(invoice?.env_tax_amount || 0) > 0
+        ? '1561'
+        : isBankInterestInvoice
+        ? '635'
+        : '6427'
+      : '131'
   );
   const [creditAccount, setCreditAccount] = useState(() => (isInbound ? '331' : '5111'));
   const [assetKind, setAssetKind] = useState('ASSET'); // 'ASSET' (211) | 'TOOL' (242)
   const [usefulMonths, setUsefulMonths] = useState(60);
   const [description, setDescription] = useState('');
+
+  // Danh sách tiểu khoản doanh nghiệp tự mở (TT99) & TK ngân hàng thực tế của công ty
+  const customInboundDebitOptions = useMemo(() => {
+    const baseSet = new Set([
+      '1561', '1562', '153', '152',
+      '635', '6351',
+      '641', '6417', '6418',
+      '642', '6421', '6427', '6428',
+      '211', '213', '242', '811',
+    ]);
+    return getEffectiveChartOfAccounts(systemConfig)
+      .filter((a) => {
+        const code = String(a?.code || '').trim();
+        if (!code || baseSet.has(code)) return false;
+        return /^(15|21|24|63|64|81)/.test(code) && a.is_custom;
+      })
+      .map((a) => ({ code: a.code, name: a.name }));
+  }, [systemConfig]);
+
+  const dynamicBankAndCashOptions = useMemo(() => {
+    const map = new Map();
+    (Array.isArray(bankAccounts) ? bankAccounts : []).forEach((b) => {
+      const code = String(b?.sub_account || '').trim();
+      if (!code || code === '1121') return;
+      map.set(code, `${code} — ${b.bank_name || b.short_name || 'Ngân hàng'} ${b.account_number ? `(${b.account_number})` : ''}`.trim());
+    });
+    getEffectiveChartOfAccounts(systemConfig).forEach((a) => {
+      const code = String(a?.code || '').trim();
+      if (!code || map.has(code) || code === '1121' || code === '1111-VP') return;
+      if (code.startsWith('1121-') || code.startsWith('1121.') || code.startsWith('1111-')) {
+        map.set(code, `${code} — ${a.name}`);
+      }
+    });
+    return Array.from(map.entries()).map(([code, label]) => ({ code, label }));
+  }, [bankAccounts, systemConfig]);
 
   // Tab 2: Nhập bồn (INBOUND) / Xuất kho giá vốn (OUTBOUND)
   const [tankAllocations, setTankAllocations] = useState([]);
@@ -109,16 +167,23 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
     );
   }, [invoice, partners, isInbound]);
 
-  // Đồng bộ TK mặc định khi đổi chế độ hạch toán mua vào
+  // Đồng bộ TK mặc định khi đổi chế độ hạch toán mua vào (ưu tiên giữ 635 cho hóa đơn lãi vay NH)
   useEffect(() => {
     if (!isInbound) return;
     if (postingMode === 'INVENTORY_STOCK') setDebitAccount('1561');
-    else if (postingMode === 'SERVICE_EXPENSE') setDebitAccount(stationId ? '641' : '6421');
-    else if (postingMode === 'ASSET_OR_TOOL') {
-      setDebitAccount(assetKind === 'TOOL' ? '242' : '211');
-      setUsefulMonths(assetKind === 'TOOL' ? 12 : 60);
+    else if (postingMode === 'SERVICE_EXPENSE') {
+      setDebitAccount((prev) => {
+        if (isBankInterestInvoice) return prev.startsWith('635') ? prev : '635';
+        if (prev.startsWith('635') || prev.startsWith('642') || prev.startsWith('641') || prev === '811') {
+          return prev;
+        }
+        return stationId ? '641' : '6427';
+      });
+    } else if (postingMode === 'ASSET_OR_TOOL') {
+      setDebitAccount(assetKind === 'TOOL' ? '242' : assetKind === 'INTANGIBLE' ? '213' : '211');
+      setUsefulMonths(assetKind === 'TOOL' ? 12 : assetKind === 'INTANGIBLE' ? 36 : 60);
     }
-  }, [postingMode, assetKind, isInbound, stationId]);
+  }, [postingMode, assetKind, isInbound, stationId, isBankInterestInvoice]);
 
   const stationTanks = useMemo(() => {
     const list = Array.isArray(tankBaremTables) ? tankBaremTables : [];
@@ -279,8 +344,8 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
           tax_exclusion_reason: taxExclusionReason.trim() || null,
           description: description.trim(),
           tank_allocations: cleanAllocs,
-          asset_kind: postingMode === 'ASSET_OR_TOOL' ? assetKind : undefined,
-          useful_life_months: postingMode === 'ASSET_OR_TOOL' && assetKind === 'ASSET' ? Number(usefulMonths || 60) : undefined,
+          asset_kind: postingMode === 'ASSET_OR_TOOL' ? (assetKind === 'TOOL' ? 'TOOL' : 'ASSET') : undefined,
+          useful_life_months: postingMode === 'ASSET_OR_TOOL' && assetKind !== 'TOOL' ? Number(usefulMonths || 60) : undefined,
           allocation_months: postingMode === 'ASSET_OR_TOOL' && assetKind === 'TOOL' ? Number(usefulMonths || 12) : undefined,
           idempotency_key: `gdt-pi:${invoice.id}`,
         });
@@ -455,7 +520,8 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                       onChange={(e) => setAssetKind(e.target.value)}
                       className="w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--line)] bg-white"
                     >
-                      <option value="ASSET">Tài sản cố định (TK 211)</option>
+                      <option value="ASSET">Tài sản cố định hữu hình (TK 211)</option>
+                      <option value="INTANGIBLE">Tài sản cố định vô hình / Phần mềm (TK 213)</option>
                       <option value="TOOL">CCDC / Chi phí trả trước (TK 242)</option>
                     </select>
                   </div>
@@ -539,18 +605,51 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                   >
                     {isInbound ? (
                       <>
-                        <option value="1561">1561 — Hàng hóa xăng dầu / nhớt</option>
-                        <option value="1562">1562 — Chi phí thu mua vận chuyển</option>
-                        <option value="641">641 — Chi phí bán hàng tại trạm</option>
-                        <option value="6421">6421 — Chi phí quản lý doanh nghiệp</option>
-                        <option value="211">211 — Tài sản cố định hữu hình</option>
-                        <option value="242">242 — Chi phí trả trước / CCDC</option>
+                        <optgroup label="Chi phí tài chính & Lãi vay (TK 635)">
+                          <option value="635">635 — Chi phí tài chính (Lãi tiền vay ngân hàng)</option>
+                          <option value="6351">6351 — Chi phí lãi vay chi tiết</option>
+                        </optgroup>
+                        <optgroup label="Kho hàng hóa & Vật tư (156 / 153 / 152)">
+                          <option value="1561">1561 — Hàng hóa xăng dầu / nhớt</option>
+                          <option value="1562">1562 — Chi phí thu mua vận chuyển</option>
+                          <option value="153">153 — Công cụ, dụng cụ nhập kho</option>
+                          <option value="152">152 — Nguyên liệu, vật liệu</option>
+                        </optgroup>
+                        <optgroup label="Chi phí bán hàng & Quản lý (641 / 642 / 811)">
+                          <option value="641">641 — Chi phí bán hàng tại trạm</option>
+                          <option value="6417">6417 — Chi phí dịch vụ mua ngoài tại trạm</option>
+                          <option value="6418">6418 — Chi phí bằng tiền khác tại trạm</option>
+                          <option value="642">642 — Chi phí quản lý doanh nghiệp</option>
+                          <option value="6421">6421 — Chi phí nhân viên quản lý</option>
+                          <option value="6427">6427 — Chi phí dịch vụ mua ngoài VP (phí NH, phần mềm...)</option>
+                          <option value="6428">6428 — Chi phí quản lý bằng tiền khác</option>
+                          <option value="811">811 — Chi phí khác</option>
+                        </optgroup>
+                        <optgroup label="TSCĐ & Chi phí trả trước (211 / 213 / 242)">
+                          <option value="211">211 — Tài sản cố định hữu hình</option>
+                          <option value="213">213 — Tài sản cố định vô hình (Phần mềm, bản quyền)</option>
+                          <option value="242">242 — Chi phí trả trước / CCDC phân bổ</option>
+                        </optgroup>
+                        {customInboundDebitOptions.length > 0 && (
+                          <optgroup label="Tiểu khoản doanh nghiệp tự mở (TT99)">
+                            {customInboundDebitOptions.map((opt) => (
+                              <option key={opt.code} value={opt.code}>
+                                {opt.code} — {opt.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                       </>
                     ) : (
                       <>
                         <option value="131">131 — Phải thu khách hàng B2B</option>
                         <option value="1111-VP">1111-VP — Tiền mặt văn phòng</option>
                         <option value="1121">1121 — Tiền gửi ngân hàng</option>
+                        {dynamicBankAndCashOptions.map((opt) => (
+                          <option key={opt.code} value={opt.code}>
+                            {opt.label}
+                          </option>
+                        ))}
                       </>
                     )}
                   </select>
@@ -568,8 +667,15 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                     {isInbound ? (
                       <>
                         <option value="331">331 — Chưa thanh toán (Công nợ NCC)</option>
-                        <option value="1121">1121 — Chuyển khoản ngân hàng</option>
+                        <option value="1121">1121 — Chuyển khoản ngân hàng (chung)</option>
+                        {dynamicBankAndCashOptions.map((opt) => (
+                          <option key={opt.code} value={opt.code}>
+                            {opt.label}
+                          </option>
+                        ))}
                         <option value="1111-VP">1111-VP — Tiền mặt quỹ VP</option>
+                        <option value="141">141 — Tạm ứng nhân viên thanh toán</option>
+                        <option value="335">335 — Chi phí phải trả (trích trước lãi vay)</option>
                       </>
                     ) : (
                       <>
