@@ -445,7 +445,15 @@ export default function CustomerDirectory({ searchQuery = '' }) {
   };
 
   const stats = useMemo(() => {
-    const b2bList = unifiedDirectory.filter((c) => !c.is_retail_pool && c.customer_code !== 'KH-LE');
+    const tabScopedList = unifiedDirectory.filter((c) => {
+      const isRetail = Boolean(c.is_retail_pool || c.customer_code === 'KH-LE');
+      const pType = String(c.partner_type || 'CUSTOMER').toUpperCase();
+      if (!canViewSuppliers) return true;
+      if (partnerTypeTab === 'CUSTOMER') return pType === 'CUSTOMER' || pType === 'BOTH' || isRetail;
+      if (partnerTypeTab === 'SUPPLIER') return pType === 'SUPPLIER' || pType === 'BOTH';
+      return true;
+    });
+    const b2bList = tabScopedList.filter((c) => !c.is_retail_pool && c.customer_code !== 'KH-LE');
     const activeCount = b2bList.filter((c) => c.is_active !== false).length;
     const lockedCount = b2bList.filter((c) => Boolean(c.is_locked)).length;
     const supplierCount = b2bList.filter((c) => c.partner_type === 'SUPPLIER' || c.partner_type === 'BOTH').length;
@@ -464,9 +472,9 @@ export default function CustomerDirectory({ searchQuery = '' }) {
       lockedCount,
       totalLimit,
       totalLiters,
-      totalProfiles: unifiedDirectory.length,
+      totalProfiles: tabScopedList.length,
     };
-  }, [unifiedDirectory]);
+  }, [unifiedDirectory, canViewSuppliers, partnerTypeTab]);
 
   return (
     <div className="space-y-[20px]">
@@ -676,11 +684,19 @@ export default function CustomerDirectory({ searchQuery = '' }) {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-[16px]">
         <div className="min-h-[96px] p-[16px] bg-[var(--surface)] border border-[var(--line)] rounded-[var(--radius-md)] flex flex-col justify-between gap-1.5">
           <span className="text-[11px] font-semibold leading-4 text-[var(--mute)]">
-            Số khách hoạt động
+            {canViewSuppliers && partnerTypeTab === 'SUPPLIER'
+              ? 'Số nhà cung cấp hoạt động'
+              : canViewSuppliers && partnerTypeTab === 'ALL'
+                ? 'Số đối tác hoạt động'
+                : 'Số khách hoạt động'}
           </span>
           <div className="erp-kpi-value">{stats.activeCount}</div>
           <span className="text-[11px] leading-4 text-[var(--mute)]">
-            Tổng {stats.totalProfiles} hồ sơ trong danh bạ
+            {canViewSuppliers && partnerTypeTab === 'SUPPLIER'
+              ? `Tổng ${stats.totalProfiles} hồ sơ nhà cung cấp`
+              : canViewSuppliers && partnerTypeTab === 'CUSTOMER'
+                ? `Tổng ${stats.totalProfiles} hồ sơ khách hàng`
+                : `Tổng ${stats.totalProfiles} hồ sơ trong danh bạ`}
           </span>
         </div>
 
