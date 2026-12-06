@@ -68,11 +68,14 @@ export default function BrandLogo({
     );
   }
 
+  const isRemoteUrl = /^https?:\/\//i.test(String(resolvedSrc || ''));
+
   return (
     <img
       src={resolvedSrc}
       alt={finalAlt}
       draggable={false}
+      crossOrigin={isRemoteUrl ? 'anonymous' : undefined}
       className={`object-contain select-none ${sizeClass} ${blendClass} ${className}`.trim()}
       {...props}
     />
