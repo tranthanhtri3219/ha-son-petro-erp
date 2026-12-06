@@ -302,18 +302,66 @@ export const fetchVoucherVaultByPeriod = async ({
       return buildServiceResponse({ page: safePage, pageSize: safeSize, error });
     }
 
-    const normalized = (data || []).map((row) => ({
+    const normalizedVault = (data || []).map((row) => ({
       ...(row.payload && typeof row.payload === 'object' ? row.payload : {}),
       ...row,
       amount: Number(row.total_amount ?? row.payload?.amount ?? 0),
       issue_date: row.voucher_date,
     }));
 
-    return buildServiceResponse({
-      data: normalized,
+    // Hợp nhất thêm các chứng từ đã ghi sổ qua post_voucher_rpc trong bảng public.vouchers
+    const seenNos = new Set(normalizedVault.map((v) => String(v.voucher_no || '').trim()));
+    const vouchersRes = await fetchVouchers({
+      companyId,
+      periodFrom,
+      periodTo,
+      stationId,
+      voucherType,
       page: safePage,
       pageSize: safeSize,
-      totalCount: Number(count || 0),
+      bypassCache: true,
+    });
+    const mergedFromVouchers = (vouchersRes?.data || [])
+      .filter((v) => v?.voucher_no && !seenNos.has(String(v.voucher_no).trim()))
+      .map((v) => {
+        const vLines = Array.isArray(v.voucher_lines) ? v.voucher_lines : [];
+        const debits = [...new Set(vLines.map((l) => l.debit_account).filter(Boolean))].join(', ');
+        const credits = [...new Set(vLines.map((l) => l.credit_account).filter(Boolean))].join(', ');
+        return {
+          id: v.id,
+          voucher_id: v.id,
+          voucher_no: v.voucher_no,
+          voucher_type: v.voucher_type || 'NVK',
+          voucher_date: v.voucher_date,
+          issue_date: v.voucher_date,
+          station_id: v.station_id || 'VP',
+          reason: v.description || 'Chứng từ kế toán TT99',
+          debit_account: debits,
+          credit_account: credits,
+          amount: Number(v.total_amount || 0),
+          total_amount: Number(v.total_amount || 0),
+          lines: vLines.map((l) => ({
+            ...l,
+            amount: Number(l.debit_amount || l.credit_amount || 0),
+          })),
+          attachment_paths: Array.isArray(v.attachment_paths) ? v.attachment_paths : [],
+          doc_status: v.status || 'POSTED',
+          status: v.status || 'POSTED',
+          source_module: v.source_module || '',
+          source_ref_id: v.source_ref_id || '',
+          created_at: v.created_at,
+        };
+      });
+
+    const combined = [...normalizedVault, ...mergedFromVouchers].sort((a, b) =>
+      String(b.voucher_date || '').localeCompare(String(a.voucher_date || ''))
+    );
+
+    return buildServiceResponse({
+      data: combined,
+      page: safePage,
+      pageSize: safeSize,
+      totalCount: Math.max(Number(count || 0), combined.length),
     });
   } catch (err) {
     return buildServiceResponse({ page: safePage, pageSize: safeSize, error: err });
@@ -492,3 +540,129 @@ export const approveRequestRpc = async ({
 
 export const getVoucherAttachmentSignedUrl = (attachmentPath) =>
   createSignedAttachmentUrl(attachmentPath, 300);
+
+const VOUCHER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const toUuidOrNull = (val) => {
+  const s = String(val || '').trim();
+  return VOUCHER_UUID_RE.test(s) ? s : null;
+};
+
+const resolveStationUuid = (stationRef, stations = []) => {
+  if (!stationRef) return null;
+  const direct = toUuidOrNull(stationRef);
+  if (direct) return direct;
+  const key = String(stationRef).trim().toUpperCase();
+  if (!key || key === 'VP' || key === 'ALL' || key === 'HEAD_OFFICE') return null;
+  const matched = (Array.isArray(stations) ? stations : []).find(
+    (s) =>
+      String(s.station_code || s.code || '').trim().toUpperCase() === key ||
+      String(s.id || '').trim().toUpperCase() === key
+  );
+  return toUuidOrNull(matched?.id);
+};
+
+const resolvePartnerUuid = (partnerRef, partnerName, partners = [], b2bCustomers = []) => {
+  const direct = toUuidOrNull(partnerRef);
+  if (direct) return direct;
+  const key = String(partnerRef || '').trim().toUpperCase();
+  const nameKey = String(partnerName || '').trim().toUpperCase();
+  if (!key && !nameKey) return null;
+  const matchedPartner = (Array.isArray(partners) ? partners : []).find((p) => {
+    const pCode = String(p.partner_code || p.code || '').trim().toUpperCase();
+    const pTax = String(p.tax_code || '').trim().toUpperCase();
+    const pName = String(p.partner_name || p.full_name || p.company_name || '').trim().toUpperCase();
+    return (key && (pCode === key || pTax === key)) || (nameKey && pName === nameKey);
+  });
+  if (matchedPartner?.id && VOUCHER_UUID_RE.test(String(matchedPartner.id))) {
+    return matchedPartner.id;
+  }
+  const matchedCust = (Array.isArray(b2bCustomers) ? b2bCustomers : []).find((c) => {
+    const cCode = String(c.customer_code || '').trim().toUpperCase();
+    const cTax = String(c.tax_code || '').trim().toUpperCase();
+    const cName = String(c.company_name || c.customer_name || '').trim().toUpperCase();
+    return (key && (cCode === key || cTax === key)) || (nameKey && cName === nameKey);
+  });
+  return toUuidOrNull(matchedCust?.partner_id);
+};
+
+/**
+ * Ghi sổ chứng từ kế toán thủ công / NVK / Thu Chi / Ngân hàng nguyên tử qua `post_voucher_rpc`
+ * (tự động ánh xạ station_code -> UUID, partner_code/MST -> UUID trước khi gửi vào PostgreSQL).
+ */
+export const postManualVoucherBundleRemote = async ({
+  voucherType = 'NVK',
+  voucherDate,
+  description = 'Chứng từ kế toán TT99',
+  stationId = null,
+  partnerId = null,
+  partnerName = '',
+  isInternalTransfer = false,
+  isAuto = false,
+  sourceModule = 'GeneralAccounting',
+  sourceRefId = null,
+  idempotencyKey = null,
+  lines = [],
+  stations = [],
+  partners = [],
+  b2bCustomers = [],
+} = {}) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { data: null, error: null, mode: 'local' };
+  }
+  const safeLines = (Array.isArray(lines) ? lines : [])
+    .map((ln) => {
+      const drAcc = String(ln.debit_account || '').trim();
+      const crAcc = String(ln.credit_account || '').trim();
+      const amt = Math.round(Number(ln.amount ?? ln.debit_amount ?? ln.credit_amount ?? 0));
+      let lineStationUuid = resolveStationUuid(ln.station_id || ln.station_code || stationId, stations);
+      if (!lineStationUuid && (/^(511|632|641)/.test(drAcc) || /^(511|632|641)/.test(crAcc))) {
+        lineStationUuid = toUuidOrNull(stations?.[0]?.id);
+      }
+      const linePartnerUuid = resolvePartnerUuid(
+        ln.partner_id || partnerId,
+        ln.partner_name || partnerName,
+        partners,
+        b2bCustomers
+      );
+      return {
+        description: String(ln.description || description || 'Chứng từ kế toán TT99').trim(),
+        debit_account: drAcc,
+        credit_account: crAcc,
+        debit_amount: amt,
+        credit_amount: amt,
+        amount: amt,
+        station_id: lineStationUuid,
+        partner_id: linePartnerUuid,
+        is_tax_valid: ln.is_tax_valid !== false,
+        tax_non_deductible_b4: Boolean(ln.tax_non_deductible || ln.tax_non_deductible_b4 || drAcc.startsWith('811')),
+        is_cit_deductible:
+          ln.is_cit_deductible !== undefined
+            ? Boolean(ln.is_cit_deductible)
+            : !Boolean(ln.tax_non_deductible || drAcc.startsWith('811')),
+        vat_group: Number(ln.vat_group || 1),
+      };
+    })
+    .filter((l) => l.debit_account && l.credit_account && l.amount > 0);
+
+  if (safeLines.length === 0) {
+    return { data: null, error: 'Chứng từ không có dòng định khoản hợp lệ (> 0 đ).', mode: 'supabase' };
+  }
+
+  const headerStationUuid = resolveStationUuid(stationId, stations) || safeLines[0]?.station_id || null;
+  const headerPartnerUuid =
+    resolvePartnerUuid(partnerId, partnerName, partners, b2bCustomers) || safeLines[0]?.partner_id || null;
+
+  return postVoucherRpc({
+    voucher_type: String(voucherType || 'NVK').trim().toUpperCase(),
+    voucher_date: String(voucherDate || '').trim().slice(0, 10) || undefined,
+    description: String(description || 'Chứng từ kế toán TT99').trim(),
+    station_id: headerStationUuid,
+    partner_id: headerPartnerUuid,
+    is_internal_transfer: Boolean(isInternalTransfer),
+    is_auto: Boolean(isAuto),
+    source_module: sourceModule,
+    source_ref_id: sourceRefId || null,
+    idempotency_key: idempotencyKey || null,
+    lines: safeLines,
+  });
+};

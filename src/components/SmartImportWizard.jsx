@@ -792,7 +792,7 @@ export default function SmartImportWizard({
           }
         });
 
-        updateOpeningBalancesPayload(
+        const saveRes = await updateOpeningBalancesPayload(
           {
             fiscalYear: openingBalances?.fiscalYear || 2026,
             accounts: newAccountsList,
@@ -801,6 +801,9 @@ export default function SmartImportWizard({
           },
           userProfile
         );
+        if (saveRes && saveRes.ok === false) {
+          throw new Error(saveRes.error || 'Lỗi lưu Số dư tài khoản đầu kỳ lên Supabase.');
+        }
       } else if (selectedTargetId === 'OPENING_INVENTORY') {
         const list = [...(openingBalances?.inventory || [])];
         validRows.forEach(({ record, isDuplicate }, idx) => {
@@ -836,7 +839,7 @@ export default function SmartImportWizard({
             added++;
           }
         });
-        updateOpeningBalancesPayload(
+        const saveRes = await updateOpeningBalancesPayload(
           {
             fiscalYear: openingBalances?.fiscalYear || 2026,
             accounts: openingBalances?.accounts || [],
@@ -845,6 +848,9 @@ export default function SmartImportWizard({
           },
           userProfile
         );
+        if (saveRes && saveRes.ok === false) {
+          throw new Error(saveRes.error || 'Lỗi lưu Tồn kho đầu kỳ lên Supabase.');
+        }
       } else if (selectedTargetId === 'OPENING_PARTNERS') {
         const list = [...(openingBalances?.partners || [])];
         validRows.forEach(({ record, isDuplicate }, idx) => {
@@ -876,7 +882,7 @@ export default function SmartImportWizard({
             added++;
           }
         });
-        updateOpeningBalancesPayload(
+        const saveRes = await updateOpeningBalancesPayload(
           {
             fiscalYear: openingBalances?.fiscalYear || 2026,
             accounts: openingBalances?.accounts || [],
@@ -885,6 +891,9 @@ export default function SmartImportWizard({
           },
           userProfile
         );
+        if (saveRes && saveRes.ok === false) {
+          throw new Error(saveRes.error || 'Lỗi lưu Công nợ đầu kỳ lên Supabase.');
+        }
       } else if (selectedTargetId === 'FIXED_ASSETS') {
         for (const { record, isDuplicate } of validRows) {
           if (isDuplicate) {
@@ -951,7 +960,7 @@ export default function SmartImportWizard({
         }
 
         if (typeof upsertSmartImportJournalBatch === 'function') {
-          const batchSummary = upsertSmartImportJournalBatch(nonLockedValidRows, {
+          const batchSummary = await upsertSmartImportJournalBatch(nonLockedValidRows, {
             duplicateMode,
             accountingLockDate,
             sourceRefId: 'SMART_IMPORT_WIZARD',

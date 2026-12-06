@@ -141,6 +141,64 @@ export const fetchSystemConfig = async (companyId) => {
   }
 };
 
+const PRESERVED_EXTRA_KEYS = [
+  'opening_balances',
+  'shareholder_equity_logs',
+  'bank_reconciled_ids',
+  'matched_debt_vouchers',
+  'monthly_closing_steps',
+  'office_cost_allocation_config',
+];
+
+export const patchSystemConfigExtraRemote = async ({ companyId, patch = {}, userId = null } = {}) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { ok: true, data: patch, error: null, mode: 'local' };
+  }
+  if (!companyId) {
+    return { ok: false, data: null, error: 'Thiếu company_id để lưu dữ liệu lên Supabase.', mode: 'supabase' };
+  }
+  try {
+    const { data: existingRow, error: readErr } = await supabase
+      .from('system_configs')
+      .select('id, extra_config')
+      .eq('company_id', companyId)
+      .maybeSingle();
+
+    if (readErr) {
+      return { ok: false, data: null, error: readErr.message, mode: 'supabase' };
+    }
+
+    const currentExtra =
+      existingRow?.extra_config && typeof existingRow.extra_config === 'object'
+        ? existingRow.extra_config
+        : {};
+    const nextExtra = {
+      ...currentExtra,
+      ...(patch && typeof patch === 'object' ? patch : {}),
+    };
+
+    const { data, error } = await supabase
+      .from('system_configs')
+      .upsert(
+        {
+          company_id: companyId,
+          extra_config: nextExtra,
+          updated_by: userId || null,
+        },
+        { onConflict: 'company_id' }
+      )
+      .select('id, company_id, extra_config, updated_at')
+      .single();
+
+    if (error) {
+      return { ok: false, data: null, error: error.message, mode: 'supabase' };
+    }
+    return { ok: true, data: data?.extra_config || nextExtra, error: null, mode: 'supabase' };
+  } catch (err) {
+    return { ok: false, data: null, error: err?.message || 'Lỗi ghi dữ liệu vào system_configs', mode: 'supabase' };
+  }
+};
+
 export const saveSystemConfig = async (companyId, config = {}, userId = null) => {
   if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
     return { data: config, error: null, mode: 'local' };
@@ -155,7 +213,25 @@ export const saveSystemConfig = async (companyId, config = {}, userId = null) =>
       return { data: null, error: 'INVALID_STORAGE_PATH: Đường dẫn logo/favicon không hợp lệ (cấm Base64/blob:).', mode: 'supabase' };
     }
 
+    // Bảo vệ các khóa kế toán bền vững (opening_balances, shareholder_equity_logs...) khỏi bị ghi đè khi lưu Cài đặt
+    const { data: existingRow } = await supabase
+      .from('system_configs')
+      .select('extra_config')
+      .eq('company_id', companyId)
+      .maybeSingle();
+    const dbExtra =
+      existingRow?.extra_config && typeof existingRow.extra_config === 'object'
+        ? existingRow.extra_config
+        : {};
+    const preservedFromDb = {};
+    PRESERVED_EXTRA_KEYS.forEach((k) => {
+      if (dbExtra[k] !== undefined && config.extra_config?.[k] === undefined) {
+        preservedFromDb[k] = dbExtra[k];
+      }
+    });
+
     const extraConfig = {
+      ...preservedFromDb,
       ...(config.extra_config || {}),
       workSchedule: config.workSchedule,
       payrollConfig: config.payrollConfig,
@@ -170,8 +246,8 @@ export const saveSystemConfig = async (companyId, config = {}, userId = null) =>
       legalReferences: config.legalReferences,
       costAllocationMethod: config.costAllocationMethod,
       depotFreightMatrix: config.depotFreightMatrix,
-      officeCostAllocationConfig: config.officeCostAllocationConfig,
-      monthlyClosingSteps: config.monthlyClosingSteps,
+      officeCostAllocationConfig: config.officeCostAllocationConfig ?? preservedFromDb.office_cost_allocation_config,
+      monthlyClosingSteps: config.monthlyClosingSteps ?? preservedFromDb.monthly_closing_steps,
     };
 
     const payload = {

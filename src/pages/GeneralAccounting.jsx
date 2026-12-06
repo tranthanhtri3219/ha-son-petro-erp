@@ -1301,14 +1301,18 @@ export default function GeneralAccounting({ setActiveTab }) {
     setTimeout(() => setClosingStatusBanner(''), 7000);
   };
 
-  const handleSaveOpeningBalances = () => {
-    updateOpeningBalancesPayload({
+  const handleSaveOpeningBalances = async () => {
+    const res = await updateOpeningBalancesPayload({
       fiscalYear: openingBalances?.fiscalYear || 2026,
       accounts: accountsList,
       inventory: inventoryList,
       partners: partnersList,
     }, userProfile);
-    setOpeningSaveBanner('Đã lưu thành công Bảng Số Dư Đầu Kỳ và ghi nhận Audit Log.');
+    if (res && res.ok === false) {
+      notifyUiError(res.error || 'Không thể lưu Số dư Đầu kỳ lên Supabase Database.');
+      return;
+    }
+    setOpeningSaveBanner('✓ Đã lưu thành công Bảng Số Dư Đầu Kỳ lên Supabase Database và ghi nhận Audit Log.');
     setTimeout(() => setOpeningSaveBanner(''), 6000);
   };
 
@@ -1566,7 +1570,7 @@ export default function GeneralAccounting({ setActiveTab }) {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
         const data = new Uint8Array(evt.target.result);
         const workbook = XLSX.read(data, { type: 'array' });
@@ -1671,14 +1675,18 @@ export default function GeneralAccounting({ setActiveTab }) {
           const finalAccounts = newAccounts.length > 0 ? newAccounts : accountsList;
           const finalInventory = newInventory.length > 0 ? newInventory : inventoryList;
           const finalPartners = newPartners.length > 0 ? newPartners : partnersList;
-          updateOpeningBalancesPayload({
+          const saveRes = await updateOpeningBalancesPayload({
             fiscalYear: openingBalances?.fiscalYear || 2026,
             accounts: finalAccounts,
             inventory: finalInventory,
             partners: finalPartners,
           }, userProfile);
+          if (saveRes && saveRes.ok === false) {
+            notifyUiError(saveRes.error || 'Đã đọc Excel nhưng không thể lưu Số dư Đầu kỳ lên Supabase.');
+            return;
+          }
           setOpeningSaveBanner(
-            `Đã import thành công ${finalAccounts.length} tài khoản, ${finalInventory.length} mặt hàng tồn kho 1561 và ${finalPartners.length} đối tác công nợ từ Excel.`
+            `✓ Đã import & lưu bền vững lên Supabase: ${finalAccounts.length} tài khoản, ${finalInventory.length} mặt hàng tồn kho 1561 và ${finalPartners.length} đối tác công nợ.`
           );
           setTimeout(() => setOpeningSaveBanner(''), 7000);
         }

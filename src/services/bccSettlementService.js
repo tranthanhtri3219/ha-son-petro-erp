@@ -424,6 +424,9 @@ export const fetchAccountingPeriodBundle = async ({
   const validMonth = validateRequiredMonthKey(periodMonth) || getTodayVN().slice(0, 7);
   const periodFrom = `${validMonth}-01`;
   const periodTo = getLastDayOfMonth(validMonth);
+  const fiscalYear = validMonth.slice(0, 4);
+  const ytdFrom = `${fiscalYear}-01-01`;
+  const ytdTo = `${fiscalYear}-12-31`;
 
   const [
     piRes,
@@ -441,19 +444,19 @@ export const fetchAccountingPeriodBundle = async ({
     gdtRes,
     lockRes,
   ] = await Promise.all([
-    fetchPurchaseInvoicesByPeriod({ companyId, periodFrom, periodTo, stationsById }),
-    fetchSalesInvoicesByPeriod({ companyId, periodFrom, periodTo, stationsById }),
+    fetchPurchaseInvoicesByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page: 1, pageSize: 500, stationsById }),
+    fetchSalesInvoicesByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page: 1, pageSize: 500, stationsById }),
     fetchDailyReconciliationsByPeriod({ companyId, periodFrom, periodTo, stationsById }),
-    fetchVoucherVaultByPeriod({ companyId, periodFrom, periodTo }),
-    fetchJournalEntriesByPeriod({ companyId, periodFrom, periodTo, stationsById }),
+    fetchVoucherVaultByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page: 1, pageSize: 500 }),
+    fetchJournalEntriesByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page: 1, pageSize: 500, stationsById }),
     fetchBankLoans({ companyId }),
-    fetchCreditTransactionsByPeriod({ companyId, periodFrom, periodTo, stationsById }),
+    fetchCreditTransactionsByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page: 1, pageSize: 500, stationsById }),
     fetchB2bCustomers({ companyId }),
     fetchFixedAssets({ companyId, stationsById }),
     fetchPrepaidTools({ companyId, stationsById }),
     fetchB09Notes({ companyId }),
     fetchBccSettlements({ companyId, periodMonth: validMonth }),
-    fetchGdtInvoices({ companyId, periodFrom, periodTo, page: 1, pageSize: 100 }),
+    fetchGdtInvoices({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page: 1, pageSize: 200 }),
     fetchEffectiveAccountingLockDate(companyId),
   ]);
 
