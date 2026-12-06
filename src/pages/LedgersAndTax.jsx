@@ -93,6 +93,7 @@ export default function LedgersAndTax() {
     supabase,
     isSupabaseConfigured,
     purchaseInvoices = [],
+    gdtInvoices = [],
     addPurchaseInvoice,
     updatePurchaseInvoice,
     deletePurchaseInvoice,
@@ -270,14 +271,10 @@ export default function LedgersAndTax() {
     invoice_type: 'POS_SINGLE',
   });
 
-  // State Đồng Bộ HĐĐT Bán Ra M-Invoice (Mục 9)
-  const [minvoiceFromDate, setMinvoiceFromDate] = useState('2026-11-12');
-  const [minvoiceToDate, setMinvoiceToDate] = useState('2026-11-12');
-  const [selectedSerials, setSelectedSerials] = useState(() => {
-    const list = systemConfig?.mInvoiceConfig?.serialMappings || [];
-    const active = list.filter((s) => s.status === 'ACTIVE_EGAS').map((s) => s.serial);
-    return active.length > 0 ? active : ['1C26THS'];
-  });
+  // State Đồng Bộ HĐĐT Bán Ra (M-Invoice & Hóa đơn đã hạch toán từ Cổng thuế)
+  const [minvoiceFromDate, setMinvoiceFromDate] = useState(() => `${getTodayVN().slice(0, 4)}-01-01`);
+  const [minvoiceToDate, setMinvoiceToDate] = useState(() => getTodayVN());
+  const [selectedSerials, setSelectedSerials] = useState([]);
   const [minvoiceFilter, setMinvoiceFilter] = useState('ALL'); // 'ALL' | 'B2B_CREDIT' | 'COMPANY_CASH' | 'RETAIL' | 'WARNING'
   const [isPullingMinvoice, setIsPullingMinvoice] = useState(false);
   const [minvoiceBanner, setMinvoiceBanner] = useState('');
@@ -2537,6 +2534,43 @@ export default function LedgersAndTax() {
     }).sort((a, b) => (b.invoice_date || '').localeCompare(a.invoice_date || ''));
   }, [purchaseInvoices, pinvMonth, pinvStation, pinvExpenseType, pinvPaymentStatus, pinvSearch]);
 
+  // Hóa đơn đã đồng bộ từ Cổng Thuế (gdt_invoices) nhưng CHƯA hạch toán vào sổ mua/bán
+  const pendingGdtPurchaseInPeriod = useMemo(() => {
+    return (Array.isArray(gdtInvoices) ? gdtInvoices : []).filter((inv) => {
+      const dir = String(inv.direction || '').toUpperCase();
+      if (dir !== 'IN') return false;
+      const st = String(inv.accounting_status || '').toUpperCase();
+      if (st === 'POSTED' || st === 'MATCHED_M16' || st === 'IGNORED') return false;
+      if (pinvMonth && !String(inv.invoice_date || '').startsWith(pinvMonth)) return false;
+      return true;
+    });
+  }, [gdtInvoices, pinvMonth]);
+
+  const pendingGdtSalesInRange = useMemo(() => {
+    return (Array.isArray(gdtInvoices) ? gdtInvoices : []).filter((inv) => {
+      const dir = String(inv.direction || '').toUpperCase();
+      if (dir !== 'OUT') return false;
+      const st = String(inv.accounting_status || '').toUpperCase();
+      if (st === 'POSTED' || st === 'MATCHED_M16' || st === 'IGNORED') return false;
+      const d = String(inv.invoice_date || '').slice(0, 10);
+      if (minvoiceFromDate && d && d < minvoiceFromDate) return false;
+      if (minvoiceToDate && d && d > minvoiceToDate) return false;
+      return true;
+    });
+  }, [gdtInvoices, minvoiceFromDate, minvoiceToDate]);
+
+  const availableSalesSerials = useMemo(() => {
+    const map = new Map();
+    (systemConfig?.mInvoiceConfig?.serialMappings || []).forEach((s) => {
+      if (s?.serial) map.set(s.serial, { serial: s.serial, status: s.status || 'ACTIVE_EGAS' });
+    });
+    (Array.isArray(salesInvoices) ? salesInvoices : []).forEach((inv) => {
+      const ser = String(inv.serial || inv.invoice_serial || '').trim();
+      if (ser && !map.has(ser)) map.set(ser, { serial: ser, status: 'ACTIVE_EGAS' });
+    });
+    return Array.from(map.values());
+  }, [systemConfig, salesInvoices]);
+
   // Tổng hợp số liệu Hóa đơn Mua vào
   const pinvTotals = useMemo(() => {
     const sumPreTax = filteredPurchaseInvoices.reduce((s, i) => s + Number(i.pre_tax_amount || 0), 0);
@@ -4793,6 +4827,31 @@ export default function LedgersAndTax() {
             </div>
           )}
 
+          {/* Nhắc thông minh nếu có hóa đơn bán ra từ Cổng thuế chưa hạch toán */}
+          {pendingGdtSalesInRange.length > 0 && (
+            <div className="p-4 rounded-[var(--radius-lg)] bg-[#E8F7F4] border border-teal-200 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <i className="ph ph-cloud-arrow-down text-teal-700 text-lg shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold text-teal-900">
+                    Đang có {pendingGdtSalesInRange.length} hóa đơn bán ra đã đồng bộ từ Cổng Thuế nhưng chưa hạch toán trong khoảng ngày đang xem
+                  </div>
+                  <div className="text-[11px] text-teal-800 mt-0.5">
+                    Hóa đơn sau khi đồng bộ từ Cổng Thuế nằm ở trạng thái chờ hạch toán. Sau khi bấm Hạch toán (1-chạm hoặc hàng loạt), hóa đơn sẽ tự động xuất hiện tại đây và cộng vào Tờ khai 01/GTGT.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('GDT_HUB')}
+                className="px-3.5 py-2 bg-[#0D9488] hover:bg-teal-700 text-white font-bold rounded-[var(--radius-md)] text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <i className="ph ph-arrow-right" />
+                Mở Kho HĐĐT để Hạch toán
+              </button>
+            </div>
+          )}
+
           {/* Thanh Công Cụ Lọc & Kéo Dữ Liệu */}
           <div className="bg-white rounded-[var(--radius-lg)] p-5 border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)] space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -4816,15 +4875,22 @@ export default function LedgersAndTax() {
                   />
                 </div>
 
-                {/* Chọn Ký hiệu hóa đơn */}
+                {/* Chọn Ký hiệu hóa đơn (động theo dữ liệu thực tế, mặc định xem tất cả) */}
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-500  mb-1">Ký hiệu lọc</label>
+                  <label className="block text-[11px] font-bold text-slate-500 mb-1">Ký hiệu lọc</label>
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    {(systemConfig?.mInvoiceConfig?.serialMappings || [
-                      { serial: '1C26THS', status: 'ACTIVE_EGAS' },
-                      { serial: '1C25THS', status: 'ARCHIVED' },
-                      { serial: '1C26TH2', status: 'STANDBY' },
-                    ]).map((s) => {
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSerials([])}
+                      className={`px-2 py-1 rounded-lg text-xs font-bold transition-all border ${
+                        selectedSerials.length === 0
+                          ? 'bg-teal-700 text-white border-teal-700'
+                          : 'bg-white text-slate-500 border-slate-200 hover:text-slate-800'
+                      }`}
+                    >
+                      Tất cả ký hiệu
+                    </button>
+                    {availableSalesSerials.map((s) => {
                       const isChecked = selectedSerials.includes(s.serial);
                       return (
                         <button
@@ -6504,6 +6570,31 @@ export default function LedgersAndTax() {
             </div>
           )}
 
+          {/* Thông báo thông minh khi có hóa đơn mua vào từ Cổng Thuế đang chờ hạch toán */}
+          {pendingGdtPurchaseInPeriod.length > 0 && (
+            <div className="p-4 rounded-[var(--radius-lg)] bg-[#E8F7F4] border border-teal-200 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <i className="ph ph-cloud-arrow-down text-teal-700 text-lg shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold text-teal-900">
+                    Đang có {pendingGdtPurchaseInPeriod.length} hóa đơn mua vào kỳ {pinvMonth} đã đồng bộ từ Cổng Thuế nhưng chưa hạch toán
+                  </div>
+                  <div className="text-[11px] text-teal-800 mt-0.5">
+                    Tab này hiển thị các hóa đơn mua vào <b>đã hạch toán</b> (dùng để kê khai Tờ khai GTGT 01/GTGT & kiểm soát ngưỡng tiền mặt 5Tr). Hãy sang <b>Kho HĐĐT (Cổng thuế)</b> bấm <b>Hạch toán 1-chạm</b> hoặc <b>Hạch toán hàng loạt</b> để đẩy dữ liệu vào đây.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('GDT_HUB')}
+                className="px-3.5 py-2 bg-[#0D9488] hover:bg-teal-700 text-white font-bold rounded-[var(--radius-md)] text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <i className="ph ph-arrow-right" />
+                Mở Kho HĐĐT để Hạch toán
+              </button>
+            </div>
+          )}
+
           {/* Cảnh báo Rủi ro Thuế tự động nếu có hóa đơn tiền mặt >= 5.000.000đ */}
           {pinvCashOverThresholdList.length > 0 && (
             <div className="p-4 rounded-[var(--radius-lg)] bg-rose-50 border border-rose-300 text-rose-900 space-y-2">
@@ -6732,8 +6823,10 @@ export default function LedgersAndTax() {
                       <td colSpan={10} className="py-12 text-center text-slate-400">
                         <div className="flex flex-col items-center justify-center gap-2">
                           <i className="ph ph-receipt text-3xl text-slate-300"></i>
-                          <span className="font-semibold text-slate-600">Chưa có hóa đơn mua vào nào trong kỳ đã chọn</span>
-                          <span className="text-xs text-slate-400">Hãy bấm "Import Hóa Đơn XML Mua Vào" hoặc "+ Nhập Tay Hóa Đơn" bên trên.</span>
+                          <span className="font-semibold text-slate-600">Chưa có hóa đơn mua vào đã hạch toán trong kỳ {pinvMonth}</span>
+                          <span className="text-xs text-slate-400">
+                            Hãy hạch toán hóa đơn từ tab "Kho HĐĐT (Cổng thuế)" hoặc bấm "Import Hóa Đơn XML Mua Vào" / "+ Nhập Tay Hóa Đơn" bên trên.
+                          </span>
                         </div>
                       </td>
                     </tr>

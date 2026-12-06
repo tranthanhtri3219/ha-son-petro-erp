@@ -897,10 +897,39 @@ export const fetchPurchaseInvoicesByPeriod = async ({
 
   const normalized = (data || []).map((p) => {
     const st = p.station_id ? stationMap.get(String(p.station_id)) : null;
+    const subtotal = Number(p.subtotal_amount || 0);
+    const vatAmt = Number(p.vat_amount || 0);
+    const itemsArr = Array.isArray(p.items) ? p.items : [];
+    const firstItemName = itemsArr[0]?.name || itemsArr[0]?.item_name || itemsArr[0]?.ten || '';
+    const autoDesc =
+      p.description ||
+      (firstItemName
+        ? `${firstItemName}${itemsArr.length > 1 ? ` (+${itemsArr.length - 1} dòng)` : ''}`
+        : p.seller_name || 'Hóa đơn mua vào');
+    const inferredRate =
+      p.vat_rate != null
+        ? Number(p.vat_rate)
+        : subtotal > 0 && vatAmt > 0
+        ? [0, 5, 8, 10].reduce((best, r) =>
+            Math.abs((vatAmt / subtotal) * 100 - r) < Math.abs((vatAmt / subtotal) * 100 - best) ? r : best
+          , 10)
+        : 0;
+    const inferredDebit =
+      p.debit_account ||
+      (p.posting_mode === 'INVENTORY_STOCK'
+        ? '1561'
+        : p.posting_mode === 'ASSET_OR_TOOL'
+        ? '211'
+        : '641');
     return {
       ...p,
       serial: p.invoice_serial || '',
-      pre_tax_amount: Number(p.subtotal_amount || 0),
+      description: autoDesc,
+      debit_account: inferredDebit,
+      vat_rate: inferredRate,
+      payment_status: p.payment_status || 'UNPAID_331',
+      payment_account: p.payment_account || '331',
+      pre_tax_amount: subtotal,
       station_code: st?.station_code || st?.code || 'VP',
       doc_status: p.status === 'POSTED' || p.status === 'PAID' ? 'POSTED' : p.status,
       vat_deductible: ![2, 5].includes(Number(p.vat_group || 1)),
