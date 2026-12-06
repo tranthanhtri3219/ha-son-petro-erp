@@ -1,0 +1,472 @@
+/**
+ * gdtAutoClassifyEngine.js — Bộ máy phân loại & định khoản tự động Hóa đơn điện tử chuẩn TT99 cho ERP Hà Sơn Petro.
+ * Pure business engine: không gọi network, không phụ thuộc React hay localStorage.
+ *
+ * Quy ước tài khoản chuẩn Hà Sơn Petro:
+ * - Xăng dầu nhập kho (RON 95 / E5 / DO / có thuế BVMT): 1561 + tự khớp bồn chứa của trạm
+ * - Phí ngân hàng (Shinhan, ACB, MBBank, VCB, BIDV...): 6428
+ * - Chi phí lãi vay: 635
+ * - Phần mềm / điện nước / viễn thông / dịch vụ VP: 6427 (hoặc 641 theo trạm)
+ * - Nhà hàng / tiếp khách: 6428 (gắn cờ REVIEW nhắc kiểm tra TNDN B4)
+ * - TSCĐ >= 30 triệu (không phải xăng dầu): 211 (REVIEW) | CCDC 3–30 triệu: 242 (REVIEW)
+ * - Bán ra quá khứ (chưa có Chốt ca M16): Bán lẻ gộp ngày -> Nợ 1111 / Có 5111+33311; B2B có MST -> Nợ 131 / Có 5111+33311.
+ */
+
+import { matchFuelItem } from './fuelMatcher.js';
+
+const BANK_SELLER_RE =
+  /NGÂN HÀNG|NGAN HANG|\bBANK\b|SHINHAN|VIETCOMBANK|VIETINBANK|TECHCOMBANK|\bBIDV\b|\bACB\b|Á CHÂU|MBBANK|QUÂN ĐỘI|VPBANK|SACOMBANK|TPBANK|HDBANK|AGRIBANK|OCB|VIB|EXIMBANK|SEABANK|MSB/i;
+
+const LOAN_INTEREST_RE =
+  /LÃI VAY|LAI VAY|LÃI TIỀN VAY|LAI TIEN VAY|LÃI TÍN DỤNG|LAI TIN DUNG|LÃI QUÁ HẠN|LAI QUA HAN|LÃI KHẾ ƯỚC|LAI KHE UOC/i;
+
+const UTILITY_SOFTWARE_RE =
+  /M-INVOICE|MINVOICE|HÓA ĐƠN ĐIỆN TỬ|HOA DON DIEN TU|CHỮ KÝ SỐ|CHU KY SO|PHẦN MỀM|PHAN MEM|VIETTEL|VNPT|FPT|MISA|ĐIỆN LỰC|DIEN LUC|CẤP NƯỚC|CAP NUOC|VIỄN THÔNG|VIEN THONG|INTERNET|CƯỚC|CUOC|PHÍ BẢO TRÌ|PHI BAO TRI/i;
+
+const RESTAURANT_HOSPITALITY_RE =
+  /NHÀ HÀNG|NHA HANG|QUÁN ĂN|QUAN AN|ĂN UỐNG|AN UONG|TIẾP KHÁCH|TIEP KHACH|KHÁCH SẠN|KHACH SAN|CÀ PHÊ|CA PHE|\bCAFE\b|COFFEE|QUÀ BIẾU|QUA BIEU|ẨM THỰC|AM THUC/i;
+
+const TOOL_EQUIPMENT_RE =
+  /MÁY TÍNH|MAY TINH|LAPTOP|MÁY IN|MAY IN|CAMERA|ĐIỀU HÒA|DIEU HOA|MÁY LẠNH|MAY LANH|BẢNG HIỆU|BANG HIEU|TRỤ BƠM|TRU BOM|VÒI BƠM|VOI BOM|THIẾT BỊ|THIET BI|BÌNH CHỮA CHÁY|PCCC/i;
+
+const FUEL_SUPPLIER_HINT_RE =
+  /XĂNG DẦU|XANG DAU|PETRO|NĂNG LƯỢNG|NANG LUONG|NHIÊN LIỆU|NHIEN LIEU|PVOIL|PETROLIMEX|MIPEC|SÀI GÒN PETRO|SAIGON PETRO/i;
+
+export function buildInvoiceItemsSummary(items) {
+  if (!Array.isArray(items) || items.length === 0) return '';
+  return items
+    .slice(0, 6)
+    .map((it) => {
+      const name = String(it?.name || it?.description || '').trim();
+      const qty = Number(it?.quantity || 0);
+      const unit = String(it?.unit || '').trim();
+      return qty > 0 ? `${name} (${qty} ${unit})`.trim() : name;
+    })
+    .filter(Boolean)
+    .join('; ');
+}
+
+function normalizeTankFuelType(tank) {
+  const raw = String(tank?.fuel_type || tank?.fuelType || tank?.product_code || tank?.name || '').trim();
+  if (!raw) return 'UNKNOWN';
+  const upper = raw.toUpperCase().replace(/[\s-]+/g, '_');
+  if (upper === 'RON95_III' || upper === 'E5_RON92' || upper === 'DO_005S' || upper === 'DO_0001S') {
+    return upper;
+  }
+  const matched = matchFuelItem(raw, '');
+  return matched?.is_fuel ? matched.fuel_type : 'UNKNOWN';
+}
+
+/**
+ * Tự động gợi ý phân bổ bồn xăng dầu theo từng dòng hàng nhiên liệu trên hóa đơn.
+ */
+export function suggestTankAllocationsForInvoice(invoice, tankBaremTables = [], stationId = '') {
+  const items = Array.isArray(invoice?.items) ? invoice.items : [];
+  const allTanks = Array.isArray(tankBaremTables) ? tankBaremTables : [];
+  const scopedTanks = stationId
+    ? allTanks.filter((t) => String(t.station_id) === String(stationId))
+    : allTanks;
+
+  const allocs = [];
+  for (const it of items) {
+    const name = String(it?.name || '').trim();
+    const code = String(it?.code || '').trim();
+    const qty = Number(it?.quantity || 0);
+    if (!name || qty <= 0) continue;
+    const matched = matchFuelItem(name, code);
+    if (!matched?.is_fuel) continue;
+
+    const matchingTank =
+      scopedTanks.find((t) => normalizeTankFuelType(t) === matched.fuel_type) ||
+      allTanks.find((t) => normalizeTankFuelType(t) === matched.fuel_type);
+
+    if (matchingTank) {
+      allocs.push({
+        tank_id: matchingTank.id,
+        station_id: matchingTank.station_id || stationId || '',
+        fuel_type: matched.fuel_type,
+        fuel_name: matched.short_name || name,
+        actual_liters: qty,
+        unit_price: Number(it?.unit_price || 0),
+      });
+    }
+  }
+  return allocs;
+}
+
+/**
+ * Xây bản đồ học lịch sử định khoản theo MST Nhà cung cấp từ các chứng từ/hóa đơn đã hạch toán trước đó.
+ */
+export function buildSupplierAccountHistory(purchaseInvoices = [], journalEntries = []) {
+  const map = new Map();
+  for (const pi of Array.isArray(purchaseInvoices) ? purchaseInvoices : []) {
+    const tax = String(pi?.seller_tax_code || pi?.supplier_tax_code || '').trim();
+    const acc = String(pi?.debit_account || '').trim();
+    if (tax && acc) {
+      map.set(tax, { debit_account: acc, posting_mode: pi?.posting_mode || (acc.startsWith('156') ? 'INVENTORY_STOCK' : 'SERVICE_EXPENSE') });
+    }
+  }
+  for (const je of Array.isArray(journalEntries) ? journalEntries : []) {
+    const tax = String(je?.partner_tax_code || '').trim();
+    const acc = String(je?.debit_account || '').trim();
+    if (tax && acc && !acc.startsWith('133') && !map.has(tax)) {
+      map.set(tax, {
+        debit_account: acc,
+        posting_mode: acc.startsWith('156') ? 'INVENTORY_STOCK' : acc.startsWith('211') || acc.startsWith('242') ? 'ASSET_OR_TOOL' : 'SERVICE_EXPENSE',
+      });
+    }
+  }
+  return map;
+}
+
+/**
+ * Phân loại tự động 1 hóa đơn MUA VÀO bằng luật cứng Hà Sơn Petro + lịch sử MST.
+ */
+export function classifyInboundInvoiceLocal(invoice, context = {}) {
+  const {
+    stations = [],
+    partners = [],
+    tankBaremTables = [],
+    defaultStationId = '',
+    historyByTax = new Map(),
+  } = context;
+
+  const tctStatus = String(invoice?.tct_status || 'ORIGINAL').toUpperCase();
+  const blocked = tctStatus === 'CANCELLED' || tctStatus === 'REPLACED';
+  const sellerTax = String(invoice?.seller_tax_code || '').trim();
+  const sellerName = String(invoice?.seller_name || '').trim();
+  const items = Array.isArray(invoice?.items) ? invoice.items : [];
+  const itemsSummary = buildInvoiceItemsSummary(items);
+  const fullText = `${sellerName} ${itemsSummary}`.trim();
+  const envTax = Number(invoice?.env_tax_amount || 0);
+  const totalAmt = Number(invoice?.total_amount || 0);
+  const subtotalAmt = Number(invoice?.total_before_tax || 0);
+  const isAdjusted = tctStatus === 'ADJUSTED';
+
+  const matchedPartner = (Array.isArray(partners) ? partners : []).find(
+    (p) => sellerTax && String(p?.tax_code || '').trim() === sellerTax
+  );
+  const stationId = invoice?.station_id || defaultStationId || stations?.[0]?.id || '';
+
+  const base = {
+    invoice,
+    id: invoice.id,
+    direction: 'INBOUND',
+    blocked,
+    partner_id: matchedPartner?.id || '',
+    partner_missing: !matchedPartner,
+    station_id: stationId,
+    posting_mode: 'SERVICE_EXPENSE',
+    asset_kind: 'TOOL',
+    useful_months: 12,
+    debit_account: '6427',
+    credit_account: '331',
+    vat_group: Number(invoice?.vat_group || 1),
+    is_cit_deductible: invoice?.is_cit_deductible !== false,
+    tax_exclusion_reason: invoice?.tax_exclusion_reason || '',
+    tank_allocations: [],
+    description: `Hạch toán HĐ mua vào ${invoice.invoice_series}/${invoice.invoice_no} — ${sellerName}`,
+    confidence: 'MEDIUM',
+    selected: !blocked,
+    needsAi: false,
+    sourceRule: 'RULE',
+    reason: '',
+  };
+
+  if (blocked) {
+    return {
+      ...base,
+      confidence: 'BLOCKED',
+      selected: false,
+      reason: `Bị chặn: hóa đơn ở trạng thái TCT [${tctStatus}].`,
+    };
+  }
+
+  // 1. Hóa đơn mua xăng dầu (có mặt hàng khớp fuelMatcher hoặc BVMT > 0)
+  const hasFuelLine = items.some((it) => matchFuelItem(String(it?.name || ''), String(it?.code || '')).is_fuel);
+  const looksLikeFuelHeaderOnly =
+    items.length === 0 && totalAmt >= 30_000_000 && FUEL_SUPPLIER_HINT_RE.test(sellerName);
+
+  if (envTax > 0 || hasFuelLine || looksLikeFuelHeaderOnly) {
+    const tankAllocs = suggestTankAllocationsForInvoice(invoice, tankBaremTables, stationId);
+    const resolvedStation = tankAllocs[0]?.station_id || stationId;
+    const readyTank = tankAllocs.length > 0;
+    return {
+      ...base,
+      station_id: resolvedStation,
+      posting_mode: 'INVENTORY_STOCK',
+      debit_account: '1561',
+      credit_account: '331',
+      vat_group: 1,
+      tank_allocations: tankAllocs,
+      confidence: isAdjusted || !readyTank ? 'REVIEW' : 'HIGH',
+      selected: !isAdjusted && readyTank,
+      needsAi: false,
+      sourceRule: 'FUEL_1561',
+      reason: isAdjusted
+        ? 'HĐ xăng dầu đã bị điều chỉnh — kiểm tra lại số lít & tổng tiền trước khi ghi sổ.'
+        : readyTank
+          ? `Xăng dầu nhập kho 1561 (${tankAllocs.map((a) => `${a.fuel_name}: ${a.actual_liters.toLocaleString('vi-VN')}L`).join(', ')})`
+          : 'HĐ xăng dầu 1561 nhưng chưa có chi tiết dòng hàng/bồn — bấm "Tải chi tiết & XML" hoặc chọn bồn trước.',
+    };
+  }
+
+  // 2. Chi phí lãi vay -> TK 635 (theo quy ước Hà Sơn Petro)
+  if (LOAN_INTEREST_RE.test(fullText)) {
+    return {
+      ...base,
+      posting_mode: 'SERVICE_EXPENSE',
+      debit_account: '635',
+      credit_account: '331',
+      confidence: isAdjusted ? 'REVIEW' : 'HIGH',
+      selected: !isAdjusted,
+      needsAi: false,
+      sourceRule: 'LOAN_635',
+      reason: 'Chi phí lãi vay → TK 635 (chuẩn Hà Sơn Petro).',
+    };
+  }
+
+  // 3. Phí ngân hàng -> TK 6428 (theo quy ước Hà Sơn Petro)
+  if (BANK_SELLER_RE.test(sellerName)) {
+    return {
+      ...base,
+      posting_mode: 'SERVICE_EXPENSE',
+      debit_account: '6428',
+      credit_account: '331',
+      confidence: isAdjusted ? 'REVIEW' : 'HIGH',
+      selected: !isAdjusted,
+      needsAi: false,
+      sourceRule: 'BANK_6428',
+      reason: 'Phí dịch vụ ngân hàng → TK 6428 (chuẩn Hà Sơn Petro).',
+    };
+  }
+
+  // 4. Nhà hàng / ăn uống / tiếp khách -> TK 6428 + gắn cờ REVIEW TNDN B4
+  if (RESTAURANT_HOSPITALITY_RE.test(fullText)) {
+    return {
+      ...base,
+      posting_mode: 'SERVICE_EXPENSE',
+      debit_account: '6428',
+      credit_account: '331',
+      confidence: 'REVIEW',
+      selected: false,
+      needsAi: false,
+      sourceRule: 'HOSPITALITY_REVIEW',
+      reason: 'Nhà hàng / tiếp khách → TK 6428 (kiểm tra điều kiện chi phí được trừ TNDN B4).',
+    };
+  }
+
+  // 5. Phần mềm, HĐĐT, điện nước, viễn thông -> TK 6427
+  if (UTILITY_SOFTWARE_RE.test(fullText)) {
+    return {
+      ...base,
+      posting_mode: 'SERVICE_EXPENSE',
+      debit_account: '6427',
+      credit_account: '331',
+      confidence: isAdjusted ? 'REVIEW' : 'HIGH',
+      selected: !isAdjusted,
+      needsAi: false,
+      sourceRule: 'UTILITY_6427',
+      reason: isAdjusted
+        ? 'HĐ dịch vụ/phần mềm đã bị điều chỉnh — kiểm tra trước khi ghi sổ.'
+        : 'Dịch vụ phần mềm / viễn thông / điện nước → TK 6427.',
+    };
+  }
+
+  // 6. Học từ lịch sử MST NCC đã hạch toán trước đó
+  const hist = sellerTax ? historyByTax.get(sellerTax) : null;
+  if (hist?.debit_account) {
+    return {
+      ...base,
+      posting_mode: hist.posting_mode || 'SERVICE_EXPENSE',
+      debit_account: hist.debit_account,
+      credit_account: '331',
+      confidence: isAdjusted ? 'REVIEW' : 'HIGH',
+      selected: !isAdjusted,
+      needsAi: false,
+      sourceRule: 'MST_HISTORY',
+      reason: `Khớp lịch sử NCC cùng MST → TK ${hist.debit_account}.`,
+    };
+  }
+
+  // 7. Tài sản cố định >= 30 triệu (không phải xăng dầu) -> 211 REVIEW
+  if (subtotalAmt >= 30_000_000) {
+    return {
+      ...base,
+      posting_mode: 'ASSET_OR_TOOL',
+      asset_kind: 'ASSET',
+      useful_months: 60,
+      debit_account: '211',
+      credit_account: '331',
+      confidence: 'REVIEW',
+      selected: false,
+      needsAi: true,
+      sourceRule: 'ASSET_211',
+      reason: 'Giá trị ≥ 30 triệu (không phải xăng dầu) — kiểm tra ghi nhận TSCĐ 211 hoặc dịch vụ.',
+    };
+  }
+
+  // 8. CCDC / thiết bị 3–30 triệu -> 242 REVIEW
+  if (subtotalAmt >= 3_000_000 && TOOL_EQUIPMENT_RE.test(fullText)) {
+    return {
+      ...base,
+      posting_mode: 'ASSET_OR_TOOL',
+      asset_kind: 'TOOL',
+      useful_months: 12,
+      debit_account: '242',
+      credit_account: '331',
+      confidence: 'REVIEW',
+      selected: false,
+      needsAi: true,
+      sourceRule: 'TOOL_242',
+      reason: 'Thiết bị/CCDC 3–30 triệu — kiểm tra phân bổ TK 242.',
+    };
+  }
+
+  // 9. Mặc định giao cho Gemini AI tinh chỉnh (fallback 6427)
+  return {
+    ...base,
+    posting_mode: 'SERVICE_EXPENSE',
+    debit_account: '6427',
+    credit_account: '331',
+    confidence: isAdjusted || items.length === 0 ? 'REVIEW' : 'MEDIUM',
+    selected: !isAdjusted && items.length > 0,
+    needsAi: true,
+    sourceRule: 'FALLBACK_AI',
+    reason: items.length === 0 ? 'Chưa có chi tiết mặt hàng — nên tải chi tiết hoặc kiểm tra TK.' : 'Chi phí dịch vụ mua ngoài → TK 6427 (chờ Gemini tinh chỉnh).',
+  };
+}
+
+/**
+ * Phân loại tự động 1 hóa đơn BÁN RA (hỗ trợ cả tháng quá khứ KHÔNG có Chốt ca M16 lẫn hóa đơn B2B).
+ */
+export function classifyOutboundInvoiceLocal(invoice, context = {}) {
+  const {
+    stations = [],
+    partners = [],
+    defaultStationId = '',
+    hasM16InPeriod = false,
+  } = context;
+
+  const tctStatus = String(invoice?.tct_status || 'ORIGINAL').toUpperCase();
+  const blocked = tctStatus === 'CANCELLED' || tctStatus === 'REPLACED';
+  const buyerTax = String(invoice?.buyer_tax_code || '').trim();
+  const buyerName = String(invoice?.buyer_name || '').trim();
+  const isRetailSummary =
+    invoice?.items?.[0]?.code === 'RETAIL_DAILY_SUMMARY' ||
+    invoice?.raw_payload?.ingest_channel === 'TCT_EXCEL_RETAIL_DAILY' ||
+    !buyerTax;
+
+  const matchedPartner = (Array.isArray(partners) ? partners : []).find(
+    (p) => buyerTax && String(p?.tax_code || '').trim() === buyerTax
+  );
+  const stationId = invoice?.station_id || defaultStationId || stations?.[0]?.id || '';
+
+  if (blocked) {
+    return {
+      invoice,
+      id: invoice.id,
+      direction: 'OUTBOUND',
+      blocked: true,
+      is_retail_summary: isRetailSummary,
+      partner_id: matchedPartner?.id || '',
+      partner_missing: false,
+      station_id: stationId,
+      debit_account: isRetailSummary ? '1111' : '131',
+      credit_account: '5111',
+      description: `Hạch toán HĐ bán ra ${invoice.invoice_series}/${invoice.invoice_no}`,
+      confidence: 'BLOCKED',
+      selected: false,
+      needsAi: false,
+      sourceRule: 'BLOCKED',
+      reason: `Bị chặn: hóa đơn ở trạng thái TCT [${tctStatus}].`,
+    };
+  }
+
+  if (isRetailSummary) {
+    const overlapWarning = Boolean(hasM16InPeriod);
+    return {
+      invoice,
+      id: invoice.id,
+      direction: 'OUTBOUND',
+      blocked: false,
+      is_retail_summary: true,
+      partner_id: '',
+      partner_missing: false,
+      station_id: stationId,
+      debit_account: '1111',
+      credit_account: '5111',
+      description:
+        invoice?.items?.[0]?.name ||
+        `Doanh thu bán lẻ ngày ${invoice.invoice_date} (${invoice.invoice_series}/${invoice.invoice_no})`,
+      confidence: overlapWarning ? 'REVIEW' : 'HIGH',
+      selected: !overlapWarning,
+      needsAi: false,
+      sourceRule: overlapWarning ? 'RETAIL_M16_OVERLAP' : 'RETAIL_NO_M16',
+      reason: overlapWarning
+        ? 'CẢNH BÁO: Kỳ này đã có Chốt ca M16 — bỏ chọn để tránh trùng doanh thu (dùng Ghép M16).'
+        : 'Doanh thu bán lẻ (chưa có M16) → Nợ 1111 / Có 5111 + 33311.',
+    };
+  }
+
+  return {
+    invoice,
+    id: invoice.id,
+    direction: 'OUTBOUND',
+    blocked: false,
+    is_retail_summary: false,
+    partner_id: matchedPartner?.id || '',
+    partner_missing: !matchedPartner,
+    station_id: stationId,
+    debit_account: '131',
+    credit_account: '5111',
+    description: `Hạch toán HĐ bán ra B2B ${invoice.invoice_series}/${invoice.invoice_no} — ${buyerName}`,
+    confidence: tctStatus === 'ADJUSTED' ? 'REVIEW' : 'HIGH',
+    selected: tctStatus !== 'ADJUSTED',
+    needsAi: false,
+    sourceRule: 'SALES_B2B_131',
+    reason: matchedPartner
+      ? `HĐ bán ra B2B (khớp KH ${matchedPartner.name || buyerName}) → Nợ 131 / Có 5111 + 33311.`
+      : 'HĐ bán ra B2B (tự tạo nhanh KH theo MST) → Nợ 131 / Có 5111 + 33311.',
+  };
+}
+
+/**
+ * Hợp nhất kết quả gợi ý từ Gemini AI vào danh sách kế hoạch (chỉ ghi đè các dòng needsAi=true,
+ * giữ nguyên 100% luật cứng cho xăng dầu 1561, phí NH 6428 và lãi vay 635).
+ */
+export function mergeAiClassifications(localPlans = [], aiSuggestions = []) {
+  const byId = new Map();
+  for (const s of Array.isArray(aiSuggestions) ? aiSuggestions : []) {
+    if (s?.id) byId.set(String(s.id), s);
+  }
+  return localPlans.map((plan) => {
+    if (!plan.needsAi || plan.blocked) return plan;
+    const ai = byId.get(String(plan.id));
+    if (!ai) return plan;
+    const isAdjusted = String(plan.invoice?.tct_status || '').toUpperCase() === 'ADJUSTED';
+    const nextConf = isAdjusted ? 'REVIEW' : ai.confidence || plan.confidence;
+    return {
+      ...plan,
+      posting_mode: ai.posting_mode || plan.posting_mode,
+      asset_kind: ai.asset_kind || plan.asset_kind,
+      debit_account: ai.debit_account || plan.debit_account,
+      credit_account: ai.credit_account || plan.credit_account,
+      vat_group: ai.vat_group || plan.vat_group,
+      is_cit_deductible: ai.is_cit_deductible !== false,
+      confidence: nextConf,
+      selected: nextConf === 'HIGH',
+      sourceRule: 'GEMINI_AI',
+      reason: `[Gemini] ${ai.reason || 'Đã phân loại tự động'}`,
+    };
+  });
+}
+
+export default {
+  buildInvoiceItemsSummary,
+  suggestTankAllocationsForInvoice,
+  buildSupplierAccountHistory,
+  classifyInboundInvoiceLocal,
+  classifyOutboundInvoiceLocal,
+  mergeAiClassifications,
+};

@@ -1160,6 +1160,123 @@ serve(async (req: Request) => {
       });
     }
 
+    // Nhánh 1B: AI Định khoản hàng loạt Hóa đơn điện tử (TT99 + chuẩn Hà Sơn Petro)
+    if (action === "CLASSIFY_GDT_INVOICES") {
+      const userRole = String(security.role || "").toUpperCase();
+      if (!["DIRECTOR", "ACCOUNTANT"].includes(userRole)) {
+        return jsonResponse(403, {
+          ok: false,
+          error: "RBAC_DENIED: Chỉ Giám đốc hoặc Kế toán được dùng AI định khoản hóa đơn.",
+        });
+      }
+      if (!geminiApiKey) {
+        return jsonResponse(503, {
+          ok: false,
+          error: "AI_SERVICE_UNCONFIGURED: Máy chủ chưa cấu hình GEMINI_API_KEY.",
+        });
+      }
+      const rawInvoices = Array.isArray(body?.invoices) ? body.invoices.slice(0, 50) : [];
+      if (rawInvoices.length === 0) {
+        return jsonResponse(200, { ok: true, model: "none", suggestions: [] });
+      }
+
+      const compactInvoices = rawInvoices.map((inv: Record<string, unknown>) => ({
+        id: String(inv?.id || ""),
+        series_no: `${String(inv?.invoice_series || "")}/${String(inv?.invoice_no || "")}`,
+        date: String(inv?.invoice_date || ""),
+        seller: String(inv?.seller_name || "").slice(0, 140),
+        seller_tax: String(inv?.seller_tax_code || "").slice(0, 20),
+        subtotal: Number(inv?.total_before_tax || 0),
+        env_tax: Number(inv?.env_tax_amount || 0),
+        vat: Number(inv?.total_tax || 0),
+        total: Number(inv?.total_amount || 0),
+        tct_status: String(inv?.tct_status || "ORIGINAL"),
+        items: String(inv?.items_summary || "").slice(0, 240),
+      }));
+
+      const classifyPrompt = `Bạn là Kế toán trưởng doanh nghiệp bán lẻ Xăng dầu Việt Nam áp dụng Thông tư 99/2025/TT-BTC (ERP Hà Sơn Petro).
+Hãy phân loại định khoản hóa đơn MUA VÀO cho danh sách JSON dưới đây. Trả về DUY NHẤT JSON hợp lệ theo dạng:
+{"suggestions":[{"id":"...","posting_mode":"INVENTORY_STOCK|SERVICE_EXPENSE|ASSET_OR_TOOL","asset_kind":"ASSET|TOOL","debit_account":"1561|6428|635|6427|6421|641|242|211","credit_account":"331","vat_group":1,"is_cit_deductible":true,"confidence":"HIGH|MEDIUM|REVIEW","reason":"Giải thích ngắn tiếng Việt dưới 90 ký tự"}]}
+
+QUY TẮC BẮT BUỘC CỦA HÀ SƠN PETRO:
+1. Mua xăng dầu (RON 95, E5, DO, dầu nhờn, hoặc env_tax > 0): posting_mode="INVENTORY_STOCK", debit_account="1561", vat_group=1.
+2. Phí ngân hàng (Shinhan, ACB, MBBank, VCB, BIDV, Techcombank...): posting_mode="SERVICE_EXPENSE", debit_account="6428", confidence="HIGH".
+3. Chi phí lãi vay / lãi tín dụng: posting_mode="SERVICE_EXPENSE", debit_account="635", confidence="HIGH".
+4. Phần mềm HĐĐT (M-Invoice, VNPT, MISA, chữ ký số), internet, điện nước, dịch vụ văn phòng: posting_mode="SERVICE_EXPENSE", debit_account="6427" (hoặc "641" nếu phục vụ trực tiếp cửa hàng/trạm xăng).
+5. Nhà hàng, ăn uống, tiếp khách, quà biếu: posting_mode="SERVICE_EXPENSE", debit_account="6428", confidence="REVIEW" (nhắc kế toán kiểm tra điều kiện chi phí được trừ TNDN B4).
+6. Thiết bị/máy móc/tài sản >= 30.000.000 đ (KHÔNG phải xăng dầu): posting_mode="ASSET_OR_TOOL", asset_kind="ASSET", debit_account="211", confidence="REVIEW".
+7. CCDC/sửa chữa lớn phân bổ nhiều kỳ (3-30 triệu): posting_mode="ASSET_OR_TOOL", asset_kind="TOOL", debit_account="242", confidence="REVIEW".
+8. Hóa đơn có tct_status="ADJUSTED" hoặc thiếu chi tiết mặt hàng (items rỗng): đặt confidence="REVIEW".
+9. credit_account mặc định luôn là "331" (hoặc "1121" nếu là phí ngân hàng tự trừ tài khoản).
+
+DANH SÁCH HÓA ĐƠN:
+${JSON.stringify(compactInvoices)}`;
+
+      const aiRes = await callGeminiWithFallback({
+        geminiApiKey,
+        requestedModel: body?.model,
+        optimizeOcrThinking: true,
+        perModelTimeoutMs: 18000,
+        totalBudgetMs: 36000,
+        buildRequestBody: (_m, thinkingConfig) => ({
+          contents: [{ parts: [{ text: classifyPrompt }] }],
+          generationConfig: {
+            responseMimeType: "application/json",
+            temperature: 0.1,
+            maxOutputTokens: 4096,
+            ...(thinkingConfig ? { thinkingConfig } : {}),
+          },
+        }),
+      });
+
+      if (!aiRes.ok || !aiRes.json) {
+        return jsonResponse(aiRes.upstreamStatus || 502, {
+          ok: false,
+          error: sanitizeErrorText(aiRes.error || "Gemini AI tạm thời không phản hồi khi phân loại hóa đơn."),
+        });
+      }
+
+      const cands = aiRes.json.candidates as Array<Record<string, unknown>> | undefined;
+      const ctn = cands?.[0]?.content as Record<string, unknown> | undefined;
+      const pts = ctn?.parts as Array<Record<string, unknown>> | undefined;
+      const rawText = stripJsonCodeFences(String(pts?.[0]?.text || ""));
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        parsed = null;
+      }
+
+      const allowedModes = new Set(["INVENTORY_STOCK", "SERVICE_EXPENSE", "ASSET_OR_TOOL"]);
+      const allowedConf = new Set(["HIGH", "MEDIUM", "REVIEW"]);
+      const rawSuggestions = Array.isArray(parsed?.suggestions) ? parsed.suggestions : [];
+      const suggestions = rawSuggestions
+        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object" && s.id))
+        .map((s) => {
+          const mode = String(s.posting_mode || "SERVICE_EXPENSE").toUpperCase();
+          const conf = String(s.confidence || "MEDIUM").toUpperCase();
+          const vatG = Number(s.vat_group || 1);
+          return {
+            id: String(s.id),
+            posting_mode: allowedModes.has(mode) ? mode : "SERVICE_EXPENSE",
+            asset_kind: String(s.asset_kind || "TOOL").toUpperCase() === "ASSET" ? "ASSET" : "TOOL",
+            debit_account: String(s.debit_account || "6427").trim().slice(0, 12),
+            credit_account: String(s.credit_account || "331").trim().slice(0, 12),
+            vat_group: vatG >= 1 && vatG <= 5 ? vatG : 1,
+            is_cit_deductible: s.is_cit_deductible !== false,
+            confidence: allowedConf.has(conf) ? conf : "MEDIUM",
+            reason: String(s.reason || "Gợi ý từ Gemini AI").trim().slice(0, 140),
+          };
+        });
+
+      return jsonResponse(200, {
+        ok: true,
+        model: aiRes.model,
+        fallbackUsed: aiRes.fallbackUsed,
+        suggestions,
+      });
+    }
+
     // Nhánh 2: Đồng bộ giá dầu thế giới & tỷ giá VCB cho WorldMarketMacro
     if (action === "FETCH_MARKET_INTEL" || (!prompt && !imageBase64)) {
       const intel = await fetchLiveWorldMarketIntel(geminiApiKey, Boolean(body?.forceRefresh));

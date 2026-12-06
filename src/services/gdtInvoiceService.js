@@ -366,6 +366,31 @@ export async function gdtViewHtml({
 }
 
 /**
+ * Gọi Gemini AI phía server (qua Edge Function `ai-market-proxy` action `CLASSIFY_GDT_INVOICES`)
+ * để phân loại định khoản hàng loạt cho các hóa đơn mua vào chưa khớp luật cứng.
+ */
+export async function classifyGdtInvoicesWithAi(invoices = []) {
+  if (!Array.isArray(invoices) || invoices.length === 0) {
+    return { ok: true, model: 'local', suggestions: [] };
+  }
+  assertSupabaseReady();
+  const { data, error } = await supabase.functions.invoke('ai-market-proxy', {
+    body: {
+      action: 'CLASSIFY_GDT_INVOICES',
+      invoices: invoices.slice(0, 50),
+    },
+  });
+  if (error) {
+    return {
+      ok: false,
+      error: error.message || 'Không gọi được dịch vụ Gemini AI phân loại hóa đơn.',
+      suggestions: [],
+    };
+  }
+  return data || { ok: false, error: 'Phản hồi rỗng từ dịch vụ AI.', suggestions: [] };
+}
+
+/**
  * Lưu lô hóa đơn lên DB qua RPC `upsert_gdt_invoices_batch_rpc` (chống trùng & cảnh báo TCT).
  */
 export async function upsertGdtInvoicesBatch(items = []) {
@@ -1606,6 +1631,7 @@ export default {
   gdtFetchInvoicePage,
   gdtDownloadXml,
   gdtViewHtml,
+  classifyGdtInvoicesWithAi,
   upsertGdtInvoicesBatch,
   syncGdtInvoicesByDateChunks,
   hydrateGdtInvoiceDetailsBatch,

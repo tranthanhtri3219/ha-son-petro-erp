@@ -2912,7 +2912,6 @@ export default function LedgersAndTax() {
           { id: 'TRIAL_BALANCE', label: 'Cân đối PS', icon: 'ph-scales' },
           { id: 'COGS_BQGQ', label: 'Giá vốn BQGQ', icon: 'ph-calculator' },
           { id: 'OUTPUT_INV', label: 'Bảng kê bán lẻ', icon: 'ph-receipt' },
-          { id: 'XML_INVOICES', label: 'Nhập XML', icon: 'ph-file-code' },
           { id: 'RECONCILE', label: 'Đối soát NH', icon: 'ph-check-square' },
           { id: 'TAX_VAT', label: 'Thuế GTGT', icon: 'ph-bank' },
           { id: 'TAX_PIT_CIT', label: 'Thuế TNCN/TNDN', icon: 'ph-percent' },

@@ -21,6 +21,7 @@ import {
 } from '../services/gdtInvoiceService';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import GdtOneTouchPostDrawer from './GdtOneTouchPostDrawer';
+import GdtBatchAutoPostModal from './GdtBatchAutoPostModal';
 import GdtBatchPrintModal from './GdtBatchPrintModal';
 import ExcelImportExportBar from './ExcelImportExportBar';
 
@@ -73,8 +74,9 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState({ type: '', text: '' });
 
-  // Drawer hạch toán 1-chạm
+  // Drawer hạch toán 1-chạm & Modal AI Định khoản hàng loạt
   const [postingInvoice, setPostingInvoice] = useState(null);
+  const [showBatchAutoPostModal, setShowBatchAutoPostModal] = useState(false);
 
   // Tick chọn nhiều hóa đơn OUTBOUND để ghép / gỡ ghép M16
   const [selectedIds, setSelectedIds] = useState([]);
@@ -814,6 +816,15 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
             <span>Gmail tự động (3 cửa lọc)</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowBatchAutoPostModal(true)}
+            title="AI tự động phân loại định khoản chuẩn TT99 (Xăng dầu 1561, Phí NH 6428, Lãi vay 635, Doanh thu 5111) và hạch toán hàng loạt 1 bấm"
+            className="px-3 py-2 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 cursor-pointer shadow-sm"
+          >
+            <i className="ph ph-sparkle text-sm" />
+            <span>AI Định khoản hàng loạt</span>
+          </button>
           {missingOriginalOnPage > 0 && (
             <button
               type="button"
@@ -1774,6 +1785,18 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
           </div>
         </div>
       )}
+
+      {/* Modal AI Định khoản & Hạch toán hàng loạt (Mua vào & Bán ra quá khứ chưa có M16) */}
+      <GdtBatchAutoPostModal
+        isOpen={showBatchAutoPostModal}
+        direction={direction}
+        periodFrom={periodFrom}
+        periodTo={periodTo}
+        onClose={() => setShowBatchAutoPostModal(false)}
+        onCompleted={() => {
+          loadRows();
+        }}
+      />
 
       {/* Drawer Hạch toán 1-chạm kiểu MISA */}
       {postingInvoice && (

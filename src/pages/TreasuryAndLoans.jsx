@@ -181,6 +181,56 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     };
   }, [bankLoans]);
 
+  // 1B. ĐỒNG BỘ SỐ DƯ ĐẦU KỲ & SỔ CÁI NỢ VAY (NHÓM TK 341: 341, 3411, 3412...)
+  const loanLedgerSummary = useMemo(() => {
+    const accountsArr = Array.isArray(openingBalances?.accounts) ? openingBalances.accounts : [];
+    const openingEntries = accountsArr.filter((a) =>
+      String(a?.account_code || a?.accountCode || '').trim().startsWith('341')
+    );
+    // TK 341 là TK nguồn vốn (dư Có): Dư nợ đầu kỳ = Có đầu kỳ - Nợ đầu kỳ
+    let opening = openingEntries.reduce(
+      (s, a) =>
+        s +
+        Number(a?.opening_credit ?? a?.creditOpening ?? 0) -
+        Number(a?.opening_debit ?? a?.debitOpening ?? 0),
+      0
+    );
+    if (openingEntries.length === 0 && openingBalances && typeof openingBalances === 'object') {
+      for (const [k, v] of Object.entries(openingBalances)) {
+        if (String(k).trim().startsWith('341') && typeof v === 'number' && Number.isFinite(v)) {
+          opening += v;
+        }
+      }
+    }
+
+    const safeJournalEntries = Array.isArray(allJournalEntries) ? allJournalEntries : [];
+    let borrowedInPeriod = 0;
+    let repaidInPeriod = 0;
+    safeJournalEntries.forEach((je) => {
+      const deb = String(je?.debit_account || '').trim();
+      const cre = String(je?.credit_account || '').trim();
+      const amt = Number(je?.amount || 0);
+      if (cre.startsWith('341')) borrowedInPeriod += amt;
+      if (deb.startsWith('341')) repaidInPeriod += amt;
+    });
+
+    const closing = Math.max(0, opening + borrowedInPeriod - repaidInPeriod);
+    return {
+      opening,
+      borrowedInPeriod,
+      repaidInPeriod,
+      closing,
+      accountCodes: Array.from(
+        new Set(openingEntries.map((a) => String(a?.account_code || a?.accountCode || '').trim()).filter(Boolean))
+      ),
+    };
+  }, [openingBalances, allJournalEntries]);
+
+  const effectiveTotalBorrowed = Math.max(bankStats.totalBorrowed, loanLedgerSummary.closing);
+  const effectiveTotalAvailable = Math.max(0, bankStats.totalLimit - effectiveTotalBorrowed);
+  const effectiveUtilizationRate =
+    bankStats.totalLimit > 0 ? (effectiveTotalBorrowed / bankStats.totalLimit) * 100 : 0;
+
   // 2. DANH SÁCH KHẾ ƯỚC NHẬN NỢ ĐƯỢC LỌC (DEFENSIVE)
   const filteredLoans = useMemo(() => {
     const safeLoans = Array.isArray(bankLoans) ? bankLoans : [];
@@ -276,11 +326,13 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     };
   }, [bankLoans, creditCustomers, shiftLogs, allJournalEntries, purchaseInvoices, openingBalances, unifiedCashflow]);
 
-  // 4. DANH SÁCH BÚT TOÁN KẾ TOÁN TK 3411 TỪ SỔ CÁI (DEFENSIVE)
+  // 4. DANH SÁCH BÚT TOÁN KẾ TOÁN NHÓM TK 341 (341 / 3411 / 3412) TỪ SỔ CÁI (DEFENSIVE)
   const tk3411Entries = useMemo(() => {
     const safeJournalEntries = Array.isArray(allJournalEntries) ? allJournalEntries : [];
     return safeJournalEntries.filter(
-      (je) => je?.debit_account === '3411' || je?.credit_account === '3411'
+      (je) =>
+        String(je?.debit_account || '').trim().startsWith('341') ||
+        String(je?.credit_account || '').trim().startsWith('341')
     );
   }, [allJournalEntries]);
 
@@ -1124,27 +1176,32 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
           </div>
           <div>
             <div className="text-2xl font-bold tracking-tight tabular-nums text-emerald-400">
-              {(bankStats.totalAvailable / 1e9).toFixed(2)}{' '}
+              {(effectiveTotalAvailable / 1e9).toFixed(2)}{' '}
               <span className="text-xs font-normal text-slate-300">Tỷ ₫</span>
             </div>
             <div className="text-[11px] text-slate-300 mt-0.5 flex justify-between">
               <span>
-                Đang vay: <b className="text-amber-400">{(bankStats.totalBorrowed / 1e9).toFixed(2)} Tỷ</b>
+                Đang vay: <b className="text-amber-400">{(effectiveTotalBorrowed / 1e9).toFixed(2)} Tỷ</b>
               </span>
               <span>
                 Tổng: <b>{(bankStats.totalLimit / 1e9).toFixed(1)} Tỷ</b>
               </span>
             </div>
+            {loanLedgerSummary.closing > 0 && bankStats.totalBorrowed !== loanLedgerSummary.closing && (
+              <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                Sổ cái 341*: {formatVND(loanLedgerSummary.closing)} ₫ • KUNN: {formatVND(bankStats.totalBorrowed)} ₫
+              </div>
+            )}
           </div>
           <div>
             <div className="w-full bg-white/20 h-1.5 rounded-full overflow-hidden">
               <div
                 className="bg-emerald-400 h-full rounded-full transition-all"
-                style={{ width: `${Math.min(100, Number(bankStats.utilizationRate || 0))}%` }}
+                style={{ width: `${Math.min(100, Number(effectiveUtilizationRate || 0))}%` }}
               ></div>
             </div>
             <div className="flex justify-between items-center text-[11px] text-slate-400 mt-1">
-              <span>Tỷ lệ vay: {Number(bankStats.utilizationRate || 0).toFixed(1)}%</span>
+              <span>Tỷ lệ vay: {Number(effectiveUtilizationRate || 0).toFixed(1)}%</span>
               <button
                 type="button"
                 onClick={() => setActiveSubTab('loans')}
@@ -1764,6 +1821,61 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       {/* NỘI DUNG SUBTAB 1: QUẢN LÝ KHẾ ƯỚC NHẬN NỢ (KUNN) */}
       {activeSubTab === 'loans' && (
         <div className="space-y-4">
+          {/* ĐỒNG BỘ SỐ DƯ ĐẦU KỲ & SỔ CÁI NỢ VAY (NHÓM TK 341*) */}
+          <div className="bg-white p-4 rounded-[var(--radius-lg)] border border-slate-200/80 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <i className="ph ph-scales text-teal-600 text-base"></i>
+                <span className="font-bold text-xs text-slate-900">
+                  Đồng bộ Dư nợ vay từ Số dư đầu kỳ &amp; Sổ cái (TK 341 / 3411 / 3412)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('ledger_3411')}
+                className="text-[11px] font-bold text-teal-700 hover:underline cursor-pointer"
+              >
+                Xem Sổ chi tiết 341* &rarr;
+              </button>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
+                <div className="text-[11px] text-slate-500">Số dư đầu kỳ (341*)</div>
+                <div className="font-bold text-slate-900 tabular-nums mt-0.5">
+                  {formatVND(loanLedgerSummary.opening)} ₫
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200/70">
+                <div className="text-[11px] text-amber-800">Vay thêm trong kỳ (Có 341*)</div>
+                <div className="font-bold text-amber-900 tabular-nums mt-0.5">
+                  +{formatVND(loanLedgerSummary.borrowedInPeriod)} ₫
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200/70">
+                <div className="text-[11px] text-emerald-800">Trả gốc trong kỳ (Nợ 341*)</div>
+                <div className="font-bold text-emerald-900 tabular-nums mt-0.5">
+                  -{formatVND(loanLedgerSummary.repaidInPeriod)} ₫
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-teal-50/80 border border-teal-200">
+                <div className="text-[11px] text-teal-800 font-semibold">Dư nợ cuối kỳ (Sổ cái 341*)</div>
+                <div className="font-bold text-teal-900 tabular-nums mt-0.5">
+                  {formatVND(loanLedgerSummary.closing)} ₫
+                </div>
+              </div>
+            </div>
+            {loanLedgerSummary.closing > bankStats.totalBorrowed && (
+              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong>Đối chiếu:</strong> Còn{' '}
+                  <b className="tabular-nums">{formatVND(loanLedgerSummary.closing - bankStats.totalBorrowed)} ₫</b> dư nợ vay
+                  từ Số dư đầu kỳ / Sổ cái 341* chưa gán vào danh sách Khế ước chi tiết (KUNN). Bạn có thể khai báo Khế ước để
+                  nhắc ngày đáo hạn, hoặc theo dõi tổng dư nợ trực tiếp trên Sổ vay 341*.
+                </span>
+              </div>
+            )}
+          </div>
+
           {/* THẺ TỔNG HỢP HẠN MỨC 3 NGÂN HÀNG CHI TIẾT */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
             {/* Thẻ Ngân hàng ACB */}
@@ -2415,19 +2527,38 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
         </div>
       )}
 
-      {/* NỘI DUNG SUBTAB 3: SỔ CHI TIẾT TÀI KHOẢN 3411 */}
+      {/* NỘI DUNG SUBTAB 3: SỔ CHI TIẾT TÀI KHOẢN 341 / 3411 / 3412 */}
       {activeSubTab === 'ledger_3411' && (
         <div className="space-y-4">
           <div className="bg-white p-4 rounded-[var(--radius-lg)] border border-slate-100-slate-200/50 space-y-3">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-slate-900 text-sm">
-                  Sổ Cái & Sổ Chi Tiết Tài Khoản 3411 — Vay Và Nợ Thuê Tài Chính Ngắn Hạn
+                  Sổ Cái &amp; Sổ Chi Tiết Nhóm Tài Khoản 341 — Vay Và Nợ Thuê Tài Chính
                 </h3>
               </div>
               <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-xs font-bold text-slate-700 font-mono">
-                Tài khoản: 3411
+                Tài khoản: 341 / 3411 / 3412
               </span>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
+                <div className="text-[11px] text-slate-500">Số dư Có đầu kỳ (341*)</div>
+                <div className="font-bold text-slate-900 tabular-nums mt-0.5">{formatVND(loanLedgerSummary.opening)} ₫</div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200/70">
+                <div className="text-[11px] text-amber-800">Phát sinh Có (Vay thêm)</div>
+                <div className="font-bold text-amber-900 tabular-nums mt-0.5">+{formatVND(loanLedgerSummary.borrowedInPeriod)} ₫</div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200/70">
+                <div className="text-[11px] text-emerald-800">Phát sinh Nợ (Trả gốc)</div>
+                <div className="font-bold text-emerald-900 tabular-nums mt-0.5">-{formatVND(loanLedgerSummary.repaidInPeriod)} ₫</div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-teal-50/80 border border-teal-200">
+                <div className="text-[11px] text-teal-800 font-semibold">Số dư Có cuối kỳ (341*)</div>
+                <div className="font-bold text-teal-900 tabular-nums mt-0.5">{formatVND(loanLedgerSummary.closing)} ₫</div>
+              </div>
             </div>
 
             <div className="overflow-x-auto">
@@ -2445,10 +2576,22 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
+                  <tr className="bg-slate-50/80 font-semibold text-slate-800">
+                    <td className="py-2.5 px-3 font-mono text-slate-500">Đầu kỳ</td>
+                    <td className="py-2.5 px-3 font-mono text-slate-500">SDDK-341</td>
+                    <td className="py-2.5 px-3 text-slate-500">Sổ cái</td>
+                    <td className="py-2.5 px-3">Số dư nợ vay đầu kỳ (nhóm TK 341*)</td>
+                    <td className="py-2.5 px-3 text-center font-mono">—</td>
+                    <td className="py-2.5 px-3 text-center font-mono">341*</td>
+                    <td className="py-2.5 px-3 text-right tabular-nums font-bold">
+                      {formatVND(loanLedgerSummary.opening)} ₫
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-500">—</td>
+                  </tr>
                   {tk3411Entries.length === 0 ? (
                     <tr>
                       <td colSpan={8} className="py-8 text-center text-slate-400 italic">
-                        Chưa có bút toán phát sinh nào trên tài khoản 3411 trong kỳ hiện tại.
+                        Chưa có bút toán phát sinh nào trên nhóm tài khoản 341 trong kỳ hiện tại.
                       </td>
                     </tr>
                   ) : (
@@ -2467,17 +2610,15 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                       </tr>
                     ))
                   )}
-                  {tk3411Entries.length > 0 && (
-                    <tr className="bg-slate-100/80 font-bold border-t-2 border-slate-300 text-slate-900">
-                      <td colSpan={6} className="py-2.5 px-3  tracking-wider text-xs">
-                        TỔNG CỘNG PHÁT SINH VAY NGÂN HÀNG (TK 3411)
-                      </td>
-                      <td className="py-2.5 px-3 text-right tabular-nums font-bold text-teal-900 text-sm">
-                        {formatVND(tk3411Entries.reduce((s, j) => s + Number(j.amount || 0), 0))} ₫
-                      </td>
-                      <td></td>
-                    </tr>
-                  )}
+                  <tr className="bg-slate-100/80 font-bold border-t-2 border-slate-300 text-slate-900">
+                    <td colSpan={6} className="py-2.5 px-3 tracking-wider text-xs">
+                      SỐ DƯ NỢ VAY CUỐI KỲ (NHÓM TK 341*)
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-nums font-bold text-teal-900 text-sm">
+                      {formatVND(loanLedgerSummary.closing)} ₫
+                    </td>
+                    <td></td>
+                  </tr>
                 </tbody>
               </table>
             </div>
