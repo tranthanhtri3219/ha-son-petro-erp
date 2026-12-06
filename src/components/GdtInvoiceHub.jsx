@@ -5,9 +5,12 @@ import { isSupabaseMode } from '../utils/dataMode';
 import { getTodayVN, getCurrentMonthVN, getLastDayOfMonth } from '../utils/vnDate';
 import {
   fetchGdtInvoices,
+  gdtCheckConnection,
   gdtGetCaptcha,
   gdtAuthenticate,
+  gdtViewHtml,
   syncGdtInvoicesByDateChunks,
+  hydrateGdtInvoiceDetailsBatch,
   importGdtXmlOrZipFiles,
   importTctExcelReconcile,
   matchRetailGdtToM16,
@@ -79,25 +82,38 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const [matchReconDate, setMatchReconDate] = useState(() => getTodayVN());
   const [matchingBusy, setMatchingBusy] = useState(false);
 
-  // Modal Đồng bộ Cổng thuế (RAM-only — tự xóa khi đóng)
+  // Modal Đồng bộ Cổng thuế (RAM-only — tự xóa khi đóng, trừ khi người dùng bật giữ tạm trên RAM tab hiện tại)
   const [showSyncModal, setShowSyncModal] = useState(false);
+  const [syncMode, setSyncMode] = useState('FULL'); // 'FULL' | 'DETAILS_ONLY'
+  const [autoDownloadDetails, setAutoDownloadDetails] = useState(true);
+  const [keepSessionInTab, setKeepSessionInTab] = useState(false);
   const [syncDirection, setSyncDirection] = useState('INBOUND');
   const [includePosSco, setIncludePosSco] = useState(false);
   const [syncFromDate, setSyncFromDate] = useState(`${activeMonth}-01`);
   const [syncToDate, setSyncToDate] = useState(getTodayVN());
-  const [chunkDays, setChunkDays] = useState(2);
+  const [chunkDays, setChunkDays] = useState(5);
   const [gdtUsername, setGdtUsername] = useState('');
   const [gdtPassword, setGdtPassword] = useState('');
   const [ckey, setCkey] = useState('');
   const [captchaSvg, setCaptchaSvg] = useState('');
+  const [captchaImage, setCaptchaImage] = useState('');
   const [cvalue, setCvalue] = useState('');
   const [gdtTokenRam, setGdtTokenRam] = useState('');
+  const [gdtCookiesRam, setGdtCookiesRam] = useState({});
+  const [scoCaptchaNeeded, setScoCaptchaNeeded] = useState(false);
   const [captchaLoading, setCaptchaLoading] = useState(false);
+  const [connChecking, setConnChecking] = useState(false);
+  const [connStatus, setConnStatus] = useState(null);
   const [syncRunning, setSyncRunning] = useState(false);
   const [syncProgress, setSyncProgress] = useState(null);
+  const [syncWarnings, setSyncWarnings] = useState([]);
+  const [syncSuccessText, setSyncSuccessText] = useState('');
   const [resumeCursor, setResumeCursor] = useState(null);
   const [syncError, setSyncError] = useState('');
   const abortCtrlRef = useRef(null);
+
+  // Modal xem bản thể hiện HTML chính chủ CQT trong iframe sandbox an toàn
+  const [htmlViewModal, setHtmlViewModal] = useState({ open: false, title: '', html: '', loading: false });
 
   // Nhập lô XML / PDF / ZIP
   const xmlInputRef = useRef(null);
@@ -174,9 +190,20 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
 
   const alertCount = rows.filter((r) => r.tct_alert_flag).length;
 
-  const loadCaptcha = useCallback(async () => {
+  const handleCheckConnection = useCallback(async () => {
+    setConnChecking(true);
+    setConnStatus(null);
+    try {
+      const res = await gdtCheckConnection();
+      setConnStatus(res);
+    } finally {
+      setConnChecking(false);
+    }
+  }, []);
+
+  const loadCaptcha = useCallback(async (preserveSessionCookies = false, keepError = false) => {
     setCaptchaLoading(true);
-    setSyncError('');
+    if (!keepError) setSyncError('');
     setCvalue('');
     try {
       const res = await gdtGetCaptcha();
@@ -185,20 +212,37 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
       } else {
         setCkey(res.ckey || '');
         setCaptchaSvg(res.captchaSvg || '');
+        setCaptchaImage(res.captchaImage || '');
+        if (res.gdtCookies && typeof res.gdtCookies === 'object') {
+          setGdtCookiesRam((prev) =>
+            preserveSessionCookies ? { ...prev, ...res.gdtCookies } : { ...res.gdtCookies }
+          );
+        }
       }
     } finally {
       setCaptchaLoading(false);
     }
   }, []);
 
-  const handleOpenSyncModal = () => {
+  const handleOpenSyncModal = (initialMode = 'FULL') => {
+    const mode = initialMode === 'DETAILS_ONLY' ? 'DETAILS_ONLY' : 'FULL';
+    setSyncMode(mode);
     setSyncDirection(direction);
+    setSyncFromDate(periodFrom);
+    setSyncToDate(periodTo);
     setIncludePosSco(direction === 'OUTBOUND');
+    setAutoDownloadDetails(direction === 'INBOUND' || mode === 'DETAILS_ONLY');
     setSyncError('');
+    setSyncSuccessText('');
+    setSyncWarnings([]);
+    setConnStatus(null);
+    setScoCaptchaNeeded(false);
     setSyncProgress(null);
     setResumeCursor(null);
     setShowSyncModal(true);
-    loadCaptcha();
+    if (!gdtTokenRam) {
+      loadCaptcha(false, false);
+    }
   };
 
   const handleCloseSyncModal = () => {
@@ -206,20 +250,80 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
       abortCtrlRef.current.abort();
       abortCtrlRef.current = null;
     }
-    // Hủy sạch token & mật khẩu trên RAM khi đóng Modal
+    // Luôn xóa mật khẩu trên RAM; chỉ giữ token/cookie tạm trong tab khi người dùng bật tùy chọn giữ phiên xem mẫu CQT
     setGdtPassword('');
-    setGdtTokenRam('');
+    if (!keepSessionInTab) {
+      setGdtTokenRam('');
+      setGdtCookiesRam({});
+    }
     setCkey('');
     setCvalue('');
     setCaptchaSvg('');
+    setCaptchaImage('');
+    setScoCaptchaNeeded(false);
+    setConnStatus(null);
+    setSyncSuccessText('');
+    setSyncWarnings([]);
     setResumeCursor(null);
     setSyncRunning(false);
     setShowSyncModal(false);
   };
 
+  const handleViewCqtHtml = async (row) => {
+    if (!gdtTokenRam) {
+      setBanner({
+        type: 'warn',
+        text: 'Để xem bản thể hiện HTML trực tiếp từ Cổng CQT, hãy mở "Cổng TCT", tích "Giữ tạm phiên CQT trong tab" và đăng nhập trước.',
+      });
+      return;
+    }
+    setHtmlViewModal({ open: true, title: `Bản thể hiện CQT — ${row.invoice_series}/${row.invoice_no}`, html: '', loading: true });
+    const res = await gdtViewHtml({
+      gdtToken: gdtTokenRam,
+      gdtCookies: gdtCookiesRam,
+      nbmst: row.seller_tax_code,
+      khmshdon: row.invoice_form || '1',
+      khhdon: row.invoice_series,
+      shdon: row.invoice_no,
+      isPosSco: Boolean(row.is_pos_sco),
+    });
+    if (res?.gdtCookies && typeof res.gdtCookies === 'object') {
+      setGdtCookiesRam((prev) => ({ ...prev, ...res.gdtCookies }));
+    }
+    if (!res?.ok || !res?.html) {
+      setHtmlViewModal({ open: false, title: '', html: '', loading: false });
+      if (res?.tokenExpired) setGdtTokenRam('');
+      setBanner({ type: 'error', text: res?.error || 'Không tải được bản thể hiện HTML từ Cổng CQT.' });
+      return;
+    }
+    setHtmlViewModal({
+      open: true,
+      title: `Bản thể hiện CQT — ${row.invoice_series}/${row.invoice_no}`,
+      html: res.html,
+      loading: false,
+    });
+  };
+
+  const handleSkipPosScoAndFinish = async () => {
+    setScoCaptchaNeeded(false);
+    setResumeCursor(null);
+    setSyncError('');
+    const doneMsg = `Đã hoàn tất kéo Hóa đơn thường kỳ ${syncFromDate} → ${syncToDate} (bỏ qua nhánh Máy tính tiền POS/SCO). Đã kéo: ${syncProgress?.fetchedCount || 0} hóa đơn (+${syncProgress?.inserted || 0} mới, cập nhật ${syncProgress?.updated || 0}).`;
+    setSyncSuccessText(doneMsg);
+    setBanner({ type: 'success', text: doneMsg });
+    setDirection(syncDirection);
+    setPeriodFrom(syncFromDate);
+    setPeriodTo(syncToDate);
+    await loadRows();
+    await refreshAccountingPeriod?.({ silent: true });
+  };
+
   const handleStartOrResumeSync = async () => {
     setSyncError('');
+    setSyncSuccessText('');
     let activeToken = gdtTokenRam;
+    let activeCookies = { ...gdtCookiesRam };
+    let scoCaptchaPayload = null;
 
     if (!activeToken) {
       if (!gdtUsername.trim() || !gdtPassword || !cvalue.trim()) {
@@ -232,58 +336,207 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         password: gdtPassword,
         ckey,
         cvalue: cvalue.trim(),
+        gdtCookies: activeCookies,
       });
       if (!authRes?.ok || !authRes?.gdtToken) {
         setSyncRunning(false);
         setSyncError(authRes?.error || 'Đăng nhập Cổng TCT thất bại.');
         if (authRes?.errorCode === 'CAPTCHA_INVALID') {
-          loadCaptcha();
+          loadCaptcha(false, true);
         }
         return;
       }
       activeToken = authRes.gdtToken;
+      if (authRes.gdtCookies && typeof authRes.gdtCookies === 'object') {
+        activeCookies = { ...activeCookies, ...authRes.gdtCookies };
+        setGdtCookiesRam(activeCookies);
+      }
       setGdtTokenRam(activeToken);
+      setCvalue('');
     } else {
+      if (scoCaptchaNeeded) {
+        if (!ckey || !cvalue.trim()) {
+          setSyncError('Vui lòng nhập mã Captcha mới để kéo tiếp nhánh Hóa đơn máy tính tiền (POS / SCO).');
+          return;
+        }
+        scoCaptchaPayload = { ckey, cvalue: cvalue.trim() };
+        setScoCaptchaNeeded(false);
+        setCvalue('');
+      }
       setSyncRunning(true);
     }
 
     const ctrl = new AbortController();
     abortCtrlRef.current = ctrl;
 
+    const runHydrateForPeriod = async (tokenForHydrate, cookiesForHydrate) => {
+      const periodRes = await fetchGdtInvoices({
+        companyId: userProfile?.company_id,
+        direction: syncDirection,
+        periodFrom: syncFromDate,
+        periodTo: syncToDate,
+        page: 1,
+        pageSize: 100,
+      });
+      const candidates = Array.isArray(periodRes?.data) ? periodRes.data : [];
+      const missingCount = candidates.filter(
+        (inv) => !inv.xml_storage_path || !Array.isArray(inv.items) || inv.items.length === 0
+      ).length;
+      if (missingCount === 0) {
+        return {
+          ok: true,
+          total: 0,
+          xmlSaved: 0,
+          detailOnly: 0,
+          failed: 0,
+          remainingCount: 0,
+          errors: [],
+          gdtCookies: cookiesForHydrate,
+        };
+      }
+      return await hydrateGdtInvoiceDetailsBatch({
+        gdtToken: tokenForHydrate,
+        gdtCookies: cookiesForHydrate,
+        invoices: candidates,
+        maxInvoices: 30,
+        abortSignal: ctrl.signal,
+        onCookiesChange: (nextCookies) => setGdtCookiesRam(nextCookies),
+        onProgress: (p) =>
+          setSyncProgress({
+            phase: p.phase,
+            queryMode: 'DETAILS',
+            chunkFrom: p.currentLabel || '',
+            chunkTo: '',
+            completedChunks: p.completed,
+            totalChunks: Math.max(1, p.total),
+            fetchedCount: p.xmlSaved + p.detailOnly,
+            inserted: p.xmlSaved,
+            updated: p.detailOnly,
+          }),
+      });
+    };
+
     try {
+      // CHẾ ĐỘ 2: CHỈ TẢI CHI TIẾT MẶT HÀNG & XML GỐC CHO CÁC TỜ ĐANG THIẾU TRONG KỲ
+      if (syncMode === 'DETAILS_ONLY') {
+        const hydRes = await runHydrateForPeriod(activeToken, activeCookies);
+        if (hydRes.gdtCookies && typeof hydRes.gdtCookies === 'object') {
+          setGdtCookiesRam(hydRes.gdtCookies);
+        }
+        if (hydRes.errors?.length) {
+          setSyncWarnings(hydRes.errors.slice(0, 10));
+        }
+        if (hydRes.aborted) {
+          setSyncError('Đã tạm dừng tải chi tiết. Các hóa đơn đã tải trước đó đều đã lưu an toàn.');
+          await loadRows();
+          return;
+        }
+        if (hydRes.tokenExpired) {
+          setGdtTokenRam('');
+          setSyncError('Phiên Cổng TCT hết hạn khi tải chi tiết. Nhập lại Captcha để tải nốt các hóa đơn còn lại.');
+          loadCaptcha(false, true);
+          await loadRows();
+          return;
+        }
+        const doneText =
+          hydRes.total === 0
+            ? `Toàn bộ hóa đơn trong kỳ ${syncFromDate} → ${syncToDate} đều đã có đủ XML gốc và chi tiết mặt hàng.`
+            : `Đã tải xong chi tiết kỳ ${syncFromDate} → ${syncToDate}: ${hydRes.xmlSaved} tờ lưu đủ XML gốc + dòng hàng, ${hydRes.detailOnly} tờ lấy dòng hàng từ chi tiết CQT${
+                hydRes.failed > 0 ? `, ${hydRes.failed} tờ lỗi` : ''
+              }${hydRes.remainingCount > 0 ? ` (còn ${hydRes.remainingCount} tờ chưa tải — bấm chạy tiếp để tải nốt)` : ''}.`;
+        setSyncSuccessText(doneText);
+        setBanner({ type: 'success', text: doneText });
+        setDirection(syncDirection);
+        setPeriodFrom(syncFromDate);
+        setPeriodTo(syncToDate);
+        await loadRows();
+        await refreshAccountingPeriod?.({ silent: true });
+        return;
+      }
+
+      // CHẾ ĐỘ 1: ĐỒNG BỘ DANH SÁCH (+ TÙY CHỌN TỰ ĐỘNG TẢI CHI TIẾT & XML GỐC)
       const syncRes = await syncGdtInvoicesByDateChunks({
         gdtToken: activeToken,
+        gdtCookies: activeCookies,
         direction: syncDirection,
         fromDate: syncFromDate,
         toDate: syncToDate,
         chunkDays,
         includePosSco,
+        scoCaptcha: scoCaptchaPayload,
         resumeFrom: resumeCursor,
         abortSignal: ctrl.signal,
+        onCookiesChange: (nextCookies) => setGdtCookiesRam(nextCookies),
         onProgress: (p) => setSyncProgress(p),
       });
 
+      if (syncRes.gdtCookies && typeof syncRes.gdtCookies === 'object') {
+        activeCookies = { ...activeCookies, ...syncRes.gdtCookies };
+        setGdtCookiesRam(activeCookies);
+      }
+      const collectedWarnings = Array.isArray(syncRes.warnings) ? [...syncRes.warnings] : [];
+
       if (syncRes.ok) {
         setResumeCursor(null);
-        setBanner({
-          type: 'success',
-          text: `Đồng bộ Cổng thuế xong: +${syncRes.inserted} hóa đơn mới, cập nhật ${syncRes.updated} hóa đơn${
-            syncRes.alertCount > 0 ? ` (${syncRes.alertCount} cảnh báo TCT!)` : ''
-          }.`,
-        });
+        setScoCaptchaNeeded(false);
+
+        let detailSummary = '';
+        if (autoDownloadDetails && !ctrl.signal.aborted) {
+          const hydRes = await runHydrateForPeriod(activeToken, activeCookies);
+          if (hydRes.gdtCookies && typeof hydRes.gdtCookies === 'object') {
+            activeCookies = { ...activeCookies, ...hydRes.gdtCookies };
+            setGdtCookiesRam(activeCookies);
+          }
+          if (hydRes.errors?.length) {
+            collectedWarnings.push(...hydRes.errors.slice(0, 8));
+          }
+          if (hydRes.total > 0) {
+            detailSummary = ` • Chi tiết & XML: ${hydRes.xmlSaved} XML gốc, ${hydRes.detailOnly} chi tiết dòng hàng${
+              hydRes.remainingCount > 0 ? ` (còn ${hydRes.remainingCount} tờ chưa tải XML)` : ''
+            }`;
+          }
+        }
+
+        if (collectedWarnings.length > 0) {
+          setSyncWarnings(collectedWarnings);
+        }
+
+        const doneText = `Đồng bộ hoàn tất kỳ ${syncFromDate} → ${syncToDate}: kéo được ${syncRes.fetchedCount} hóa đơn (+${syncRes.inserted} mới, cập nhật ${syncRes.updated})${detailSummary}${
+          syncRes.alertCount > 0 ? ` • ${syncRes.alertCount} cảnh báo TCT!` : ''
+        }.`;
+        setSyncSuccessText(doneText);
+        setBanner({ type: 'success', text: doneText });
+        // Tự đồng bộ bộ lọc bảng phía sau sang đúng kỳ & chiều vừa kéo để người dùng thấy hóa đơn ngay
+        setDirection(syncDirection);
+        setPeriodFrom(syncFromDate);
+        setPeriodTo(syncToDate);
         await loadRows();
         await refreshAccountingPeriod?.({ silent: true });
       } else if (syncRes.aborted) {
+        if (collectedWarnings.length > 0) setSyncWarnings(collectedWarnings);
         setResumeCursor(syncRes.resumeCursor || null);
         setSyncError('Đã tạm dừng đồng bộ. Dữ liệu đã kéo đã được lưu an toàn — bấm "Tiếp tục" để kéo nốt.');
         await loadRows();
+      } else if (syncRes.captchaRequired) {
+        if (collectedWarnings.length > 0) setSyncWarnings(collectedWarnings);
+        setResumeCursor(syncRes.resumeCursor || null);
+        setScoCaptchaNeeded(true);
+        setSyncError(
+          `Đã kéo xong toàn bộ Hóa đơn thường! Chỉ còn nhánh Máy tính tiền (POS / SCO) yêu cầu nhập mã Captcha mới bên dưới (hoặc bấm "Bỏ qua Máy tính tiền" nếu tháng này không cần).`
+        );
+        loadCaptcha(true, true);
+        await loadRows();
       } else if (syncRes.tokenExpired) {
+        if (collectedWarnings.length > 0) setSyncWarnings(collectedWarnings);
         setGdtTokenRam('');
+        setScoCaptchaNeeded(false);
         setResumeCursor(syncRes.resumeCursor || null);
         setSyncError('Phiên TCT hết hạn giữa chừng. Hãy nhập lại mã Captcha và bấm "Tiếp tục" (không mất dữ liệu đã kéo).');
-        loadCaptcha();
+        loadCaptcha(false, true);
         await loadRows();
       } else {
+        if (collectedWarnings.length > 0) setSyncWarnings(collectedWarnings);
+        setResumeCursor(syncRes.resumeCursor || null);
         setSyncError(syncRes.error || 'Lỗi đồng bộ Cổng thuế.');
       }
     } finally {
@@ -561,11 +814,22 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
             <span>Gmail tự động (3 cửa lọc)</span>
           </button>
 
+          {missingOriginalOnPage > 0 && (
+            <button
+              type="button"
+              onClick={() => handleOpenSyncModal('DETAILS_ONLY')}
+              title="Tải chi tiết từng mặt hàng (xăng dầu, số lít, đơn giá, BVMT) và file XML gốc từ Cổng CQT cho các hóa đơn đang thiếu"
+              className="px-3 py-2 rounded-lg text-xs font-bold border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 flex items-center gap-1.5 cursor-pointer"
+            >
+              <i className="ph ph-file-arrow-down text-sm" />
+              <span>Tải chi tiết &amp; XML ({missingOriginalOnPage})</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={handleOpenSyncModal}
-            title="Cổng Thuế TCT hiện bật F5 Bot Defense trên API trực tiếp — khuyến nghị dùng Gmail tự động + Đối chiếu Excel TCT"
-            className="px-2.5 py-2 rounded-lg text-xs font-semibold border border-[var(--line)] bg-slate-50 hover:bg-slate-100 text-slate-600 flex items-center gap-1 cursor-pointer"
+            onClick={() => handleOpenSyncModal('FULL')}
+            title="Đồng bộ danh sách hóa đơn, chi tiết mặt hàng và file XML gốc trực tiếp từ Cổng CQT qua Relay IP Việt Nam"
+            className="px-2.5 py-2 rounded-lg text-xs font-semibold border border-[var(--line)] bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center gap-1 cursor-pointer"
           >
             <i className="ph ph-arrows-clockwise text-sm" />
             <span>Cổng TCT</span>
@@ -886,6 +1150,11 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                               Có XML gốc
                             </span>
                           )}
+                          {Array.isArray(row.items) && row.items.length > 0 && (
+                            <span className="px-1.5 py-0.2 rounded bg-sky-100 text-sky-800 font-semibold">
+                              {row.items.length} mặt hàng
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="px-3 py-2.5 tabular-nums text-slate-700">{row.invoice_date}</td>
@@ -896,6 +1165,23 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                         <div className="text-[11px] font-mono text-slate-500">
                           MST: {direction === 'INBOUND' ? row.seller_tax_code : row.buyer_tax_code || '—'}
                         </div>
+                        {Array.isArray(row.items) && row.items.length > 0 && (
+                          <div
+                            className="text-[11px] text-teal-800 truncate mt-0.5"
+                            title={row.items
+                              .map(
+                                (it) =>
+                                  `${it.name || ''}${it.quantity ? ` (${Number(it.quantity).toLocaleString('vi-VN')} ${it.unit || ''})` : ''}`
+                              )
+                              .join(' | ')}
+                          >
+                            • {row.items[0]?.name || 'Hàng hóa'}
+                            {row.items[0]?.quantity
+                              ? ` (${Number(row.items[0].quantity).toLocaleString('vi-VN')}${row.items[0].unit ? ` ${row.items[0].unit}` : ''})`
+                              : ''}
+                            {row.items.length > 1 ? ` (+${row.items.length - 1})` : ''}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-right tabular-nums">
                         <div className="font-bold text-slate-900">{fmtVnd(row.total_amount)}</div>
@@ -934,6 +1220,16 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                               compact
                               label="XML"
                             />
+                          )}
+                          {gdtTokenRam && (
+                            <button
+                              type="button"
+                              onClick={() => handleViewCqtHtml(row)}
+                              title="Xem bản thể hiện HTML chính chủ từ gói ZIP Cổng CQT"
+                              className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 cursor-pointer"
+                            >
+                              Mẫu CQT
+                            </button>
                           )}
                           {row.accounting_status === 'UNPOSTED' && !blocked && (
                             <>
@@ -1024,15 +1320,90 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
             </div>
 
             <div className="p-5 space-y-3.5 text-xs">
-              <div className="p-2.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 text-[11px]">
-                <strong>Bảo mật phiên RAM:</strong> Mật khẩu & phiên đăng nhập TCT chỉ giữ tạm trên RAM của cửa sổ này và tự hủy ngay khi đóng.
+              <div className="p-2.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 text-[11px] flex items-center justify-between gap-2">
+                <div>
+                  <strong>Bảo mật phiên RAM:</strong> Mật khẩu, token &amp; cookie TCT chỉ giữ tạm trên RAM của cửa sổ này và tự hủy ngay khi đóng.
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCheckConnection}
+                  disabled={connChecking || syncRunning}
+                  className="shrink-0 px-2.5 py-1 rounded-md border border-teal-300 bg-white text-teal-800 font-bold hover:bg-teal-100 disabled:opacity-50 cursor-pointer"
+                >
+                  {connChecking ? 'Đang kiểm...' : 'Kiểm tra kết nối'}
+                </button>
               </div>
+
+              {connStatus && (
+                <div
+                  className={`p-2.5 rounded-lg border text-[11px] font-medium ${
+                    connStatus.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  {connStatus.ok ? (
+                    <span>
+                      Kết nối Cổng CQT thông suốt ({connStatus.mode === 'RELAY' ? 'qua Relay IP Việt Nam' : 'trực tiếp'}
+                      {connStatus.diagnostic?.elapsedMs ? ` • ${connStatus.diagnostic.elapsedMs}ms` : ''}
+                      {connStatus.diagnostic?.cookieCount != null ? ` • ${connStatus.diagnostic.cookieCount} cookie phiên` : ''}).
+                    </span>
+                  ) : (
+                    <span>{connStatus.error || 'Chưa kết nối được Cổng CQT.'}</span>
+                  )}
+                </div>
+              )}
+
+              {syncSuccessText && (
+                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-900 font-semibold flex items-start gap-2">
+                  <i className="ph ph-check-circle text-emerald-600 text-base mt-0.5 shrink-0" />
+                  <span>{syncSuccessText}</span>
+                </div>
+              )}
 
               {syncError && (
                 <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-medium">
                   {syncError}
                 </div>
               )}
+
+              {syncWarnings.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 space-y-1 text-[11px]">
+                  <div className="font-bold">Lưu ý đối chiếu Cổng CQT ({syncWarnings.length}):</div>
+                  <ul className="list-disc pl-4 space-y-0.5 max-h-24 overflow-y-auto">
+                    {syncWarnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 border border-[var(--line)]">
+                <button
+                  type="button"
+                  disabled={syncRunning}
+                  onClick={() => setSyncMode('FULL')}
+                  className={`px-2.5 py-1.5 rounded-md text-[11px] font-bold cursor-pointer transition ${
+                    syncMode === 'FULL'
+                      ? 'bg-white text-teal-800 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  1. Kéo danh sách + Chi tiết
+                </button>
+                <button
+                  type="button"
+                  disabled={syncRunning}
+                  onClick={() => setSyncMode('DETAILS_ONLY')}
+                  className={`px-2.5 py-1.5 rounded-md text-[11px] font-bold cursor-pointer transition ${
+                    syncMode === 'DETAILS_ONLY'
+                      ? 'bg-white text-teal-800 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  2. Chỉ tải Chi tiết &amp; XML gốc
+                </button>
+              </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1047,29 +1418,62 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                     <option value="OUTBOUND">Hóa đơn Bán ra</option>
                   </select>
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Khung ngày mỗi lượt</label>
-                  <select
-                    value={chunkDays}
-                    onChange={(e) => setChunkDays(Number(e.target.value))}
-                    disabled={syncRunning}
-                    className="w-full px-2.5 py-2 rounded-lg border border-[var(--line)] bg-white"
-                  >
-                    <option value={1}>1 ngày / lượt (trạm lớn)</option>
-                    <option value={2}>2 ngày / lượt (khuyến nghị)</option>
-                    <option value={3}>3 ngày / lượt</option>
-                  </select>
-                </div>
+                {syncMode === 'FULL' ? (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Khung ngày mỗi lượt</label>
+                    <select
+                      value={chunkDays}
+                      onChange={(e) => setChunkDays(Number(e.target.value))}
+                      disabled={syncRunning}
+                      className="w-full px-2.5 py-2 rounded-lg border border-[var(--line)] bg-white"
+                    >
+                      <option value={1}>1 ngày / lượt (trạm rất lớn)</option>
+                      <option value={2}>2 ngày / lượt</option>
+                      <option value={3}>3 ngày / lượt</option>
+                      <option value={5}>5 ngày / lượt (khuyến nghị — nhanh &amp; an toàn)</option>
+                      <option value={7}>7 ngày / lượt (ít hóa đơn)</option>
+                    </select>
+                  </div>
+                ) : (
+                  <div className="flex items-end">
+                    <div className="w-full px-2.5 py-2 rounded-lg bg-sky-50 border border-sky-200 text-sky-900 text-[11px]">
+                      Tải XML gốc + mặt hàng (tối đa 30 tờ/lượt) cho các hóa đơn đang thiếu.
+                    </div>
+                  </div>
+                )}
               </div>
 
-              <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+              {syncMode === 'FULL' && (
+                <div className="space-y-1.5">
+                  <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoDownloadDetails}
+                      onChange={(e) => setAutoDownloadDetails(e.target.checked)}
+                      disabled={syncRunning}
+                    />
+                    <span>Tự động tải luôn Chi tiết mặt hàng + XML gốc (tối đa 30 tờ/lượt)</span>
+                  </label>
+                  <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includePosSco}
+                      onChange={(e) => setIncludePosSco(e.target.checked)}
+                      disabled={syncRunning}
+                    />
+                    <span>Kéo thêm hóa đơn khởi tạo từ máy tính tiền (POS / SCO)</span>
+                  </label>
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={includePosSco}
-                  onChange={(e) => setIncludePosSco(e.target.checked)}
+                  checked={keepSessionInTab}
+                  onChange={(e) => setKeepSessionInTab(e.target.checked)}
                   disabled={syncRunning}
                 />
-                <span>Kéo thêm hóa đơn khởi tạo từ máy tính tiền (POS / SCO)</span>
+                <span>Giữ tạm phiên CQT trên RAM tab này để xem &ldquo;Mẫu CQT&rdquo; (tự hủy khi tải lại trang)</span>
               </label>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1095,39 +1499,45 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                 </div>
               </div>
 
-              {!gdtTokenRam && (
+              {(!gdtTokenRam || scoCaptchaNeeded) && (
                 <div className="space-y-3 pt-1 border-t border-[var(--line)]">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Tên đăng nhập (MST)</label>
-                      <input
-                        type="text"
-                        autoComplete="off"
-                        value={gdtUsername}
-                        onChange={(e) => setGdtUsername(e.target.value)}
-                        placeholder="VD: 0317729257"
-                        className="w-full px-2.5 py-2 rounded-lg border border-[var(--line)] font-mono"
-                      />
+                  {!gdtTokenRam && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Tên đăng nhập (MST)</label>
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          value={gdtUsername}
+                          onChange={(e) => setGdtUsername(e.target.value)}
+                          placeholder="VD: 0317729257"
+                          className="w-full px-2.5 py-2 rounded-lg border border-[var(--line)] font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Mật khẩu Cổng TCT</label>
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={gdtPassword}
+                          onChange={(e) => setGdtPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className="w-full px-2.5 py-2 rounded-lg border border-[var(--line)]"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Mật khẩu Cổng TCT</label>
-                      <input
-                        type="password"
-                        autoComplete="new-password"
-                        value={gdtPassword}
-                        onChange={(e) => setGdtPassword(e.target.value)}
-                        placeholder="••••••••"
-                        className="w-full px-2.5 py-2 rounded-lg border border-[var(--line)]"
-                      />
-                    </div>
-                  </div>
+                  )}
 
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="font-semibold text-slate-700">Mã xác thực Captcha</label>
+                      <label className="font-semibold text-slate-700">
+                        {scoCaptchaNeeded
+                          ? 'Mã Captcha mới cho nhánh Máy tính tiền (POS / SCO)'
+                          : 'Mã xác thực Captcha'}
+                      </label>
                       <button
                         type="button"
-                        onClick={loadCaptcha}
+                        onClick={() => loadCaptcha(scoCaptchaNeeded)}
                         disabled={captchaLoading}
                         className="text-teal-700 font-bold hover:underline cursor-pointer"
                       >
@@ -1135,16 +1545,26 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                       </button>
                     </div>
                     <div className="flex items-center gap-2.5">
-                      <div
-                        className="h-11 min-w-[150px] px-2 rounded-lg border border-[var(--line)] bg-slate-50 flex items-center justify-center overflow-hidden"
-                        dangerouslySetInnerHTML={{
-                          __html: captchaSvg || '<span style="font-size:11px;color:#64748b">Chưa có ảnh</span>',
-                        }}
-                      />
+                      <div className="h-11 min-w-[150px] px-2 rounded-lg border border-[var(--line)] bg-slate-50 flex items-center justify-center overflow-hidden">
+                        {captchaImage ? (
+                          <img
+                            src={captchaImage}
+                            alt="Mã xác thực Captcha Cổng CQT"
+                            className="max-h-10 max-w-[160px] object-contain"
+                          />
+                        ) : captchaSvg ? (
+                          <div dangerouslySetInnerHTML={{ __html: captchaSvg }} />
+                        ) : (
+                          <span className="text-[11px] text-slate-500">Chưa có ảnh</span>
+                        )}
+                      </div>
                       <input
                         type="text"
                         value={cvalue}
                         onChange={(e) => setCvalue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !syncRunning) handleStartOrResumeSync();
+                        }}
                         placeholder="Nhập ký tự Captcha..."
                         className="flex-1 px-3 py-2.5 rounded-lg border border-[var(--line)] font-mono uppercase"
                       />
@@ -1157,10 +1577,15 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                 <div className="p-3 rounded-lg bg-slate-50 border border-[var(--line)] space-y-1.5">
                   <div className="flex justify-between font-semibold text-slate-700">
                     <span>
-                      Khung {syncProgress.chunkFrom || ''} → {syncProgress.chunkTo || ''} ({syncProgress.queryMode || 'REGULAR'})
+                      {syncProgress.queryMode === 'DETAILS'
+                        ? `Đang tải chi tiết & XML: ${syncProgress.chunkFrom || '...'}`
+                        : `Khung ${syncProgress.chunkFrom || ''} → ${syncProgress.chunkTo || ''} (${
+                            syncProgress.queryMode === 'POS_SCO' ? 'MTT' : 'HĐ thường'
+                          }${syncProgress.processStatus ? ` • ttxly=${syncProgress.processStatus}` : ''})`}
                     </span>
                     <span>
-                      {syncProgress.completedChunks || 0}/{syncProgress.totalChunks || 1} khung
+                      {syncProgress.completedChunks || 0}/{syncProgress.totalChunks || 1}{' '}
+                      {syncProgress.queryMode === 'DETAILS' ? 'tờ' : 'bước'}
                     </span>
                   </div>
                   <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
@@ -1198,14 +1623,31 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                     onClick={handleCloseSyncModal}
                     className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-[var(--line)] bg-white hover:bg-slate-100 cursor-pointer"
                   >
-                    Đóng
+                    {syncSuccessText ? 'Đóng & xem danh sách' : 'Đóng'}
                   </button>
+                  {scoCaptchaNeeded && (
+                    <button
+                      type="button"
+                      onClick={handleSkipPosScoAndFinish}
+                      className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 cursor-pointer"
+                    >
+                      Bỏ qua Máy tính tiền
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleStartOrResumeSync}
                     className="px-4 py-2 rounded-lg text-xs font-bold bg-teal-600 text-white hover:bg-teal-700 cursor-pointer"
                   >
-                    {resumeCursor ? 'Tiếp tục kéo phần còn lại' : 'Bắt đầu đồng bộ'}
+                    {syncMode === 'DETAILS_ONLY'
+                      ? 'Bắt đầu tải Chi tiết & XML'
+                      : scoCaptchaNeeded
+                        ? 'Tiếp tục kéo máy tính tiền'
+                        : resumeCursor
+                          ? 'Tiếp tục kéo phần còn lại'
+                          : syncSuccessText
+                            ? 'Kéo kỳ khác'
+                            : 'Bắt đầu đồng bộ'}
                   </button>
                 </>
               )}
@@ -1291,6 +1733,47 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         invoices={selectedInvoices}
         direction={direction}
       />
+
+      {/* Modal Xem bản thể hiện HTML chính chủ CQT (iframe sandbox an toàn, KHÔNG allow-same-origin) */}
+      {htmlViewModal.open && (
+        <div
+          className="fixed inset-0 z-[125] bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setHtmlViewModal({ open: false, title: '', html: '', loading: false })}
+        >
+          <div
+            className="bg-white rounded-xl border border-[var(--line)] shadow-2xl w-full max-w-4xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-between">
+              <div className="font-bold text-sm text-slate-900">{htmlViewModal.title}</div>
+              <button
+                type="button"
+                onClick={() => setHtmlViewModal({ open: false, title: '', html: '', loading: false })}
+                className="w-7 h-7 rounded-lg hover:bg-slate-200 flex items-center justify-center cursor-pointer"
+              >
+                <i className="ph ph-x" />
+              </button>
+            </div>
+            <div className="p-4 space-y-2">
+              <div className="text-[11px] text-slate-500">
+                Bản thể hiện HTML dựng từ gói ZIP do Cổng CQT cấp (hiển thị trong khung cô lập sandbox; không thay thế kiểm định chữ ký số mật mã).
+              </div>
+              {htmlViewModal.loading ? (
+                <div className="h-[68vh] flex items-center justify-center text-xs text-slate-500">
+                  Đang tải bản thể hiện từ Cổng CQT...
+                </div>
+              ) : (
+                <iframe
+                  title={htmlViewModal.title}
+                  sandbox="allow-scripts"
+                  srcDoc={htmlViewModal.html}
+                  className="w-full h-[68vh] border border-[var(--line)] rounded-lg bg-white"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Drawer Hạch toán 1-chạm kiểu MISA */}
       {postingInvoice && (
