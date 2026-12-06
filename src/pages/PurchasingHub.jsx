@@ -161,16 +161,47 @@ export default function PurchasingHub({ setActiveTab }) {
     });
   }, [purchaseRows, xmlCategoryFilter, searchTerm]);
 
-  // Sổ công nợ Nhà cung cấp S31-DN (TK 331)
+  // Sổ công nợ Nhà cung cấp S31-DN (TK 331 — hợp nhất cả Danh bạ partners & Số dư đầu kỳ 331)
   const supplierLedgerRows = useMemo(() => {
     const { fromDate, toDate } = getMonthDateRange(periodMonth);
     const pMap = computePartnerBalances(fromDate, toDate, openingBalances, allJournalEntries, suppliers);
-    return suppliers.map((s) => {
-      const key = s.tax_code || s.partner_code || s.partner_name || s.full_name || s.company_name;
+    const mergedMap = new Map();
+    const cleanTaxKey = (v) => String(v || '').trim().replace(/[\s.-]+/g, '').toUpperCase();
+
+    suppliers.forEach((s) => {
+      const k = cleanTaxKey(s.tax_code) || String(s.partner_code || s.id || '').toUpperCase();
+      if (!k) return;
+      mergedMap.set(k, s);
+    });
+
+    (Array.isArray(openingBalances?.partners) ? openingBalances.partners : []).forEach((row) => {
+      if (!row) return;
+      const pType = String(row.partner_type || row.role || '').toUpperCase();
+      const acc = String(row.account_code || '').trim();
+      if (!(pType === 'SUPPLIER' || acc.startsWith('331'))) return;
+      const k = cleanTaxKey(row.tax_code) || String(row.partner_code || row.partner_id || row.id || '').toUpperCase();
+      if (!k || mergedMap.has(k)) return;
+      mergedMap.set(k, {
+        id: row.partner_id || row.id || k,
+        partner_code: row.partner_code || row.tax_code || k,
+        partner_name: row.partner_name || row.name || k,
+        tax_code: row.tax_code || '',
+        opening_credit_331: Number(row.opening_credit || 0) - Number(row.opening_debit || 0),
+      });
+    });
+
+    const ledgerList = Object.values(pMap || {});
+    return Array.from(mergedMap.values()).map((s) => {
+      const sTax = cleanTaxKey(s.tax_code);
+      const sCode = String(s.partner_code || '').trim().toUpperCase();
       const resolvedName = s.partner_name || s.full_name || s.company_name || s.short_name || '';
-      const b = pMap[key] || pMap[resolvedName] || pMap[s.full_name] || pMap[s.company_name] || Object.values(pMap).find(
-        (x) => (x.tax_code && x.tax_code === s.tax_code) || x.partner_name === resolvedName
-      );
+      const b = ledgerList.find((x) => {
+        const xTax = cleanTaxKey(x.tax_code);
+        if (sTax.length >= 9 && xTax.length >= 9 && xTax === sTax) return true;
+        if (sCode && String(x.partner_code || '').trim().toUpperCase() === sCode) return true;
+        if (resolvedName && String(x.name || '').trim().toLowerCase() === resolvedName.toLowerCase()) return true;
+        return false;
+      });
       const openCredit = Number(b?.ap_open_credit ?? s.opening_credit_331 ?? 0) - Number(b?.ap_open_debit ?? 0);
       const periodCr = Number(b?.ap_period_credit ?? 0);
       const periodDr = Number(b?.ap_period_debit ?? 0);

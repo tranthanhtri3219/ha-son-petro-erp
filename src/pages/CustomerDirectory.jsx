@@ -13,6 +13,12 @@ import {
 import { formatMaskedField } from '../utils/piiMasking';
 import { filterByStationScope, getAllowedStations } from '../utils/appSafetyGuards';
 import ExcelImportExportBar from '../components/ExcelImportExportBar';
+import {
+  normalizeTaxCodeDisplay,
+  normalizeTaxCodeKey,
+  isValidTaxCodeForPartnerCode,
+  resolveCanonicalPartnerCode,
+} from '../utils/partnerCodeNormalizer';
 
 const formatMoney = (num) => {
   if (num === null || num === undefined || Number.isNaN(Number(num))) return 'Chưa có dữ liệu';
@@ -35,6 +41,7 @@ export default function CustomerDirectory({ searchQuery = '' }) {
     createCreditCustomer,
     updateCreditCustomer,
     deleteCreditCustomer,
+    migrateAllPartnerCodesToTaxCode,
     logAuditEvent,
   } = useData();
 
@@ -61,6 +68,8 @@ export default function CustomerDirectory({ searchQuery = '' }) {
   const [deleteError, setDeleteError] = useState('');
   const [formError, setFormError] = useState('');
   const [notice, setNotice] = useState({ tone: '', text: '' });
+  const [showSyncMstModal, setShowSyncMstModal] = useState(false);
+  const [isSyncingMst, setIsSyncingMst] = useState(false);
 
   const initialForm = {
     partner_type: 'CUSTOMER',
@@ -184,22 +193,68 @@ export default function CustomerDirectory({ searchQuery = '' }) {
   const handleFormSubmit = async (e) => {
     e.preventDefault();
     setFormError('');
-    if (!formData.company_name.trim() || !formData.customer_code.trim()) {
-      setFormError('Vui lòng nhập đầy đủ mã khách hàng và tên doanh nghiệp.');
+    const cleanTax = normalizeTaxCodeDisplay(formData.tax_code || '');
+    const canonicalCode = resolveCanonicalPartnerCode({
+      tax_code: cleanTax,
+      fallback_code: formData.customer_code,
+      is_retail_pool: editingCustomer?.customer_code === 'KH-LE',
+    });
+    if (!formData.company_name.trim() || !canonicalCode) {
+      setFormError('Vui lòng nhập đầy đủ mã đối tác (hoặc MST) và tên doanh nghiệp.');
       return;
     }
 
+    const submitPayload = {
+      ...formData,
+      tax_code: cleanTax,
+      customer_code: canonicalCode,
+    };
+
     try {
       if (editingCustomer) {
-        await updateCreditCustomer(editingCustomer.id, formData);
-        showNotice('ok', `Đã cập nhật và lưu Supabase hồ sơ khách hàng ${formData.customer_code}.`);
+        await updateCreditCustomer(editingCustomer.id, submitPayload);
+        showNotice('ok', `Đã cập nhật và lưu Supabase hồ sơ ${canonicalCode}.`);
       } else {
-        await createCreditCustomer(formData);
-        showNotice('ok', `Đã thêm mới và lưu Supabase hồ sơ khách hàng ${formData.customer_code}.`);
+        await createCreditCustomer(submitPayload);
+        showNotice('ok', `Đã thêm mới và lưu Supabase hồ sơ ${canonicalCode}.`);
       }
       setShowModal(false);
     } catch (err) {
-      setFormError(err?.message || 'Không thể lưu hồ sơ khách hàng lên Supabase.');
+      setFormError(err?.message || 'Không thể lưu hồ sơ lên Supabase.');
+    }
+  };
+
+  const pendingMstSyncCount = useMemo(() => {
+    return unifiedDirectory.filter((c) => {
+      if (!c || c.is_retail_pool || c.customer_code === 'KH-LE') return false;
+      const cleanTax = normalizeTaxCodeDisplay(c.tax_code || '');
+      if (!isValidTaxCodeForPartnerCode(cleanTax)) return false;
+      return String(c.customer_code || '').trim().toUpperCase() !== cleanTax;
+    }).length;
+  }, [unifiedDirectory]);
+
+  const handleConfirmSyncCodesToMst = async () => {
+    if (typeof migrateAllPartnerCodesToTaxCode !== 'function') return;
+    setIsSyncingMst(true);
+    try {
+      const res = await migrateAllPartnerCodesToTaxCode();
+      setShowSyncMstModal(false);
+      if (res?.errors?.length > 0) {
+        showNotice(
+          'flame',
+          `Đã đồng bộ ${res.updatedPartners} đối tác & ${res.updatedCustomers} KH sang MST. Còn ${res.errors.length} lỗi: ${res.errors[0]}`
+        );
+      } else {
+        showNotice(
+          'ok',
+          `Đã chuyển toàn bộ mã sang MST trên Supabase (${res.updatedPartners || 0} đối tác, ${res.updatedCustomers || 0} KH B2B, ${res.updatedOpeningCount || 0} dòng số dư ĐK).`
+        );
+      }
+    } catch (err) {
+      setShowSyncMstModal(false);
+      showNotice('flame', err?.message || 'Không thể đồng bộ mã sang MST.');
+    } finally {
+      setIsSyncingMst(false);
     }
   };
 
@@ -455,16 +510,15 @@ export default function CustomerDirectory({ searchQuery = '' }) {
                     let supplierCount = 0;
                     const existingKeys = new Set(
                       [...(unifiedDirectory || []), ...(partners || [])]
-                        .flatMap((c) => [c.tax_code, c.customer_code, c.partner_code])
+                        .flatMap((c) => [normalizeTaxCodeKey(c.tax_code), c.customer_code, c.partner_code])
                         .filter(Boolean)
                         .map((k) => String(k).trim().toUpperCase())
                     );
                     let autoSeq = (unifiedDirectory || []).length + 1;
                     const generateUniqueCode = (prefix, mstVal) => {
-                      if (mstVal) {
-                        const cleanMst = mstVal.replace(/[^0-9A-Z]/gi, '').slice(-6);
-                        const candidate = `${prefix}-${cleanMst}`;
-                        if (cleanMst && !existingKeys.has(candidate.toUpperCase())) return candidate.toUpperCase();
+                      const cleanMst = normalizeTaxCodeDisplay(mstVal);
+                      if (isValidTaxCodeForPartnerCode(cleanMst) && !existingKeys.has(cleanMst)) {
+                        return cleanMst;
                       }
                       while (true) {
                         const candidate = `${prefix}-${String(autoSeq).padStart(3, '0')}`;
@@ -476,18 +530,21 @@ export default function CustomerDirectory({ searchQuery = '' }) {
                     const failedRows = [];
                     for (let idx = 0; idx < validRows.length; idx += 1) {
                       const r = validRows[idx];
-                      const mst = String(r.tax_code || '').trim();
+                      const mst = normalizeTaxCodeDisplay(r.tax_code || '');
+                      const mstKey = normalizeTaxCodeKey(mst);
                       const partnerType = String(r.partner_type || 'CUSTOMER').trim().toUpperCase();
                       const rawCode = String(r.code || '').trim().toUpperCase();
-                      if ((mst && existingKeys.has(mst.toUpperCase())) || (rawCode && existingKeys.has(rawCode))) {
+                      if ((mstKey && existingKeys.has(mstKey)) || (rawCode && existingKeys.has(rawCode))) {
                         continue;
                       }
-                      const finalCode =
-                        rawCode ||
-                        generateUniqueCode(
-                          partnerType === 'SUPPLIER' ? 'NCC' : partnerType === 'BOTH' ? 'DT' : 'KH-B2B',
-                          mst
-                        );
+                      // Ưu tiên lấy MST làm Mã KH / Mã NCC duy nhất
+                      const finalCode = isValidTaxCodeForPartnerCode(mst)
+                        ? mst
+                        : rawCode ||
+                          generateUniqueCode(
+                            partnerType === 'SUPPLIER' ? 'NCC' : partnerType === 'BOTH' ? 'DT' : 'KH-B2B',
+                            mst
+                          );
                       const matchedSt = (stations || []).find(
                         (s) =>
                           String(s.station_code || s.code || '').toUpperCase() ===
@@ -507,7 +564,7 @@ export default function CustomerDirectory({ searchQuery = '' }) {
                           station_id: matchedSt?.id || (allowedStations?.length === 1 ? allowedStations[0].id : null),
                           partner_type: partnerType,
                         });
-                        if (mst) existingKeys.add(mst.toUpperCase());
+                        if (mstKey) existingKeys.add(mstKey);
                         existingKeys.add(finalCode.toUpperCase());
                         count += 1;
                         if (partnerType === 'SUPPLIER') supplierCount += 1;
@@ -532,6 +589,22 @@ export default function CustomerDirectory({ searchQuery = '' }) {
             }
             onNotify={({ type, text }) => showNotice(type === 'error' ? 'flame' : 'ok', text)}
           />
+          {canViewSuppliers && (
+            <Button
+              variant="secondary"
+              size="md"
+              icon="ph-arrows-clockwise"
+              onClick={() => setShowSyncMstModal(true)}
+              title="Đổi toàn bộ mã KH-xxx / DT-xxx / NCC-xxx hiện có sang Mã số thuế (MST) trên Supabase"
+            >
+              Đồng bộ Mã → MST
+              {pendingMstSyncCount > 0 && (
+                <span className="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-[var(--fuel-soft)] text-[var(--fuel)]">
+                  {pendingMstSyncCount}
+                </span>
+              )}
+            </Button>
+          )}
           {canEdit && (
             <Button variant="primary" size="md" icon="ph-plus" onClick={() => openCreateModal()}>
               {canViewSuppliers ? 'Thêm đối tác' : 'Thêm khách hàng'}
@@ -948,21 +1021,35 @@ export default function CustomerDirectory({ searchQuery = '' }) {
                   </div>
                 )}
                 <FieldInput
-                  label={formData.partner_type === 'SUPPLIER' ? 'Mã nhà cung cấp *' : 'Mã đối tác / khách hàng *'}
+                  label="Mã số thuế (MST — tự động làm Mã định danh)"
+                  value={formData.tax_code}
+                  onChange={(e) => {
+                    const nextTax = e.target.value;
+                    const normalizedTax = normalizeTaxCodeDisplay(nextTax);
+                    setFormData((prev) => ({
+                      ...prev,
+                      tax_code: nextTax,
+                      customer_code:
+                        editingCustomer?.customer_code === 'KH-LE'
+                          ? 'KH-LE'
+                          : isValidTaxCodeForPartnerCode(normalizedTax)
+                          ? normalizedTax
+                          : prev.customer_code,
+                    }));
+                  }}
+                  placeholder="VD: 0301234567 hoặc 0301234567-001"
+                  inputClassName="erp-mono"
+                />
+
+                <FieldInput
+                  label={formData.partner_type === 'SUPPLIER' ? 'Mã nhà cung cấp (= MST) *' : 'Mã đối tác / khách hàng (= MST) *'}
                   required
                   disabled={editingCustomer?.customer_code === 'KH-LE'}
                   value={formData.customer_code}
                   onChange={(e) =>
                     setFormData({ ...formData, customer_code: e.target.value.toUpperCase() })
                   }
-                  inputClassName="erp-mono"
-                />
-
-                <FieldInput
-                  label="Mã số thuế (MST)"
-                  value={formData.tax_code}
-                  onChange={(e) => setFormData({ ...formData, tax_code: e.target.value })}
-                  placeholder="0300... hoặc 031..."
+                  placeholder="Tự điền theo MST (hoặc KH-xxx nếu cá nhân)"
                   inputClassName="erp-mono"
                 />
 
@@ -1146,6 +1233,44 @@ export default function CustomerDirectory({ searchQuery = '' }) {
               </Button>
               <Button variant="danger" size="lg" onClick={handleConfirmDelete}>
                 Xác nhận xóa
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal xác nhận chuẩn hóa hàng loạt Mã KH & NCC -> MST trên Supabase */}
+      {showSyncMstModal && (
+        <div className="fixed inset-0 z-50 bg-[#12232B]/40 flex items-center justify-center p-4">
+          <div className="bg-[var(--surface)] rounded-[var(--radius-md)] max-w-lg w-full border border-[var(--line)] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[var(--line)] flex items-center justify-between">
+              <h3 className="erp-card-title">Chuẩn hóa toàn bộ Mã KH & NCC → MST</h3>
+              <button
+                type="button"
+                disabled={isSyncingMst}
+                onClick={() => setShowSyncMstModal(false)}
+                aria-label="Đóng hộp thoại đồng bộ MST"
+                className="w-8 h-8 rounded-[var(--radius-md)] text-[var(--mute)] hover:text-[var(--ink)] flex items-center justify-center cursor-pointer"
+              >
+                <i className="ph ph-x text-[16px] leading-none" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-[13px] text-[var(--ink)]">
+              <p>
+                Hệ thống sẽ tự động cập nhật mã định danh (<span className="erp-mono">KH-xxx / DT-xxx / NCC-xxx</span>) của toàn bộ Khách hàng B2B, Nhà cung cấp và Số dư Công nợ đầu kỳ trên Supabase thành đúng <strong>Mã số thuế (MST)</strong>.
+              </p>
+              <div className="p-3 rounded-[var(--radius-md)] bg-[var(--surface-muted)] border border-[var(--line)] space-y-1 text-[12px] text-[var(--ink-2)]">
+                <div>• Hồ sơ cần chuẩn hóa hiện phát hiện: <strong className="erp-mono text-[var(--ink)]">{pendingMstSyncCount}</strong> hồ sơ có MST hợp lệ.</div>
+                <div>• Giữ nguyên tuyệt đối <span className="erp-mono font-semibold">KH-LE</span> (Khách bán lẻ hệ thống) và các khách cá nhân chưa có MST.</div>
+                <div>• Không làm mất hay gãy liên kết hóa đơn, chốt ca, số dư công nợ (do DB liên kết bằng khóa ngoại UUID).</div>
+              </div>
+            </div>
+            <div className="px-4 py-3 bg-[var(--surface-muted)] border-t border-[var(--line)] flex items-center justify-end gap-2">
+              <Button variant="secondary" size="md" disabled={isSyncingMst} onClick={() => setShowSyncMstModal(false)}>
+                Hủy
+              </Button>
+              <Button variant="primary" size="md" icon="ph-arrows-clockwise" disabled={isSyncingMst} onClick={handleConfirmSyncCodesToMst}>
+                {isSyncingMst ? 'Đang đồng bộ Supabase...' : 'Thực hiện đồng bộ MST'}
               </Button>
             </div>
           </div>

@@ -126,7 +126,13 @@ import {
   saveB2bCustomerWithPartnerRemote,
   deleteOrArchiveB2bCustomerRemote,
   deleteOrArchivePartnerRemote,
+  migratePartnerCodesToTaxCodeRemote,
 } from '../services/b2bCreditService';
+import {
+  normalizeTaxCodeDisplay,
+  resolveCanonicalPartnerCode,
+  isValidTaxCodeForPartnerCode,
+} from '../utils/partnerCodeNormalizer';
 import {
   subscribeGdtInvoicesRealtime,
 } from '../services/gdtInvoiceService';
@@ -6602,9 +6608,15 @@ export function DataProvider({ children }) {
         const hasSupplier = existing.is_supplier || existing.partner_type === 'SUPPLIER' || existing.partner_type === 'BOTH' || isIncomingSupplier;
         const newType = (hasCustomer && hasSupplier) ? 'BOTH' : (hasSupplier ? 'SUPPLIER' : 'CUSTOMER');
 
+        const canonicalCode = resolveCanonicalPartnerCode({
+          tax_code: cleanTax || existing.tax_code,
+          fallback_code: existing.partner_code,
+          is_retail_pool: existing.partner_code === 'KH-LE',
+        });
         const updated = {
           ...existing,
-          tax_code: cleanTax || existing.tax_code,
+          partner_code: canonicalCode || existing.partner_code,
+          tax_code: normalizeTaxCodeDisplay(cleanTax || existing.tax_code) || existing.tax_code,
           full_name: partnerName || existing.full_name || existing.company_name,
           company_name: partnerName || existing.company_name || existing.full_name,
           short_name: existing.short_name || generateShortPartnerName(partnerName || existing.full_name),
@@ -6622,14 +6634,18 @@ export function DataProvider({ children }) {
         const pType = (isIncomingCustomer && isIncomingSupplier) ? 'BOTH' : (isIncomingSupplier ? 'SUPPLIER' : 'CUSTOMER');
         const prefix = pType === 'BOTH' ? 'DT' : (pType === 'SUPPLIER' ? 'NCC' : 'KH');
         const codeSuffix = cleanTax ? cleanTax.slice(-4) : String(Date.now()).slice(-4);
-        const autoCode = rawInfo.partner_code || rawInfo.customer_code || `${prefix}-${codeSuffix}`;
+        const displayTax = normalizeTaxCodeDisplay(cleanTax);
+        const autoCode = resolveCanonicalPartnerCode({
+          tax_code: displayTax,
+          fallback_code: rawInfo.partner_code || rawInfo.customer_code || `${prefix}-${codeSuffix}`,
+        });
         const newPartner = {
           id: Date.now() + Math.floor(Math.random() * 1000),
           partner_code: autoCode,
           short_name: rawInfo.short_name || generateShortPartnerName(partnerName),
           full_name: partnerName,
           company_name: partnerName,
-          tax_code: cleanTax,
+          tax_code: displayTax || cleanTax,
           partner_type: pType,
           is_customer: isIncomingCustomer,
           is_supplier: isIncomingSupplier,
@@ -6952,13 +6968,20 @@ export function DataProvider({ children }) {
   const createCreditCustomer = async (payload) => {
     const stObj = stations.find((s) => sameStationId(s.id, payload.station_id));
     const partnerType = String(payload.partner_type || 'CUSTOMER').trim().toUpperCase();
-    const resolvedCode =
+    const cleanTax = normalizeTaxCodeDisplay(payload.tax_code || '');
+    const rawCode =
       String(payload.customer_code || payload.partner_code || '').trim().toUpperCase() ||
       `KH-B2B-${Date.now().toString().slice(-6)}`;
+    const resolvedCode = resolveCanonicalPartnerCode({
+      tax_code: cleanTax,
+      fallback_code: rawCode,
+      is_retail_pool: Boolean(payload.is_retail_pool) || rawCode === 'KH-LE',
+    });
 
     if (isSupabaseMode()) {
       const { customer, partner } = await saveB2bCustomerWithPartnerRemote({
         ...payload,
+        tax_code: cleanTax || payload.tax_code || '',
         company_id: userProfile?.company_id,
         station_id: stObj ? stObj.id : payload.station_id || null,
         customer_code: resolvedCode,
@@ -7031,14 +7054,24 @@ export function DataProvider({ children }) {
         .trim()
         .toUpperCase();
 
+      const cleanTax = normalizeTaxCodeDisplay(
+        payload.tax_code !== undefined ? payload.tax_code : (existing?.tax_code || existingPartner?.tax_code || '')
+      );
+      const nextCanonicalCode = resolveCanonicalPartnerCode({
+        tax_code: cleanTax,
+        fallback_code: payload.customer_code || existing?.customer_code || existingPartner?.partner_code,
+        is_retail_pool: existing?.customer_code === 'KH-LE',
+      });
+
       const { customer, partner } = await saveB2bCustomerWithPartnerRemote({
         ...(existing || existingPartner || {}),
         ...payload,
+        tax_code: cleanTax || '',
         id: existing ? existing.id : undefined,
         partner_id: existing?.partner_id || existingPartner?.id || payload.partner_id || null,
         company_id: userProfile?.company_id,
         station_id: payload.station_id !== undefined ? (stObj ? stObj.id : null) : (existing?.station_id || existingPartner?.station_id || null),
-        customer_code: existing?.customer_code === 'KH-LE' ? 'KH-LE' : (payload.customer_code || existing?.customer_code || existingPartner?.partner_code),
+        customer_code: nextCanonicalCode,
         partner_type: targetPartnerType,
       });
       if (partner) {
@@ -7199,7 +7232,71 @@ export function DataProvider({ children }) {
     await createShiftLog(payload);
   };
 
-  // createTankLog & createTankerReceipt được ủy quyền qua createStationOperationsActions (stationCashRequestService.js)
+  const migrateAllPartnerCodesToTaxCode = async () => {
+    if (isSupabaseMode()) {
+      const res = await migratePartnerCodesToTaxCodeRemote({
+        companyId: userProfile?.company_id,
+        openingBalances,
+      });
+      if (res.updatedOpeningPartners && userProfile?.company_id) {
+        const nextOb = {
+          ...openingBalances,
+          partners: res.updatedOpeningPartners,
+        };
+        setRawOpeningBalances(nextOb);
+        await patchSystemConfigExtraRemote({
+          companyId: userProfile.company_id,
+          patch: { opening_balances: nextOb },
+          userId: userProfile?.id || null,
+        });
+      }
+      await refreshAccountingPeriod({ silent: true });
+      logAuditEvent({
+        action: 'MIGRATE_PARTNER_CODES_TO_TAX_CODE',
+        action_name: 'Chuẩn hóa toàn bộ Mã KH & NCC sang Mã số thuế (MST)',
+        module: 'CUSTOMER_DIRECTORY',
+        actor: userProfile?.full_name || 'Kế toán trưởng',
+        details: `Cập nhật ${res.updatedPartners} đối tác (partners), ${res.updatedCustomers} KH B2B (b2b_customers), ${res.updatedOpeningCount} dòng công nợ ĐK sang MST.`,
+      });
+      return res;
+    }
+
+    let updatedCustomers = 0;
+    let updatedPartners = 0;
+    let updatedOpeningCount = 0;
+    setRawCustomers((prev) =>
+      (Array.isArray(prev) ? prev : []).map((c) => {
+        if (!c || c.is_retail_pool || c.customer_code === 'KH-LE') return c;
+        const cleanTax = normalizeTaxCodeDisplay(c.tax_code || '');
+        if (!isValidTaxCodeForPartnerCode(cleanTax) || c.customer_code === cleanTax) return c;
+        updatedCustomers += 1;
+        return { ...c, customer_code: cleanTax, tax_code: cleanTax };
+      })
+    );
+    setPartners((prev) =>
+      (Array.isArray(prev) ? prev : []).map((p) => {
+        if (!p || p.partner_code === 'KH-LE') return p;
+        const cleanTax = normalizeTaxCodeDisplay(p.tax_code || '');
+        if (!isValidTaxCodeForPartnerCode(cleanTax) || p.partner_code === cleanTax) return p;
+        updatedPartners += 1;
+        return { ...p, partner_code: cleanTax, tax_code: cleanTax };
+      })
+    );
+    if (Array.isArray(openingBalances?.partners)) {
+      const nextPartnersOb = openingBalances.partners.map((row) => {
+        const cleanTax = normalizeTaxCodeDisplay(row?.tax_code || '');
+        if (!isValidTaxCodeForPartnerCode(cleanTax)) return row;
+        if (row.partner_code === cleanTax && row.partner_id === cleanTax) return row;
+        updatedOpeningCount += 1;
+        return { ...row, tax_code: cleanTax, partner_code: cleanTax, partner_id: cleanTax };
+      });
+      setRawOpeningBalances({ ...openingBalances, partners: nextPartnersOb });
+    }
+    return { ok: true, updatedPartners, updatedCustomers, updatedOpeningCount, errors: [] };
+  };
+
+  // createCreditCustomer, updateCreditCustomer above — export migrateAllPartnerCodesToTaxCode in Provider
+  const createTankLogPlaceholder = null; void createTankLogPlaceholder;
 
   const importLubeStock = async ({ lube_id, add_qty }) => {
     const qty = Number(add_qty || 0);
@@ -7996,6 +8093,7 @@ export function DataProvider({ children }) {
         loadMoreCashAndRequests,
         createCreditCustomer,
         updateCreditCustomer,
+        migrateAllPartnerCodesToTaxCode,
         deleteCreditCustomer,
         restoreCreditCustomer,
         recordCreditTransaction,

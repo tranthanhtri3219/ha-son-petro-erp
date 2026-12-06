@@ -1661,6 +1661,7 @@ export default function GeneralAccounting({ setActiveTab }) {
             newPartners.push({
               id: `pt-imp-${idx + 1}`,
               partner_type: pType,
+              partner_code: taxCode || `pt-${idx + 1}`,
               partner_id: taxCode || `pt-${idx + 1}`,
               partner_name: pName,
               tax_code: taxCode,

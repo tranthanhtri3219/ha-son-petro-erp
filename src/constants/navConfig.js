@@ -99,7 +99,7 @@ export const NAV_GROUPS = [
       },
       {
         id: 'credits',
-        label: 'Công nợ B2B',
+        label: 'Công nợ KH & NCC',
         icon: 'ph-credit-card',
         roles: ['DIRECTOR', 'ACCOUNTANT', 'SALES', 'STATION_MGR'],
         badgeKey: 'overLimitCount',

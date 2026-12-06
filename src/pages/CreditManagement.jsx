@@ -14,6 +14,8 @@ import {
 import { computePartnerBalances } from '../utils/periodBalanceEngine';
 import { filterByStationScope, getAllowedStations } from '../utils/appSafetyGuards';
 import { formatMaskedField } from '../utils/piiMasking';
+import SupplierDebtTab from '../components/SupplierDebtTab';
+import { normalizeTaxCodeDisplay, isValidTaxCodeForPartnerCode } from '../utils/partnerCodeNormalizer';
 
 const FUEL_SHORT = {
   RON95_III: 'Xăng RON 95 / E10',
@@ -68,6 +70,7 @@ export default function CreditManagement({ searchQuery = '' }) {
 
   const roleCode = String(userProfile?.role_code || 'GUEST').toUpperCase();
   const canManageLimit = ['DIRECTOR', 'ACCOUNTANT'].includes(roleCode);
+  const canViewSupplierDebt = canManageLimit;
   const canCreateCustomer = canManageLimit || roleCode === 'SALES';
   const canCollectDebt = roleCode !== 'STATION_MGR';
 
@@ -799,39 +802,47 @@ export default function CreditManagement({ searchQuery = '' }) {
       {/* Tiêu đề màn hình + tối đa 1 nút chính --teal */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="erp-page-title">Công nợ B2B</h1>
+          <h1 className="erp-page-title">
+            {canViewSupplierDebt ? 'Công nợ KH & NCC' : 'Công nợ B2B'}
+          </h1>
           <p className="text-[13px] leading-5 text-[var(--mute)]">
-            Số dư phải thu 131 đã ghi sổ, tỷ lệ sử dụng hạn mức và tuổi nợ
+            {canViewSupplierDebt
+              ? 'Số dư phải thu khách hàng (131), phải trả nhà cung cấp (331) và bù trừ công nợ theo MST'
+              : 'Số dư phải thu 131 đã ghi sổ, tỷ lệ sử dụng hạn mức và tuổi nợ'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Button
-            variant="secondary"
-            size="md"
-            icon="ph-printer"
-            onClick={() => setSubTab('RECONCILIATION_PRINT')}
-          >
-            Xuất đối chiếu
-          </Button>
-          {canCreateCustomer && (
-            <Button
-              variant="secondary"
-              size="md"
-              icon="ph-plus"
-              onClick={() => setShowAddCustomerModal(true)}
-            >
-              Thêm hợp đồng
-            </Button>
+          {subTab !== 'SUPPLIERS_331' && (
+            <>
+              <Button
+                variant="secondary"
+                size="md"
+                icon="ph-printer"
+                onClick={() => setSubTab('RECONCILIATION_PRINT')}
+              >
+                Xuất đối chiếu
+              </Button>
+              {canCreateCustomer && (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  icon="ph-plus"
+                  onClick={() => setShowAddCustomerModal(true)}
+                >
+                  Thêm hợp đồng
+                </Button>
+              )}
+              <Button
+                variant="primary"
+                size="md"
+                icon="ph-hand-coins"
+                onClick={handleOpenQuickPayment}
+              >
+                {canCollectDebt ? 'Ghi nhận thu nợ' : 'Ghi phiếu lấy hàng'}
+              </Button>
+            </>
           )}
-          <Button
-            variant="primary"
-            size="md"
-            icon="ph-hand-coins"
-            onClick={handleOpenQuickPayment}
-          >
-            {canCollectDebt ? 'Ghi nhận thu nợ' : 'Ghi phiếu lấy hàng'}
-          </Button>
         </div>
       </div>
 
@@ -850,7 +861,8 @@ export default function CreditManagement({ searchQuery = '' }) {
         </div>
       )}
 
-      {/* 4 Thẻ KPI chuẩn Industrial Minimalism */}
+      {/* 4 Thẻ KPI chuẩn Industrial Minimalism (ẩn khi đang xem Tab 331 vì Tab 331 có 4 thẻ KPI riêng) */}
+      {subTab !== 'SUPPLIERS_331' && (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-[16px]">
         <div className="min-h-[96px] p-[16px] bg-[var(--surface)] border border-[var(--line)] rounded-[var(--radius-md)] flex flex-col justify-between gap-1.5">
           <span className="text-[11px] font-semibold leading-4 text-[var(--mute)]">
@@ -916,15 +928,21 @@ export default function CreditManagement({ searchQuery = '' }) {
           </span>
         </div>
       </div>
+      )}
 
       {/* Thanh chuyển phân hệ con phẳng */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--line)] pb-2">
         {[
-          { id: 'CONTRACTS', label: 'Hạn mức & tuổi nợ', icon: 'ph-credit-card' },
+          { id: 'CONTRACTS', label: 'Công nợ KH (131)', icon: 'ph-credit-card' },
+          ...(canViewSupplierDebt
+            ? [{ id: 'SUPPLIERS_331', label: 'Công nợ NCC (331)', icon: 'ph-buildings' }]
+            : []),
           { id: 'CUSTOMER_LEDGER', label: 'Sổ chi tiết 131', icon: 'ph-notebook' },
           { id: 'RECONCILIATION_PRINT', label: 'Đối chiếu A4', icon: 'ph-printer' },
           { id: 'VOLUME_DISCOUNT_5211', label: 'Chiết khấu 5211', icon: 'ph-percent' },
-          { id: 'PARTNERS', label: 'Bù trừ 131/331', icon: 'ph-arrows-left-right' },
+          ...(canViewSupplierDebt
+            ? [{ id: 'PARTNERS', label: 'Bù trừ 131/331', icon: 'ph-arrows-left-right' }]
+            : []),
         ].map((tab) => {
           const active = subTab === tab.id;
           return (
@@ -944,6 +962,14 @@ export default function CreditManagement({ searchQuery = '' }) {
           );
         })}
       </div>
+
+      {/* TAB CÔNG NỢ NHÀ CUNG CẤP (TK 331) - CHỈ GIÁM ĐỐC & KẾ TOÁN */}
+      {subTab === 'SUPPLIERS_331' && canViewSupplierDebt && (
+        <SupplierDebtTab
+          partnerBalancesMap={partnerBalances131}
+          onNotify={showNotice}
+        />
+      )}
 
       {/* TAB CHÍNH: BẢNG CÔNG NỢ B2B ĐÚNG 7 CỘT */}
       {subTab === 'CONTRACTS' && (
@@ -1650,9 +1676,19 @@ export default function CreditManagement({ searchQuery = '' }) {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <FieldInput
-                  label="Mã số thuế"
+                  label="Mã số thuế (tự lấy làm Mã KH)"
                   value={custForm.tax_code}
-                  onChange={(e) => setCustForm({ ...custForm, tax_code: e.target.value })}
+                  onChange={(e) => {
+                    const nextTax = e.target.value;
+                    const normalizedTax = normalizeTaxCodeDisplay(nextTax);
+                    setCustForm((prev) => ({
+                      ...prev,
+                      tax_code: nextTax,
+                      customer_code: isValidTaxCodeForPartnerCode(normalizedTax)
+                        ? normalizedTax
+                        : prev.customer_code,
+                    }));
+                  }}
                   inputClassName="erp-mono"
                 />
                 <div className="space-y-1">

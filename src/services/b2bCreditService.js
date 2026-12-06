@@ -12,6 +12,13 @@ import {
   getPaginationRange,
   invalidateCachePrefix,
 } from './serviceUtils.js';
+import {
+  RETAIL_POOL_CODE,
+  normalizeTaxCodeDisplay,
+  normalizeTaxCodeKey,
+  isValidTaxCodeForPartnerCode,
+  resolveCanonicalPartnerCode,
+} from '../utils/partnerCodeNormalizer.js';
 
 const B2B_CACHE_PREFIX = 'b2b_acct:';
 
@@ -233,9 +240,15 @@ export const upsertPartnerRemote = async (payload = {}) => {
   const partnerType = ['CUSTOMER', 'SUPPLIER', 'BOTH'].includes(partnerTypeRaw)
     ? partnerTypeRaw
     : 'CUSTOMER';
-  const partnerCode = String(payload.partner_code || payload.customer_code || payload.code || '')
+  const cleanTax = normalizeTaxCodeDisplay(payload.tax_code || '');
+  const rawFallbackCode = String(payload.partner_code || payload.customer_code || payload.code || '')
     .trim()
     .toUpperCase();
+  const partnerCode = resolveCanonicalPartnerCode({
+    tax_code: cleanTax,
+    fallback_code: rawFallbackCode,
+    is_retail_pool: Boolean(payload.is_retail_pool) || rawFallbackCode === RETAIL_POOL_CODE,
+  });
   const partnerName = String(payload.partner_name || payload.company_name || payload.name || '').trim();
   if (!partnerCode || !partnerName) {
     throw new Error('Thiếu mã đối tác hoặc tên doanh nghiệp.');
@@ -249,7 +262,7 @@ export const upsertPartnerRemote = async (payload = {}) => {
     partner_code: partnerCode,
     partner_name: partnerName,
     short_name: payload.short_name || null,
-    tax_code: String(payload.tax_code || '').trim() || null,
+    tax_code: cleanTax || null,
     partner_type: partnerType,
     is_customer: partnerType === 'CUSTOMER' || partnerType === 'BOTH' || Boolean(payload.is_customer),
     is_supplier: partnerType === 'SUPPLIER' || partnerType === 'BOTH' || Boolean(payload.is_supplier),
@@ -264,7 +277,18 @@ export const upsertPartnerRemote = async (payload = {}) => {
     is_active: payload.is_active !== false,
   };
 
-  const existingId = toValidUuidOrNull(payload.partner_id || payload.id);
+  let existingId = toValidUuidOrNull(payload.partner_id || payload.id);
+  if (!existingId && cleanTax) {
+    const { data: matchedByTax } = await supabase
+      .from('partners')
+      .select('id')
+      .eq('company_id', companyId)
+      .eq('tax_code', cleanTax)
+      .limit(1)
+      .maybeSingle();
+    if (matchedByTax?.id) existingId = matchedByTax.id;
+  }
+
   const query = existingId
     ? supabase
         .from('partners')
@@ -293,13 +317,20 @@ export const upsertB2bCustomerRemote = async (payload) => {
   const companyId = toValidUuidOrNull(payload.company_id);
   if (!companyId) throw new Error('Thiếu company_id hợp lệ để lưu khách hàng B2B.');
   const platesArr = parseVehiclePlatesArray(payload.vehicle_plates ?? payload.allowed_plates);
+  const cleanTax = normalizeTaxCodeDisplay(payload.tax_code || '');
+  const rawFallbackCode = String(payload.customer_code || '').trim().toUpperCase();
+  const canonicalCode = resolveCanonicalPartnerCode({
+    tax_code: cleanTax,
+    fallback_code: rawFallbackCode,
+    is_retail_pool: Boolean(payload.is_retail_pool) || rawFallbackCode === RETAIL_POOL_CODE,
+  });
   const row = {
     company_id: companyId,
     station_id: toValidUuidOrNull(payload.station_id),
     partner_id: toValidUuidOrNull(payload.partner_id),
-    customer_code: String(payload.customer_code || '').trim().toUpperCase(),
+    customer_code: canonicalCode,
     customer_name: String(payload.customer_name || payload.company_name || '').trim(),
-    tax_code: String(payload.tax_code || '').trim() || null,
+    tax_code: cleanTax || null,
     credit_limit: Number(payload.credit_limit || 0),
     payment_term_days: Math.max(0, Number(payload.payment_term_days || 15)),
     opening_balance: Number(payload.opening_balance ?? payload.opening_debt ?? 0),
@@ -311,7 +342,18 @@ export const upsertB2bCustomerRemote = async (payload) => {
     contract_no: payload.contract_no || null,
   };
 
-  const existingId = toValidUuidOrNull(payload.id);
+  let existingId = toValidUuidOrNull(payload.id);
+  if (!existingId && cleanTax) {
+    const { data: matchedByTax } = await supabase
+      .from('b2b_customers')
+      .select('id')
+      .eq('company_id', companyId)
+      .eq('tax_code', cleanTax)
+      .limit(1)
+      .maybeSingle();
+    if (matchedByTax?.id) existingId = matchedByTax.id;
+  }
+
   const query = existingId
     ? supabase
         .from('b2b_customers')
@@ -329,6 +371,161 @@ export const upsertB2bCustomerRemote = async (payload) => {
   const { data, error } = await query;
   if (error) throw new Error(`Không thể lưu khách hàng "${row.customer_code}" vào Supabase (b2b_customers): ${error.message}`);
   return normalizeB2bCustomerRow(data);
+};
+
+/**
+ * Chuẩn hóa hàng loạt Mã KH & Mã NCC hiện có trên Supabase -> Mã số thuế (MST).
+ * - Giữ nguyên KH-LE và các đối tác không có MST hợp lệ.
+ * - Khóa ngoại bảng khác dùng UUID `id` nên đổi mã `partner_code` / `customer_code` 100% an toàn, không gãy liên kết.
+ * - Tự tránh đụng độ UNIQUE (company_id, partner_code/customer_code) nếu 2 dòng có cùng MST.
+ */
+export const migratePartnerCodesToTaxCodeRemote = async ({
+  companyId,
+  openingBalances = null,
+} = {}) => {
+  const safeCompanyId = toValidUuidOrNull(companyId);
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase || !safeCompanyId) {
+    throw new Error('Cần kết nối Supabase với tài khoản doanh nghiệp hợp lệ để đồng bộ mã.');
+  }
+
+  const [{ data: partnerRows, error: pErr }, { data: customerRows, error: cErr }] = await Promise.all([
+    supabase
+      .from('partners')
+      .select('id, partner_code, tax_code, partner_name')
+      .eq('company_id', safeCompanyId)
+      .order('created_at', { ascending: true })
+      .limit(2000),
+    supabase
+      .from('b2b_customers')
+      .select('id, customer_code, tax_code, customer_name')
+      .eq('company_id', safeCompanyId)
+      .order('created_at', { ascending: true })
+      .limit(2000),
+  ]);
+
+  if (pErr) throw new Error(`Không thể đọc danh sách partners: ${pErr.message}`);
+  if (cErr) throw new Error(`Không thể đọc danh sách b2b_customers: ${cErr.message}`);
+
+  const buildMigrationPlan = (rows, codeField) => {
+    const usedCodes = new Set();
+    const updates = [];
+    let skippedNoTax = 0;
+    let skippedAlreadySynced = 0;
+
+    // Ghi nhận trước các mã sẽ giữ nguyên (KH-LE, dòng không có MST hợp lệ, hoặc dòng đã dùng đúng MST)
+    (rows || []).forEach((r) => {
+      const currentCode = String(r[codeField] || '').trim().toUpperCase();
+      const cleanTax = normalizeTaxCodeDisplay(r.tax_code || '');
+      if (currentCode === RETAIL_POOL_CODE || !isValidTaxCodeForPartnerCode(cleanTax)) {
+        if (currentCode) usedCodes.add(currentCode);
+        return;
+      }
+      if (currentCode === cleanTax) {
+        usedCodes.add(currentCode);
+      }
+    });
+
+    (rows || []).forEach((r) => {
+      const currentCode = String(r[codeField] || '').trim().toUpperCase();
+      const cleanTax = normalizeTaxCodeDisplay(r.tax_code || '');
+      if (currentCode === RETAIL_POOL_CODE || !isValidTaxCodeForPartnerCode(cleanTax)) {
+        skippedNoTax += 1;
+        return;
+      }
+      if (currentCode === cleanTax && String(r.tax_code || '').trim() === cleanTax) {
+        skippedAlreadySynced += 1;
+        return;
+      }
+      let targetCode = cleanTax;
+      if (usedCodes.has(targetCode) && targetCode !== currentCode) {
+        let suffix = 2;
+        while (usedCodes.has(`${cleanTax}-${suffix}`)) {
+          suffix += 1;
+        }
+        targetCode = `${cleanTax}-${suffix}`;
+      }
+      usedCodes.add(targetCode);
+      updates.push({
+        id: r.id,
+        oldCode: currentCode,
+        newCode: targetCode,
+        cleanTax,
+      });
+    });
+
+    return { updates, skippedNoTax, skippedAlreadySynced };
+  };
+
+  const partnerPlan = buildMigrationPlan(partnerRows || [], 'partner_code');
+  const customerPlan = buildMigrationPlan(customerRows || [], 'customer_code');
+
+  const errors = [];
+  let updatedPartners = 0;
+  let updatedCustomers = 0;
+
+  for (const item of partnerPlan.updates) {
+    const { error } = await supabase
+      .from('partners')
+      .update({ partner_code: item.newCode, tax_code: item.cleanTax })
+      .eq('id', item.id)
+      .eq('company_id', safeCompanyId);
+    if (error) {
+      errors.push(`partners(${item.oldCode} -> ${item.newCode}): ${error.message}`);
+    } else {
+      updatedPartners += 1;
+    }
+  }
+
+  for (const item of customerPlan.updates) {
+    const { error } = await supabase
+      .from('b2b_customers')
+      .update({ customer_code: item.newCode, tax_code: item.cleanTax })
+      .eq('id', item.id)
+      .eq('company_id', safeCompanyId);
+    if (error) {
+      errors.push(`b2b_customers(${item.oldCode} -> ${item.newCode}): ${error.message}`);
+    } else {
+      updatedCustomers += 1;
+    }
+  }
+
+  // Chuẩn hóa luôn openingBalances.partners nếu có
+  let updatedOpeningPartners = null;
+  let updatedOpeningCount = 0;
+  if (openingBalances && Array.isArray(openingBalances.partners)) {
+    const nextOpeningPartners = openingBalances.partners.map((row) => {
+      if (!row) return row;
+      const cleanTax = normalizeTaxCodeDisplay(row.tax_code || '');
+      if (!isValidTaxCodeForPartnerCode(cleanTax)) return row;
+      const curCode = String(row.partner_code || row.partner_id || '').trim().toUpperCase();
+      if (curCode === cleanTax && String(row.tax_code || '').trim() === cleanTax) {
+        return row;
+      }
+      updatedOpeningCount += 1;
+      return {
+        ...row,
+        tax_code: cleanTax,
+        partner_code: cleanTax,
+        partner_id: cleanTax,
+      };
+    });
+    if (updatedOpeningCount > 0) {
+      updatedOpeningPartners = nextOpeningPartners;
+    }
+  }
+
+  invalidateCachePrefix(B2B_CACHE_PREFIX);
+  return {
+    ok: errors.length === 0,
+    updatedPartners,
+    updatedCustomers,
+    updatedOpeningCount,
+    updatedOpeningPartners,
+    skippedNoTax: Math.max(partnerPlan.skippedNoTax, customerPlan.skippedNoTax),
+    skippedAlreadySynced: Math.max(partnerPlan.skippedAlreadySynced, customerPlan.skippedAlreadySynced),
+    taxKeyHelperCount: normalizeTaxCodeKey('0301234567').length,
+    errors,
+  };
 };
 
 export const saveB2bCustomerWithPartnerRemote = async (payload = {}) => {
