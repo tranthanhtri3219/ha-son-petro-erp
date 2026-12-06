@@ -372,6 +372,11 @@ export function DataProvider({ children }) {
   const [requests, setRequests] = useModeAwareState('requests', []);
   const [shiftLogs, setShiftLogs] = useModeAwareState('shifts', []);
   const [partners, setPartners] = useModeAwareState('partners', []);
+  // State: Danh mục Vật tư, Hàng hóa, CCDC & Dịch vụ (TT99/2025/TT-BTC) — khai báo trước refreshStationInfrastructure để tránh TDZ
+  const [itemsCatalog, setItemsCatalog] = useModeAwareState(
+    'hsp_erp_v29_itemsCatalog',
+    isSupabaseMode() ? [] : INITIAL_ITEMS_CATALOG
+  );
   const [rawCustomers, setRawCustomers] = useModeAwareState('customers', isSupabaseMode() ? [] : [SYSTEM_RETAIL_CUSTOMER]);
   const [creditTransactions, setCreditTransactions] = useModeAwareState('credit_txs', []);
   const [tankLogs, setTankLogs] = useModeAwareState('tank_logs', []);
@@ -623,12 +628,6 @@ export function DataProvider({ children }) {
       lastRun: null,
       allocations: [],
     }
-  );
-
-  // State: Danh mục Vật tư, Hàng hóa, CCDC & Dịch vụ (TT99/2025/TT-BTC)
-  const [itemsCatalog, setItemsCatalog] = useModeAwareState(
-    'hsp_erp_v29_itemsCatalog',
-    isSupabaseMode() ? [] : INITIAL_ITEMS_CATALOG
   );
 
   // State: Quản lý Phiếu nhập bồn (Supabase mode: 0 Mock, đọc từ public.tank_deliveries)
