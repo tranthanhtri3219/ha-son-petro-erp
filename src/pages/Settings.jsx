@@ -3649,11 +3649,11 @@ export default function Settings() {
                   </div>
                 </div>
 
-                <div className="p-4 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200/70 space-y-2">
-                  <h4 className="text-xs font-bold text-slate-800  tracking-wider">
-                    Thuế Suất GTGT Mặc Định (VAT)
+                <div className="p-4 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200/70 space-y-3">
+                  <h4 className="text-xs font-bold text-slate-800 tracking-wider">
+                    Thuế Suất GTGT Mặc Định (VAT) & Mốc Hiệu Lực KKKNT
                   </h4>
-                  <div className="flex items-center gap-3 pt-1">
+                  <div className="flex items-center gap-3 pt-0.5">
                     <select
                       value={configForm?.accountingTax?.defaultVatRate ?? 10}
                       onChange={(e) => {
@@ -3670,8 +3670,36 @@ export default function Settings() {
                       <option value="KCT">Không chịu thuế GTGT (KCT)</option>
                     </select>
                   </div>
-                  <p className="text-[11px] text-slate-500">
-                    Áp dụng tự động khi xuất hóa đơn điện tử và lập phiếu xuất kho hàng hóa dịch vụ.
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-200/70 text-xs">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Ngày bắt đầu áp dụng KKKNT (Xăng dầu)
+                      </label>
+                      <input
+                        type="date"
+                        value={configForm?.accountingTax?.kkkntEffectiveDate ?? '2026-04-01'}
+                        onChange={(e) => updateConfigField('accountingTax', 'kkkntEffectiveDate', e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-mono text-xs text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Thuế GTGT xăng dầu trước mốc KKKNT
+                      </label>
+                      <select
+                        value={configForm?.accountingTax?.preKkkntVatRate ?? 10}
+                        onChange={(e) => updateConfigField('accountingTax', 'preKkkntVatRate', Number(e.target.value))}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-900"
+                      >
+                        <option value={10}>10% (Tách Có 5111 + Có 33311)</option>
+                        <option value={8}>8% (Tách Có 5111 + Có 33311)</option>
+                        <option value={0}>0% / KKKNT (Không tách 33311)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Chốt ca M16 & đối soát EGAS có ngày chứng từ <b>trước {configForm?.accountingTax?.kkkntEffectiveDate || '2026-04-01'}</b> sẽ tự động tách thuế GTGT đầu ra <b>{configForm?.accountingTax?.preKkkntVatRate ?? 10}% (TK 33311)</b>; từ mốc này trở đi tự động áp dụng <b>KKKNT</b> (100% TK 5111). Hóa đơn XML/TCT luôn giữ nguyên số thuế thực trên từng tờ hóa đơn.
                   </p>
                 </div>
 

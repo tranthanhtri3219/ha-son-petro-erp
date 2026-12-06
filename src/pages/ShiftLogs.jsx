@@ -17,6 +17,7 @@ import {
   buildShiftNozzlesForStation,
 } from '../services/stationInfrastructureService';
 import { computeNozzleReading } from '../utils/erpHelpers';
+import { resolveRetailFuelVatPolicy, splitGrossAmountForVat } from '../utils/tt99ComplianceEngine';
 import {
   Badge,
   Button,
@@ -912,12 +913,14 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
       return currentRecon.egas_invoices;
     }
     if (m16Summary.fuels.length > 0) {
+      const reconVatPolicy = resolveRetailFuelVatPolicy(reconDate, systemConfig?.accountingTax);
       return m16Summary.fuels.map((f) => {
         const liters = f.liters;
         const total = f.amount;
-        const vatRate = 10;
-        const preTax = Math.round(total / (1 + vatRate / 100));
-        const vat = total - preTax;
+        const split = splitGrossAmountForVat(total, reconVatPolicy);
+        const vatRate = split.vatRate;
+        const preTax = split.preTax;
+        const vat = split.vatAmount;
         return {
           fuel_type: f.fuel_type,
           fuel_name: f.fuel_name,
@@ -981,7 +984,7 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
         qr_part: 0,
       },
     ];
-  }, [localEgasInvoices, currentRecon, m16Summary]);
+  }, [localEgasInvoices, currentRecon, m16Summary, reconDate, systemConfig?.accountingTax]);
 
   const varianceData = useMemo(() => {
     const egasTotalLiters = activeEgasInvoices.reduce((s, i) => s + Number(i.liters || 0), 0);

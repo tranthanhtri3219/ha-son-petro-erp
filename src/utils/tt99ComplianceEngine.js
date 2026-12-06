@@ -511,3 +511,63 @@ export function analyze131KLRoundingRisk({
     hasAnyWarning: alerts.some((a) => a.isHighRisk),
   };
 }
+
+/**
+ * Xác định chế độ Thuế GTGT áp dụng cho bán lẻ xăng dầu / chốt ca M16 theo ngày chứng từ:
+ * - Nếu ngày >= kkkntEffectiveDate (mặc định '2026-04-01'): áp dụng KKKNT (vatRate = 0, không tách TK 33311).
+ * - Nếu ngày < kkkntEffectiveDate: áp dụng thuế GTGT trước mốc KKKNT (mặc định 10%, tự tách Doanh thu 5111 + Thuế 33311).
+ */
+export function resolveRetailFuelVatPolicy(docDate = '', accountingTax = {}) {
+  const effectiveDate = String(accountingTax?.kkkntEffectiveDate ?? '2026-04-01').trim();
+  const preRateRaw = accountingTax?.preKkkntVatRate;
+  const preRate =
+    preRateRaw === 'KKKNT' || preRateRaw === 'KKTNT' || preRateRaw === 'KCT'
+      ? 0
+      : Number(preRateRaw ?? 10);
+  const cleanDocDate = String(docDate || '').trim().slice(0, 10);
+
+  // Nếu cấu hình bỏ trống ngày hiệu lực KKKNT -> dùng theo defaultVatRate hiện hành
+  if (!effectiveDate) {
+    const def = accountingTax?.defaultVatRate;
+    const isDefKkknt = def === 'KKKNT' || def === 'KKTNT' || def === 'KCT' || Number(def) === 0;
+    return {
+      isKkknt: isDefKkknt,
+      vatRate: isDefKkknt ? 0 : Number(def ?? 10),
+      effectiveDate: '',
+      label: isDefKkknt ? 'KKKNT' : `${Number(def ?? 10)}%`,
+    };
+  }
+
+  // Nếu ngày chứng từ < mốc KKKNT -> tách thuế GTGT đầu ra (TK 33311)
+  if (cleanDocDate && /^\d{4}-\d{2}-\d{2}$/.test(cleanDocDate) && cleanDocDate < effectiveDate) {
+    const safeRate = Number.isFinite(preRate) && preRate > 0 ? preRate : 0;
+    return {
+      isKkknt: safeRate === 0,
+      vatRate: safeRate,
+      effectiveDate,
+      label: safeRate > 0 ? `${safeRate}%` : 'KKKNT',
+    };
+  }
+
+  return {
+    isKkknt: true,
+    vatRate: 0,
+    effectiveDate,
+    label: 'KKKNT',
+  };
+}
+
+/**
+ * Tách số tiền bán lẻ (đã bao gồm VAT nếu trước mốc KKKNT) thành Doanh thu chưa thuế (5111) + Thuế GTGT đầu ra (33311).
+ * Đảm bảo preTax + vatAmount === gross (không sai lệch làm tròn 1 đ).
+ */
+export function splitGrossAmountForVat(grossAmount = 0, vatPolicy = { isKkknt: true, vatRate: 0 }) {
+  const gross = Math.round(Number(grossAmount || 0));
+  if (gross <= 0 || vatPolicy?.isKkknt || !vatPolicy?.vatRate || Number(vatPolicy.vatRate) <= 0) {
+    return { gross, preTax: gross, vatAmount: 0, vatRate: 0, isKkknt: true };
+  }
+  const rate = Number(vatPolicy.vatRate);
+  const preTax = Math.round(gross / (1 + rate / 100));
+  const vatAmount = gross - preTax;
+  return { gross, preTax, vatAmount, vatRate: rate, isKkknt: false };
+}

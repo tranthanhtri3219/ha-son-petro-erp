@@ -1697,6 +1697,8 @@ export const buildSafeSystemConfig = ({
         customOverrideRate: cfg.accountingTax?.priorYearRevenue === undefined ? cfg.accountingTax?.citRate : null,
       }).rate,
       b2b_posting_mode: cfg.accountingTax?.b2b_posting_mode || cfg.accounting?.b2b_posting_mode || 'MINVOICE_PRIMARY',
+      kkkntEffectiveDate: cfg.accountingTax?.kkkntEffectiveDate ?? '2026-04-01',
+      preKkkntVatRate: Number(cfg.accountingTax?.preKkkntVatRate ?? 10),
       envTaxRates: { ...INITIAL_SYSTEM_CONFIG.accountingTax.envTaxRates, ...(cfg.accountingTax?.envTaxRates || {}) },
       exciseTaxRates: { ...INITIAL_SYSTEM_CONFIG.accountingTax.exciseTaxRates, ...(cfg.accountingTax?.exciseTaxRates || {}) },
       egasReconcileConfig: { ...INITIAL_SYSTEM_CONFIG.accountingTax.egasReconcileConfig, ...(cfg.accountingTax?.egasReconcileConfig || {}) },

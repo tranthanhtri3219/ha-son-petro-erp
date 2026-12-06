@@ -905,24 +905,35 @@ export async function quickCreatePartnerRemote({
 export function normalizeFuelCategoryToCatalogItem(row) {
   if (!row) return null;
   const code = String(row.item_code || row.code || '').trim().toUpperCase();
+  const itemType = String(row.item_type || 'HANG_HOA').trim().toUpperCase();
   const isFuel =
     /^(RON|E5|E10|DO[_-]|DIEZEL|DIESEL|XANG|DAU)/i.test(code) ||
     Number(row.env_tax_per_unit || 0) > 0;
+  const rawWarehouseAcc =
+    row.warehouse_account !== undefined && row.warehouse_account !== null
+      ? String(row.warehouse_account).trim()
+      : itemType === 'DICH_VU'
+        ? ''
+        : itemType === 'CCDC'
+          ? '153'
+          : itemType === 'VAT_TU'
+            ? '152'
+            : '1561';
   return {
     ...row,
     id: row.id,
     item_code: code,
     item_name: String(row.item_name || row.name || code).trim(),
-    item_type: row.item_type || 'HANG_HOA',
-    item_group: row.item_group || (isFuel ? 'Xăng dầu thương mại' : 'Hàng hóa / Vật tư'),
+    item_type: itemType,
+    item_group: row.item_group || (isFuel ? 'Xăng dầu thương mại' : itemType === 'DICH_VU' ? 'Dịch vụ' : 'Hàng hóa / Vật tư'),
     unit: row.unit || 'Lít',
     conversion_unit: row.conversion_unit || '',
     conversion_rate: Number(row.conversion_rate || 1),
     vat_rate: String(row.vat_rate ?? '10'),
     env_tax_per_unit: Number(row.env_tax_per_unit || 0),
-    warehouse_account: row.warehouse_account || '1561',
-    revenue_account: row.revenue_account || '5111',
-    expense_cogs_account: row.expense_cogs_account || '632',
+    warehouse_account: rawWarehouseAcc,
+    revenue_account: row.revenue_account || (itemType === 'DICH_VU' ? '5113' : '5111'),
+    expense_cogs_account: row.expense_cogs_account || (itemType === 'DICH_VU' ? '641' : '632'),
     costing_method: row.costing_method || 'BQGQ',
     min_stock: Number(row.min_stock || 0),
     is_active: row.is_active !== false,
@@ -940,16 +951,27 @@ export async function upsertFuelCategoryRemote({ companyId, item = {} }) {
   if (!companyId || !cleanCode || !cleanName) {
     return { ok: false, error: 'Thiếu company_id, mã hàng hoặc tên mặt hàng.' };
   }
+  const itemType = String(item.item_type || 'HANG_HOA').trim().toUpperCase();
+  const warehouseAcc =
+    item.warehouse_account !== undefined && item.warehouse_account !== null
+      ? String(item.warehouse_account).trim()
+      : itemType === 'DICH_VU'
+        ? ''
+        : itemType === 'CCDC'
+          ? '153'
+          : itemType === 'VAT_TU'
+            ? '152'
+            : '1561';
   const dbRow = {
     company_id: companyId,
     station_id: item.station_id && FUEL_CAT_UUID_RE.test(String(item.station_id)) ? item.station_id : null,
     item_code: cleanCode,
     item_name: cleanName,
-    item_type: String(item.item_type || 'HANG_HOA').trim().toUpperCase(),
+    item_type: itemType,
     unit: String(item.unit || 'Lít').trim(),
-    vat_rate: String(item.vat_rate ?? '10'),
+    vat_rate: String(item.vat_rate ?? '10').trim().toUpperCase(),
     env_tax_per_unit: Number(item.env_tax_per_unit || 0),
-    warehouse_account: String(item.warehouse_account || '1561').trim(),
+    warehouse_account: warehouseAcc,
     retail_price_zone1: Number(item.retail_price_zone1 || 0),
     retail_price_zone2: Number(item.retail_price_zone2 || 0),
     is_active: item.is_active !== false,

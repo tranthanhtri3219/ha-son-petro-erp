@@ -386,14 +386,15 @@ export default function ItemsCatalog() {
             onImportRows={
               canManage
                 ? async (validRows) => {
-                    let count = 0;
-                    const existingCodes = new Set(
-                      (itemsCatalog || []).map((i) => String(i.item_code || '').trim().toUpperCase())
+                    let createdCount = 0;
+                    let updatedCount = 0;
+                    const existingByCode = new Map(
+                      (itemsCatalog || []).map((i) => [String(i.item_code || '').trim().toUpperCase(), i])
                     );
                     const failedRows = [];
                     for (const r of validRows) {
                       const code = String(r.item_code || '').trim().toUpperCase();
-                      if (!code || existingCodes.has(code)) continue;
+                      if (!code) continue;
                       const rawType = String(r.item_type || 'HANG_HOA').trim().toUpperCase();
                       const normType =
                         rawType === 'NHIEN_LIEU'
@@ -401,33 +402,68 @@ export default function ItemsCatalog() {
                           : ['HANG_HOA', 'VAT_TU', 'CCDC', 'DICH_VU'].includes(rawType)
                             ? rawType
                             : 'HANG_HOA';
-                      const res = await addItemCatalog?.({
+                      const rawWh = String(r.warehouse_account ?? '').trim();
+                      const resolvedWh =
+                        rawWh !== ''
+                          ? rawWh
+                          : normType === 'DICH_VU'
+                            ? ''
+                            : normType === 'CCDC'
+                              ? '153'
+                              : normType === 'VAT_TU'
+                                ? '152'
+                                : '1561';
+                      const rawVat = String(r.vat_rate ?? '10').trim().toUpperCase();
+                      const normalizedVat = rawVat === 'KKTNT' ? 'KKKNT' : rawVat;
+                      const itemPayload = {
                         item_code: code,
                         item_name: r.item_name,
                         item_type: normType,
-                        item_group: r.item_group || (rawType === 'NHIEN_LIEU' ? 'Xăng dầu thương mại' : 'Hàng hóa'),
+                        item_group:
+                          r.item_group ||
+                          (rawType === 'NHIEN_LIEU'
+                            ? 'Xăng dầu thương mại'
+                            : normType === 'DICH_VU'
+                              ? 'Dịch vụ'
+                              : 'Hàng hóa'),
                         unit: r.unit || 'Lít',
-                        vat_rate: String(r.vat_rate ?? '10'),
+                        vat_rate: normalizedVat,
                         env_tax_per_unit: Number(r.env_tax_per_unit || 0),
-                        warehouse_account: r.warehouse_account || '1561',
-                        revenue_account: r.revenue_account || '5111',
-                        expense_cogs_account: r.expense_cogs_account || '632',
+                        warehouse_account: resolvedWh,
+                        revenue_account: r.revenue_account || (normType === 'DICH_VU' ? '5113' : '5111'),
+                        expense_cogs_account: r.expense_cogs_account || (normType === 'DICH_VU' ? '641' : '632'),
                         costing_method: 'BQGQ',
                         is_active: true,
-                      });
+                      };
+
+                      const existing = existingByCode.get(code);
+                      const res = existing
+                        ? await updateItemCatalog?.(existing.id, itemPayload)
+                        : await addItemCatalog?.(itemPayload);
+
                       if (res && res.success === false) {
                         failedRows.push(`${code}: ${res.error || 'Lỗi lưu DB'}`);
                         continue;
                       }
-                      existingCodes.add(code);
-                      count += 1;
+                      if (existing) {
+                        updatedCount += 1;
+                      } else {
+                        createdCount += 1;
+                        if (res?.item) existingByCode.set(code, res.item);
+                      }
                     }
                     if (failedRows.length > 0) {
-                      throw new Error(`Đã lưu ${count} mã lên Supabase. Lỗi ${failedRows.length} mã: ${failedRows.slice(0, 3).join(' | ')}`);
+                      throw new Error(
+                        `Đã lưu ${createdCount + updatedCount} mã lên Supabase. Lỗi ${failedRows.length} mã: ${failedRows.slice(0, 3).join(' | ')}`
+                      );
                     }
+                    const parts = [];
+                    if (createdCount > 0) parts.push(`thêm mới ${createdCount} mã`);
+                    if (updatedCount > 0) parts.push(`cập nhật đè ${updatedCount} mã đã có`);
+                    parts.push('đã đồng bộ Supabase');
                     return {
-                      importedCount: count,
-                      message: count < validRows.length ? 'đã bỏ qua mã trùng & đồng bộ Supabase' : 'đã đồng bộ Supabase',
+                      importedCount: createdCount + updatedCount,
+                      message: parts.join(', '),
                     };
                   }
                 : null

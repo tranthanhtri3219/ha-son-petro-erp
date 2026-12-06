@@ -56,6 +56,8 @@ import {
   analyze131KLRoundingRisk,
   normalizeTaxLossCarryforwards,
   applyTaxLossCarryforwardFIFO,
+  resolveRetailFuelVatPolicy,
+  splitGrossAmountForVat,
 } from '../utils/tt99ComplianceEngine';
 import {
   computeMonthlyCOGSUnified,
@@ -2107,22 +2109,91 @@ export function DataProvider({ children }) {
         0,
         Number(sh.egas_revenue || 0) - creditAmt - qrCollected - posCollected
       );
+      const vatPolicy = resolveRetailFuelVatPolicy(sh.shift_date, safeSystemConfig?.accountingTax);
+      const pushRetailRevenueEntries = ({ idPrefix, voucherNo, debitAcc, grossAmt, descBase, partnerId = null, partnerName = '' }) => {
+        const split = splitGrossAmountForVat(grossAmt, vatPolicy);
+        if (split.gross <= 0) return;
+        entries.push({
+          id: idPrefix,
+          entry_date: sh.shift_date,
+          voucher_no: voucherNo,
+          source_module: 'Chốt ca & Két sắt',
+          station_code: sh.station_code,
+          description: `${descBase} [Thuế GTGT: ${vatPolicy.label}]`,
+          debit_account: debitAcc,
+          credit_account: '5111',
+          amount: split.preTax,
+          partner_id: partnerId,
+          partner_name: partnerName,
+          is_tax_valid: true,
+          rounding_diff: 0,
+          is_auto: true,
+        });
+        if (!split.isKkknt && split.vatAmount > 0) {
+          entries.push({
+            id: `${idPrefix}-vat`,
+            entry_date: sh.shift_date,
+            voucher_no: voucherNo,
+            source_module: 'Chốt ca & Két sắt',
+            station_code: sh.station_code,
+            description: `Thuế GTGT đầu ra (${split.vatRate}%) — ${descBase}`,
+            debit_account: debitAcc,
+            credit_account: '33311',
+            amount: split.vatAmount,
+            partner_id: partnerId,
+            partner_name: partnerName,
+            is_tax_valid: true,
+            rounding_diff: 0,
+            is_auto: true,
+          });
+        }
+      };
+
       if (cashRetail > 0) {
-        entries.push({ id: `je-sh-cash-${sh.id}`, entry_date: sh.shift_date, voucher_no: `BH-${sh.station_code}-${sh.id}`, source_module: 'Chốt ca & Két sắt', station_code: sh.station_code, description: `Doanh thu bán lẻ xăng dầu & nhớt thu tiền mặt (${sh.seller_name}) [Thuế GTGT: KKKNT]`, debit_account: cashAccCode, credit_account: '5111', amount: cashRetail, partner_id: null, partner_name: '', is_tax_valid: true, rounding_diff: 0, is_auto: true });
+        pushRetailRevenueEntries({
+          idPrefix: `je-sh-cash-${sh.id}`,
+          voucherNo: `BH-${sh.station_code}-${sh.id}`,
+          debitAcc: cashAccCode,
+          grossAmt: cashRetail,
+          descBase: `Doanh thu bán lẻ xăng dầu & nhớt thu tiền mặt (${sh.seller_name})`,
+        });
       }
       if (qrCollected > 0) {
         const matchedStationObj = (stations || []).find((st) => st.station_code === sh.station_code || sameStationId(st.id, sh.station_id));
         const qrBankAcc = sh.qr_bank_account || matchedStationObj?.default_qr_bank_account || '1121.ACB';
-        entries.push({ id: `je-sh-qr-${sh.id}`, entry_date: sh.shift_date, voucher_no: `CK-${sh.station_code}-${sh.id}`, source_module: 'Chốt ca & Két sắt', station_code: sh.station_code, description: `Khách mua lẻ quét mã QR chuyển khoản thẳng về TK Công ty`, debit_account: qrBankAcc, credit_account: '5111', amount: qrCollected, partner_id: null, partner_name: 'Khách hàng quét mã QR', is_tax_valid: true, rounding_diff: 0, is_auto: true });
+        pushRetailRevenueEntries({
+          idPrefix: `je-sh-qr-${sh.id}`,
+          voucherNo: `CK-${sh.station_code}-${sh.id}`,
+          debitAcc: qrBankAcc,
+          grossAmt: qrCollected,
+          descBase: `Khách mua lẻ quét mã QR chuyển khoản thẳng về TK Công ty`,
+          partnerName: 'Khách hàng quét mã QR',
+        });
       }
       if (posCollected > 0) {
-        entries.push({ id: `je-sh-pos-${sh.id}`, entry_date: sh.shift_date, voucher_no: `POS-${sh.station_code}-${sh.id}`, source_module: 'Chốt ca & Két sắt', station_code: sh.station_code, description: `Doanh thu quẹt thẻ máy POS tại trạm ${sh.station_code} chờ NH báo có`, debit_account: '131-POS', credit_account: '5111', amount: posCollected, partner_id: 'POS-BANK', partner_name: 'Thanh toán thẻ POS', is_tax_valid: true, rounding_diff: 0, is_auto: true });
+        pushRetailRevenueEntries({
+          idPrefix: `je-sh-pos-${sh.id}`,
+          voucherNo: `POS-${sh.station_code}-${sh.id}`,
+          debitAcc: '131-POS',
+          grossAmt: posCollected,
+          descBase: `Doanh thu quẹt thẻ máy POS tại trạm ${sh.station_code} chờ NH báo có`,
+          partnerId: 'POS-BANK',
+          partnerName: 'Thanh toán thẻ POS',
+        });
       }
       if (creditAmt > 0) {
         const b2bMode = safeSystemConfig?.accountingTax?.b2b_posting_mode || 'MINVOICE_PRIMARY';
         // Chống trùng doanh thu B2B: Khi MINVOICE_PRIMARY, HĐĐT M-Invoice ghi nhận Nợ 131 / Có 5111, ca chốt không tự sinh trùng bút toán
         if (b2bMode !== 'MINVOICE_PRIMARY') {
-          entries.push({ id: `je-sh-cr-${sh.id}`, entry_date: sh.shift_date, voucher_no: `CN-${sh.station_code}-${sh.id}`, source_module: 'Công nợ & Hạn mức', station_code: sh.station_code, description: `Doanh thu bán chịu khách hàng hợp đồng B2B trong ca`, debit_account: '131', credit_account: '5111', amount: creditAmt, partner_id: 'KH-B2B', partner_name: 'Khách hàng Hợp đồng B2B', is_tax_valid: true, rounding_diff: 0, is_auto: true });
+          pushRetailRevenueEntries({
+            idPrefix: `je-sh-cr-${sh.id}`,
+            voucherNo: `CN-${sh.station_code}-${sh.id}`,
+            debitAcc: '131',
+            grossAmt: creditAmt,
+            descBase: `Doanh thu bán chịu khách hàng hợp đồng B2B trong ca`,
+            partnerId: 'KH-B2B',
+            partnerName: 'Khách hàng Hợp đồng B2B',
+          });
         }
       }
       if (Number(sh.bank_deposited || 0) > 0 && sh.bank_deposit_status === 'CONFIRMED') {
