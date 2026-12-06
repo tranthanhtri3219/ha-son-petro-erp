@@ -195,20 +195,37 @@ export default function CreditManagement({ searchQuery = '' }) {
     return raw;
   }, [creditCustomers, roleCode, allowedStations.length, userProfile]);
 
-  // 100% số dư công nợ 131 đã ghi sổ (POSTED từ periodBalanceEngine + số dư đầu kỳ)
+  const normalizeTaxKey = (raw) => String(raw || '').trim().replace(/[\s.-]+/g, '').toUpperCase();
+  const normalizeTextKey = (raw) => String(raw || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+  // 100% số dư công nợ 131 & 331 đã ghi sổ (POSTED từ periodBalanceEngine + số dư đầu kỳ, ưu tiên khớp theo MST duy nhất)
   const partnerBalances131 = useMemo(() => {
-    return computePartnerBalances({
-      fromDate: '2000-01-01',
-      toDate: '2099-12-31',
+    const combinedPartners = [
+      ...(Array.isArray(partners) ? partners : []),
+      ...(Array.isArray(creditCustomers) ? creditCustomers : []).map((c) => ({
+        id: c.id,
+        partner_id: c.id,
+        partner_code: c.customer_code,
+        customer_code: c.customer_code,
+        tax_code: c.tax_code,
+        name: c.company_name,
+        role: 'CUSTOMER',
+      })),
+    ];
+    return computePartnerBalances(
+      '2000-01-01',
+      '2099-12-31',
       openingBalances,
-      journalEntries: allJournalEntries,
-      partners,
-    });
-  }, [openingBalances, allJournalEntries, partners]);
+      allJournalEntries,
+      combinedPartners
+    );
+  }, [openingBalances, allJournalEntries, partners, creditCustomers]);
 
   const debtRows = useMemo(() => {
     const todayMs = Date.parse(`${getTodayVN()}T00:00:00+07:00`);
-    const ledgerRows = Array.isArray(partnerBalances131?.rows) ? partnerBalances131.rows : [];
+    const ledgerRows = Array.isArray(partnerBalances131?.rows)
+      ? partnerBalances131.rows
+      : Object.values(partnerBalances131 || {});
     const postedEntries = (Array.isArray(allJournalEntries) ? allJournalEntries : []).filter(
       (e) =>
         e &&
@@ -220,12 +237,17 @@ export default function CreditManagement({ searchQuery = '' }) {
 
     return scopedCustomers.map((cust) => {
       const isRetail = Boolean(cust.is_retail_pool || cust.customer_code === 'KH-LE');
-      const matched131 = ledgerRows.find(
-        (r) =>
-          (cust.customer_code && r.partner_code === cust.customer_code) ||
-          (cust.tax_code && r.tax_code && r.tax_code === cust.tax_code) ||
-          String(r.id) === String(cust.id)
-      );
+      const custTax = normalizeTaxKey(cust.tax_code);
+      const custCode = String(cust.customer_code || '').trim().toUpperCase();
+      const custName = normalizeTextKey(cust.company_name);
+      const matched131 = ledgerRows.find((r) => {
+        const rTax = normalizeTaxKey(r.tax_code);
+        if (custTax.length >= 9 && rTax.length >= 9 && rTax === custTax) return true;
+        if (custCode && String(r.partner_code || '').trim().toUpperCase() === custCode) return true;
+        if (String(r.partner_id || r.id || '') === String(cust.id || '')) return true;
+        if (custName && normalizeTextKey(r.name) === custName) return true;
+        return false;
+      });
 
       const has131LedgerRecord = Boolean(
         matched131 &&
@@ -239,7 +261,8 @@ export default function CreditManagement({ searchQuery = '' }) {
       if (has131LedgerRecord) {
         debtBalance = Math.max(
           0,
-          Number(matched131.ar_closing_debit || 0) - Number(matched131.ar_closing_credit || 0)
+          Number(matched131.ar_close_debit ?? matched131.ar_closing_debit ?? 0) -
+            Number(matched131.ar_close_credit ?? matched131.ar_closing_credit ?? 0)
         );
       } else if (
         cust.current_debt !== undefined &&
@@ -627,24 +650,44 @@ export default function CreditManagement({ searchQuery = '' }) {
 
   const partnersWithBalances = useMemo(() => {
     const list = Array.isArray(partners) ? partners : [];
-    const ledgerRows = Array.isArray(partnerBalances131?.rows) ? partnerBalances131.rows : [];
+    const ledgerRows = Array.isArray(partnerBalances131?.rows)
+      ? partnerBalances131.rows
+      : Object.values(partnerBalances131 || {});
     return list.map((p) => {
-      const matchedCust = debtRows.find(
-        (c) =>
-          c.customer_code === p.partner_code ||
-          (c.tax_code && p.tax_code && c.tax_code === p.tax_code)
-      );
-      const matched131 = ledgerRows.find(
-        (r) =>
-          (p.partner_code && r.partner_code === p.partner_code) ||
-          (p.tax_code && r.tax_code && r.tax_code === p.tax_code)
-      );
+      const pTax = normalizeTaxKey(p.tax_code);
+      const pCode = String(p.partner_code || '').trim().toUpperCase();
+      const pName = normalizeTextKey(p.full_name || p.company_name || p.name);
+      const matchedCust = debtRows.find((c) => {
+        const cTax = normalizeTaxKey(c.tax_code);
+        if (pTax.length >= 9 && cTax.length >= 9 && cTax === pTax) return true;
+        if (pCode && String(c.customer_code || '').trim().toUpperCase() === pCode) return true;
+        if (pName && normalizeTextKey(c.company_name) === pName) return true;
+        return false;
+      });
+      const matchedLedger = ledgerRows.find((r) => {
+        const rTax = normalizeTaxKey(r.tax_code);
+        if (pTax.length >= 9 && rTax.length >= 9 && rTax === pTax) return true;
+        if (pCode && String(r.partner_code || '').trim().toUpperCase() === pCode) return true;
+        if (String(r.partner_id || r.id || '') === String(p.id || '')) return true;
+        if (pName && normalizeTextKey(r.name) === pName) return true;
+        return false;
+      });
       const debit131 = matchedCust
         ? Number(matchedCust.debtBalance ?? matchedCust.current_debt ?? 0)
-        : matched131
-        ? Math.max(0, Number(matched131.ar_closing_debit || 0) - Number(matched131.ar_closing_credit || 0))
+        : matchedLedger
+        ? Math.max(
+            0,
+            Number(matchedLedger.ar_close_debit ?? matchedLedger.ar_closing_debit ?? 0) -
+              Number(matchedLedger.ar_close_credit ?? matchedLedger.ar_closing_credit ?? 0)
+          )
         : Number(p.opening_debit_131 ?? p.opening_debt ?? 0);
-      const credit331 = Number(p.opening_credit_331 ?? 0);
+      const credit331 = matchedLedger
+        ? Math.max(
+            0,
+            Number(matchedLedger.ap_close_credit ?? matchedLedger.ap_closing_credit ?? 0) -
+              Number(matchedLedger.ap_close_debit ?? matchedLedger.ap_closing_debit ?? 0)
+          )
+        : Number(p.opening_credit_331 ?? 0);
       const maxOffset = Math.min(Math.max(0, debit131), Math.max(0, credit331));
       return { ...p, debit131, credit331, maxOffset, canOffset: maxOffset > 0 };
     });

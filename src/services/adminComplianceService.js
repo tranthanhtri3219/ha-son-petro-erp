@@ -148,6 +148,9 @@ const PRESERVED_EXTRA_KEYS = [
   'matched_debt_vouchers',
   'monthly_closing_steps',
   'office_cost_allocation_config',
+  'lube_inventory',
+  'xml_input_invoices',
+  'output_invoices',
 ];
 
 export const patchSystemConfigExtraRemote = async ({ companyId, patch = {}, userId = null } = {}) => {

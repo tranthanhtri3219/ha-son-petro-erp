@@ -24,8 +24,10 @@ import {
 import { getTodayVN, getLastDayOfMonth } from '../utils/vnDate';
 import {
   computeAccountBalance,
+  computePartnerBalances,
   getMonthDateRange,
 } from '../utils/periodBalanceEngine';
+import { getEffectiveChartOfAccounts } from '../utils/tt99CustomAccounts';
 import {
   useData,
   TT99_CHART_OF_ACCOUNTS,
@@ -38,17 +40,23 @@ const PERSONAL_DEDUCTION_2026 = 15500000;
 const DEPENDENT_DEDUCTION_2026 = 6200000;
 const formatNum = (num) => Number(num || 0).toLocaleString('vi-VN');
 
-// Chuẩn hóa mã tài khoản chi tiết / viết gọn về đúng mã chuẩn trên TT99_CHART_OF_ACCOUNTS để tránh rơi dòng trên CĐPS & Sổ Cái
+// Chuẩn hóa mã tài khoản viết gọn về mã chuẩn TT99 (giữ nguyên toàn bộ tiểu khoản doanh nghiệp như 1121-MB, 1111-CH18, 3388-HV...)
 const normalizeAccountForCdps = (code) => {
-  const c = String(code || '').trim();
+  const c = String(code || '').trim().toUpperCase();
   if (!c) return '';
-  if (c.startsWith('1121.')) return '1121';
   if (c === '214') return '2141';
   if (c === '341') return '3411';
   if (c === '411') return '4111';
   if (c === '635') return '6351';
   return c;
 };
+
+const extractOpeningAccountsList = (openingBalances) =>
+  Array.isArray(openingBalances?.accounts)
+    ? openingBalances.accounts
+    : Array.isArray(openingBalances)
+    ? openingBalances
+    : [];
 
 export default function LedgersAndTax() {
   const { userProfile } = useAuth();
@@ -836,24 +844,69 @@ export default function LedgersAndTax() {
   const formatVND = (num) =>
     new Intl.NumberFormat('vi-VN').format(Math.round(Number(num || 0)));
 
+  // Danh mục Tài khoản hiệu lực cho CĐPS & Sổ Cái: TT99 chuẩn + Tiểu khoản doanh nghiệp + mọi TK xuất hiện trong Số dư ĐK & Nhật ký chung
+  const effectiveCdpsAccounts = useMemo(() => {
+    const baseList = getEffectiveChartOfAccounts(systemConfig);
+    const accMap = new Map();
+    baseList.forEach((acc) => {
+      const code = normalizeAccountForCdps(acc.code);
+      if (!code) return;
+      accMap.set(code, {
+        ...acc,
+        code,
+        type: acc.type || acc.category || 'Tài khoản TT99',
+      });
+    });
+
+    const ensureAccount = (rawCode, customName = '') => {
+      const code = normalizeAccountForCdps(rawCode);
+      if (!code || accMap.has(code)) return;
+      const parent3 = code.slice(0, 3);
+      const parent4 = code.slice(0, 4);
+      const parent = accMap.get(parent4) || accMap.get(parent3) || {};
+      accMap.set(code, {
+        code,
+        name: String(customName || '').trim() || `Tiểu khoản ${code}${parent.name ? ` (${parent.name})` : ''}`,
+        type: parent.type || parent.category || 'Tiểu khoản TT99',
+        category: parent.category || parent.type || 'Tiểu khoản TT99',
+        is_custom: true,
+      });
+    };
+
+    const openList = extractOpeningAccountsList(openingBalances);
+    openList.forEach((o) => {
+      ensureAccount(o?.account_code || o?.accountCode || o?.code, o?.account_name || o?.name);
+    });
+
+    (Array.isArray(allJournalEntries) ? allJournalEntries : []).forEach((je) => {
+      if (!je) return;
+      ensureAccount(je.debit_account);
+      ensureAccount(je.credit_account);
+    });
+
+    return Array.from(accMap.values()).sort((a, b) => String(a.code).localeCompare(String(b.code)));
+  }, [systemConfig, openingBalances, allJournalEntries]);
+
   // 1. Bảng Cân Đối Số Phát Sinh (Mẫu S06-DN)
   const trialBalanceRows = useMemo(() => {
-    return TT99_CHART_OF_ACCOUNTS.map((acc) => {
-      const obDebit = openingBalances
-        .filter((o) => normalizeAccountForCdps(o.accountCode || o.account_code) === acc.code)
-        .reduce((s, o) => s + Number(o.debitOpening ?? o.opening_debit ?? 0), 0);
-      const obCredit = openingBalances
-        .filter((o) => normalizeAccountForCdps(o.accountCode || o.account_code) === acc.code)
-        .reduce((s, o) => s + Number(o.creditOpening ?? o.opening_credit ?? 0), 0);
+    const openList = extractOpeningAccountsList(openingBalances);
+    const entries = Array.isArray(allJournalEntries) ? allJournalEntries : [];
+    return effectiveCdpsAccounts.map((acc) => {
+      const obDebit = openList
+        .filter((o) => normalizeAccountForCdps(o.account_code || o.accountCode || o.code) === acc.code)
+        .reduce((s, o) => s + Number(o.opening_debit ?? o.debitOpening ?? o.initial_debit ?? 0), 0);
+      const obCredit = openList
+        .filter((o) => normalizeAccountForCdps(o.account_code || o.accountCode || o.code) === acc.code)
+        .reduce((s, o) => s + Number(o.opening_credit ?? o.creditOpening ?? o.initial_credit ?? 0), 0);
 
       const netOpen = obDebit - obCredit;
       const initDebit = netOpen > 0 ? netOpen : 0;
       const initCredit = netOpen < 0 ? -netOpen : 0;
 
-      const periodDebit = allJournalEntries
+      const periodDebit = entries
         .filter((je) => normalizeAccountForCdps(je.debit_account) === acc.code)
         .reduce((s, je) => s + Number(je.amount || 0), 0);
-      const periodCredit = allJournalEntries
+      const periodCredit = entries
         .filter((je) => normalizeAccountForCdps(je.credit_account) === acc.code)
         .reduce((s, je) => s + Number(je.amount || 0), 0);
 
@@ -871,7 +924,7 @@ export default function LedgersAndTax() {
         closeCredit,
       };
     });
-  }, [openingBalances, allJournalEntries]);
+  }, [effectiveCdpsAccounts, openingBalances, allJournalEntries]);
 
   const trialTotals = useMemo(() => {
     return trialBalanceRows.reduce(
@@ -1836,11 +1889,7 @@ export default function LedgersAndTax() {
   }, [allJournalEntries, bookDateRange, bookStation]);
 
   const { bookCdpsRows, bookCdpsTotals } = useMemo(() => {
-    const openList = Array.isArray(openingBalances?.accounts)
-      ? openingBalances.accounts
-      : Array.isArray(openingBalances)
-      ? openingBalances
-      : [];
+    const openList = extractOpeningAccountsList(openingBalances);
 
     const priorEntries = (Array.isArray(allJournalEntries) ? allJournalEntries : []).filter((e) => {
       const d = e.entry_date || '';
@@ -1856,7 +1905,7 @@ export default function LedgersAndTax() {
     let totalCloseDebit = 0;
     let totalCloseCredit = 0;
 
-    const rows = TT99_CHART_OF_ACCOUNTS.map((acc) => {
+    const rows = effectiveCdpsAccounts.map((acc) => {
       const matchedObs = openList.filter(
         (o) => normalizeAccountForCdps(o.account_code || o.accountCode || o.code) === acc.code
       );
@@ -1919,7 +1968,7 @@ export default function LedgersAndTax() {
         closeCredit: totalCloseCredit,
       },
     };
-  }, [openingBalances, allJournalEntries, bookDateRange, bookStation, bookFilteredEntries]);
+  }, [effectiveCdpsAccounts, openingBalances, allJournalEntries, bookDateRange, bookStation, bookFilteredEntries]);
 
   const { bookSoCaiRows, bookSoCaiTotals, bookSoCaiInitial } = useMemo(() => {
     const targetAcc = normalizeAccountForCdps(selectedBookAccount);
@@ -2014,106 +2063,101 @@ export default function LedgersAndTax() {
   }, [selectedCashBankBook, bookCdpsRows, bookFilteredEntries]);
 
   const bookPartnerSummary = useMemo(() => {
+    const mergedPartners = [
+      ...(Array.isArray(partners) ? partners : []),
+      ...(Array.isArray(creditCustomers) ? creditCustomers : []).map((c) => ({
+        id: c.id,
+        partner_id: c.id,
+        partner_code: c.customer_code,
+        customer_code: c.customer_code,
+        tax_code: c.tax_code,
+        name: c.company_name,
+        role: 'CUSTOMER',
+      })),
+    ];
+    const partnerMap = computePartnerBalances(
+      bookDateRange.start,
+      bookDateRange.end,
+      openingBalances,
+      allJournalEntries,
+      mergedPartners
+    );
+    const computedRows = Object.values(partnerMap || {});
+
     if (selectedPartnerSide === '131') {
-      return (creditCustomers || []).map((c) => {
-        const cId = Number(c.id);
-        const openDebt = Number(c.opening_debt || 0);
-
-        const custTxs = (creditTransactions || []).filter((t) => Number(t.customer_id) === cId);
-        const pickups = custTxs.filter((t) => t.tx_type === 'FUEL_PICKUP' && t.tx_date >= bookDateRange.start && t.tx_date <= bookDateRange.end);
-        const payments = custTxs.filter((t) => t.tx_type === 'PAYMENT' && t.tx_date >= bookDateRange.start && t.tx_date <= bookDateRange.end);
-
-        const psNợ = pickups.reduce((s, t) => s + Number(t.exact_invoice_amount || t.amount || 0), 0);
-        const psCó = payments.reduce((s, t) => s + Number(t.amount || 0), 0);
-        const closeDebt = openDebt + psNợ - psCó;
-
-        return {
-          id: c.id,
-          code: c.customer_code,
-          name: c.company_name,
-          taxCode: c.tax_code,
-          initDebit: openDebt > 0 ? openDebt : 0,
-          initCredit: openDebt < 0 ? Math.abs(openDebt) : 0,
-          psDebit: psNợ,
-          psCredit: psCó,
-          closeDebit: closeDebt > 0 ? closeDebt : 0,
-          closeCredit: closeDebt < 0 ? Math.abs(closeDebt) : 0,
-        };
-      });
-    } else {
-      // Đọc danh sách Nhà cung cấp thật từ partners + purchaseInvoices + openingBalances (0 dữ liệu giả)
-      const supplierMap = new Map();
-      (partners || [])
-        .filter((p) => {
-          const t = String(p.partner_type || p.type || '').toUpperCase();
-          return t === 'SUPPLIER' || t === 'BOTH' || t === 'VENDOR';
+      return computedRows
+        .filter((r) => {
+          const role = String(r.role || '').toUpperCase();
+          const hasAr =
+            r.ar_open_debit || r.ar_open_credit || r.ar_period_debit || r.ar_period_credit;
+          return hasAr || role === 'CUSTOMER' || role === 'BOTH' || !role;
         })
-        .forEach((p) => {
-          const key = String(p.tax_code || p.code || p.id || p.name || '').trim().toUpperCase();
-          if (!key) return;
-          supplierMap.set(key, {
-            id: p.id || key,
-            code: p.code || p.tax_code || key,
-            name: p.name || p.company_name || key,
-            taxCode: p.tax_code || '',
-            openDebt: Number(p.opening_credit || p.opening_balance || 0) - Number(p.opening_debit || 0),
-          });
-        });
-
-      (purchaseInvoices || []).forEach((inv) => {
-        const key = String(inv.seller_tax_code || inv.supplier_tax_code || inv.supplier_name || '').trim().toUpperCase();
-        if (!key || supplierMap.has(key)) return;
-        supplierMap.set(key, {
-          id: inv.supplier_id || key,
-          code: inv.seller_tax_code || key,
-          name: inv.seller_name || inv.supplier_name || key,
-          taxCode: inv.seller_tax_code || '',
-          openDebt: 0,
-        });
-      });
-
-      const suppliers = Array.from(supplierMap.values());
-      return suppliers.map((s) => {
-        const matchEntry = (e) => {
-          if (e.partner_id && String(e.partner_id) === String(s.id)) return true;
-          const desc = String(e.description || '').toLowerCase();
-          const partnerName = String(e.partner_name || '').toLowerCase();
-          return (
-            (s.taxCode && (desc.includes(s.taxCode.toLowerCase()) || partnerName.includes(s.taxCode.toLowerCase()))) ||
-            (s.code && (desc.includes(s.code.toLowerCase()) || partnerName.includes(s.code.toLowerCase()))) ||
-            (s.name && (desc.includes(s.name.toLowerCase()) || partnerName.includes(s.name.toLowerCase())))
-          );
-        };
-        const psCó = bookFilteredEntries
-          .filter((e) => String(e.credit_account || '').startsWith('331') && matchEntry(e))
-          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-        const psNợ = bookFilteredEntries
-          .filter((e) => String(e.debit_account || '').startsWith('331') && matchEntry(e))
-          .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-        const close = s.openDebt + psCó - psNợ;
-        return {
-          id: s.id,
-          code: s.code,
-          name: s.name,
-          taxCode: s.taxCode,
-          initDebit: s.openDebt < 0 ? Math.abs(s.openDebt) : 0,
-          initCredit: s.openDebt > 0 ? s.openDebt : 0,
-          psDebit: psNợ,
-          psCredit: psCó,
-          closeDebit: close < 0 ? Math.abs(close) : 0,
-          closeCredit: close >= 0 ? close : 0,
-        };
-      });
+        .map((r) => ({
+          id: r.partner_id,
+          code: r.partner_code || r.tax_code || r.partner_id,
+          name: r.name || r.partner_code,
+          taxCode: r.tax_code || '',
+          initDebit: Number(r.ar_open_debit || 0),
+          initCredit: Number(r.ar_open_credit || 0),
+          psDebit: Number(r.ar_period_debit || 0),
+          psCredit: Number(r.ar_period_credit || 0),
+          closeDebit: Number(r.ar_close_debit || 0),
+          closeCredit: Number(r.ar_close_credit || 0),
+        }));
+    } else {
+      return computedRows
+        .filter((r) => {
+          const role = String(r.role || '').toUpperCase();
+          const hasAp =
+            r.ap_open_debit || r.ap_open_credit || r.ap_period_debit || r.ap_period_credit;
+          return hasAp || role === 'SUPPLIER' || role === 'VENDOR' || role === 'BOTH';
+        })
+        .map((r) => ({
+          id: r.partner_id,
+          code: r.partner_code || r.tax_code || r.partner_id,
+          name: r.name || r.partner_code,
+          taxCode: r.tax_code || '',
+          initDebit: Number(r.ap_open_debit || 0),
+          initCredit: Number(r.ap_open_credit || 0),
+          psDebit: Number(r.ap_period_debit || 0),
+          psCredit: Number(r.ap_period_credit || 0),
+          closeDebit: Number(r.ap_close_debit || 0),
+          closeCredit: Number(r.ap_close_credit || 0),
+        }));
     }
-  }, [selectedPartnerSide, creditCustomers, creditTransactions, partners, purchaseInvoices, bookDateRange, bookFilteredEntries]);
+  }, [selectedPartnerSide, creditCustomers, partners, openingBalances, allJournalEntries, bookDateRange]);
 
   const bookInventoryRows = useMemo(() => {
-    // Tổng hợp danh mục hàng hóa thật từ systemConfig.fuelCategories + itemsCatalog + tankDeliveries (0 tồn đầu kỳ ảo)
+    // Tổng hợp danh mục hàng hóa thật từ openingBalances.inventory + systemConfig.fuelCategories + itemsCatalog + tankDeliveries (0 tồn đầu kỳ ảo)
     const itemMap = new Map();
+    const openInvList = Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : [];
+    openInvList.forEach((inv) => {
+      const code = String(inv.item_code || inv.fuel_type || inv.code || '').trim();
+      if (!code) return;
+      const qty = Number(inv.opening_qty ?? inv.qty ?? 0);
+      const val = Number(inv.opening_value ?? inv.value ?? 0);
+      const unitCost = Number(inv.unit_cost || 0) || (qty > 0 ? Math.round(val / qty) : 0);
+      const existing = itemMap.get(code);
+      if (existing) {
+        const nextQty = existing.openQty + qty;
+        const nextVal = Math.round(existing.openQty * existing.unitCost) + (val || Math.round(qty * unitCost));
+        existing.openQty = nextQty;
+        existing.unitCost = nextQty > 0 ? Math.round(nextVal / nextQty) : existing.unitCost;
+      } else {
+        itemMap.set(code, {
+          code,
+          name: inv.item_name || inv.fuel_name || code,
+          unit: inv.unit || 'Lít',
+          openQty: qty,
+          unitCost,
+        });
+      }
+    });
+
     const fuelCats = Array.isArray(systemConfig?.fuelCategories) ? systemConfig.fuelCategories : [];
     fuelCats.forEach((fc) => {
       const code = String(fc.code || fc.id || '').trim();
-      if (!code) return;
+      if (!code || itemMap.has(code)) return;
       itemMap.set(code, {
         code,
         name: fc.name || code,
@@ -2191,7 +2235,7 @@ export default function LedgersAndTax() {
         closeVal,
       };
     });
-  }, [systemConfig?.fuelCategories, itemsCatalog, tankDeliveries, shiftLogs]);
+  }, [openingBalances, systemConfig?.fuelCategories, itemsCatalog, tankDeliveries, shiftLogs]);
 
   const bookAssetRows = useMemo(() => {
     // Đọc 100% từ bảng TSCĐ (fixedAssets) & CCDC trả trước 242 (prepaidTools) thật trên DB
@@ -2375,10 +2419,14 @@ export default function LedgersAndTax() {
 
   // Số dư đầu kỳ cho Sổ Chi Tiết S38
   const s38InitialBalance = useMemo(() => {
-    const openItem = (openingBalances || []).find((o) => o.accountCode === selectedS38Account);
-    const d = Number(openItem?.debitOpening || 0);
-    const c = Number(openItem?.creditOpening || 0);
-    const isDebitSide = ['1', '2', '6', '8'].some((prefix) => selectedS38Account.startsWith(prefix));
+    const openList = extractOpeningAccountsList(openingBalances);
+    const targetAcc = normalizeAccountForCdps(selectedS38Account);
+    const matched = openList.filter(
+      (o) => normalizeAccountForCdps(o.account_code || o.accountCode || o.code) === targetAcc
+    );
+    const d = matched.reduce((s, o) => s + Number(o.opening_debit ?? o.debitOpening ?? 0), 0);
+    const c = matched.reduce((s, o) => s + Number(o.opening_credit ?? o.creditOpening ?? 0), 0);
+    const isDebitSide = ['1', '2', '6', '8'].some((prefix) => targetAcc.startsWith(prefix));
     const balance = isDebitSide ? Math.max(0, d - c) : Math.max(0, c - d);
     return { debit: d, credit: c, balance, isDebitSide };
   }, [openingBalances, selectedS38Account]);
@@ -2446,19 +2494,23 @@ export default function LedgersAndTax() {
 
   // Đối chiếu nhanh Vốn điều lệ 4111 vs Vay 341
   const s38CharterCapitalContributed = useMemo(() => {
-    const open4111 = (openingBalances || []).find((o) => o.accountCode === '4111');
-    const initCredit = Number(open4111?.creditOpening || 0);
+    const openList = extractOpeningAccountsList(openingBalances);
+    const initCredit = openList
+      .filter((o) => normalizeAccountForCdps(o.account_code || o.accountCode || o.code) === '4111')
+      .reduce((s, o) => s + Number(o.opening_credit ?? o.creditOpening ?? 0), 0);
     const psCredit4111 = (allJournalEntries || [])
-      .filter((e) => e.credit_account === '4111')
+      .filter((e) => normalizeAccountForCdps(e.credit_account) === '4111')
       .reduce((s, e) => s + Number(e.amount || 0), 0);
     return initCredit + psCredit4111;
   }, [openingBalances, allJournalEntries]);
 
   const s38LoanBalance341 = useMemo(() => {
-    const open341 = (openingBalances || []).find((o) => o.accountCode === '341');
-    const initCredit = Number(open341?.creditOpening || 0);
-    const psCredit = (allJournalEntries || []).filter((e) => e.credit_account === '341').reduce((s, e) => s + Number(e.amount || 0), 0);
-    const psDebit = (allJournalEntries || []).filter((e) => e.debit_account === '341').reduce((s, e) => s + Number(e.amount || 0), 0);
+    const openList = extractOpeningAccountsList(openingBalances);
+    const initCredit = openList
+      .filter((o) => normalizeAccountForCdps(o.account_code || o.accountCode || o.code) === '3411')
+      .reduce((s, o) => s + Number(o.opening_credit ?? o.creditOpening ?? 0), 0);
+    const psCredit = (allJournalEntries || []).filter((e) => normalizeAccountForCdps(e.credit_account) === '3411').reduce((s, e) => s + Number(e.amount || 0), 0);
+    const psDebit = (allJournalEntries || []).filter((e) => normalizeAccountForCdps(e.debit_account) === '3411').reduce((s, e) => s + Number(e.amount || 0), 0);
     return Math.max(0, initCredit + psCredit - psDebit);
   }, [openingBalances, allJournalEntries]);
 

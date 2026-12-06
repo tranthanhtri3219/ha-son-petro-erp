@@ -206,21 +206,58 @@ function createEmptyPartnerRecord(id, meta = {}) {
   };
 }
 
+function normalizeTaxCode(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/[\s.-]+/g, '')
+    .toUpperCase();
+}
+
+function normalizePartnerText(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
 function findOrCreatePartnerInMap(partnerMap, keyCandidates = [], meta = {}) {
   const cleanKeys = keyCandidates.map((k) => String(k || '').trim()).filter(Boolean);
   for (const key of cleanKeys) {
     if (partnerMap[key]) return partnerMap[key];
   }
-  const byAttr = Object.values(partnerMap).find((x) =>
-    cleanKeys.some(
-      (k) =>
-        x.partner_id === k ||
-        x.partner_code === k ||
-        (x.tax_code && x.tax_code === k) ||
-        (x.name && x.name === k)
-    )
+
+  const cleanTaxCandidates = [
+    normalizeTaxCode(meta.tax_code),
+    ...cleanKeys.map((k) => normalizeTaxCode(k)),
+  ].filter((t) => t.length >= 9);
+  const upperKeys = new Set(cleanKeys.map((k) => k.toUpperCase()));
+  const normNameCandidates = new Set(
+    [normalizePartnerText(meta.name), ...cleanKeys.map((k) => normalizePartnerText(k))].filter(Boolean)
   );
-  if (byAttr) return byAttr;
+
+  // Ưu tiên 1: Khớp theo Mã số thuế (MST) chuẩn hóa — khóa định danh duy nhất liên thông 131/331
+  if (cleanTaxCandidates.length > 0) {
+    const byTax = Object.values(partnerMap).find((x) => {
+      const xTax = normalizeTaxCode(x.tax_code);
+      return xTax.length >= 9 && cleanTaxCandidates.includes(xTax);
+    });
+    if (byTax) return byTax;
+  }
+
+  // Ưu tiên 2: Khớp theo partner_id / partner_code (không phân biệt hoa thường)
+  const byCodeOrId = Object.values(partnerMap).find((x) => {
+    const xId = String(x.partner_id || '').trim().toUpperCase();
+    const xCode = String(x.partner_code || '').trim().toUpperCase();
+    return (xId && upperKeys.has(xId)) || (xCode && upperKeys.has(xCode));
+  });
+  if (byCodeOrId) return byCodeOrId;
+
+  // Ưu tiên 3: Khớp theo tên đối tác chuẩn hóa (trường hợp cá nhân không có MST)
+  const byName = Object.values(partnerMap).find((x) => {
+    const xName = normalizePartnerText(x.name);
+    return xName && normNameCandidates.has(xName);
+  });
+  if (byName) return byName;
 
   const primaryId = cleanKeys[0] || `unknown-${Object.keys(partnerMap).length + 1}`;
   const created = createEmptyPartnerRecord(primaryId, meta);
@@ -230,17 +267,34 @@ function findOrCreatePartnerInMap(partnerMap, keyCandidates = [], meta = {}) {
 
 /**
  * Tính số dư công nợ chi tiết theo từng đối tác (partner_id) trên TK 131 và 331
+ * - Hỗ trợ cả 2 cách gọi: positional (fromDate, toDate, openingBalances, journalEntries, partners)
+ *   và options object ({ fromDate, toDate, openingBalances, journalEntries, partners }).
  * - Chỉ tính bút toán POSTED.
  * - Nạp số dư đầu kỳ cả 131 (Khách hàng) và 331 (Nhà cung cấp) từ openingBalances.partners / customers / suppliers / vendors.
+ * - Ưu tiên đối chiếu theo MST (tax_code) chuẩn hóa để cấn trừ 131/331 chính xác dù mã KH/NCC khác nhau.
  * - Bút toán 131/331 thiếu partner_id được ghi nhận rõ vào missingPartnerEntries (MISSING_PARTNER) thay vì bỏ qua im lặng.
  */
 export function computePartnerBalances(
-  fromDate,
-  toDate,
-  openingBalances = {},
-  journalEntries = [],
-  partners = []
+  fromDateOrOpts,
+  toDateArg,
+  openingBalancesArg = {},
+  journalEntriesArg = [],
+  partnersArg = []
 ) {
+  let fromDate = fromDateOrOpts;
+  let toDate = toDateArg;
+  let openingBalances = openingBalancesArg;
+  let journalEntries = journalEntriesArg;
+  let partners = partnersArg;
+
+  if (fromDateOrOpts && typeof fromDateOrOpts === 'object' && !Array.isArray(fromDateOrOpts)) {
+    fromDate = fromDateOrOpts.fromDate;
+    toDate = fromDateOrOpts.toDate;
+    openingBalances = fromDateOrOpts.openingBalances || {};
+    journalEntries = fromDateOrOpts.journalEntries || [];
+    partners = fromDateOrOpts.partners || [];
+  }
+
   const normFrom = normalizeDateStr(fromDate);
   const normTo = normalizeDateStr(toDate);
   const entries = Array.isArray(journalEntries) ? journalEntries : [];
@@ -249,13 +303,14 @@ export function computePartnerBalances(
   const missingPartnerEntries = [];
 
   (Array.isArray(partners) ? partners : []).forEach((p) => {
-    const id = p.id || p.partner_id || p.partner_code || p.tax_code;
+    if (!p) return;
+    const id = p.id || p.partner_id || p.partner_code || p.customer_code || p.tax_code;
     if (!id) return;
     partnerMap[id] = createEmptyPartnerRecord(id, {
-      partner_code: p.partner_code || id,
-      tax_code: p.tax_code,
-      name: p.name || p.company_name || p.partner_name,
-      role: p.role,
+      partner_code: p.partner_code || p.customer_code || id,
+      tax_code: p.tax_code || '',
+      name: p.name || p.company_name || p.full_name || p.partner_name || '',
+      role: p.role || p.partner_type || '',
       sub_account_131: p.sub_account_131,
     });
   });
@@ -376,38 +431,68 @@ export function computePartnerBalances(
       });
     }
 
+    const entryTax = String(e.partner_tax_code || e.tax_code || '').trim();
+    const entryName = String(e.partner_name || '').trim();
     if (eDate < normFrom) {
       if (is131Debit && drPartnerId) {
-        const p = findOrCreatePartnerInMap(partnerMap, [drPartnerId], { name: e.partner_name || drPartnerId });
+        const p = findOrCreatePartnerInMap(partnerMap, [drPartnerId, entryTax, entryName], {
+          tax_code: entryTax,
+          name: entryName || drPartnerId,
+        });
         p.ar_open_debit += drAmt;
       }
       if (is131Credit && crPartnerId) {
-        const p = findOrCreatePartnerInMap(partnerMap, [crPartnerId], { name: e.partner_name || crPartnerId });
+        const p = findOrCreatePartnerInMap(partnerMap, [crPartnerId, entryTax, entryName], {
+          tax_code: entryTax,
+          name: entryName || crPartnerId,
+        });
         p.ar_open_credit += crAmt;
       }
       if (is331Debit && drPartnerId) {
-        const p = findOrCreatePartnerInMap(partnerMap, [drPartnerId], { name: e.partner_name || drPartnerId, role: 'SUPPLIER' });
+        const p = findOrCreatePartnerInMap(partnerMap, [drPartnerId, entryTax, entryName], {
+          tax_code: entryTax,
+          name: entryName || drPartnerId,
+          role: 'SUPPLIER',
+        });
         p.ap_open_debit += drAmt;
       }
       if (is331Credit && crPartnerId) {
-        const p = findOrCreatePartnerInMap(partnerMap, [crPartnerId], { name: e.partner_name || crPartnerId, role: 'SUPPLIER' });
+        const p = findOrCreatePartnerInMap(partnerMap, [crPartnerId, entryTax, entryName], {
+          tax_code: entryTax,
+          name: entryName || crPartnerId,
+          role: 'SUPPLIER',
+        });
         p.ap_open_credit += crAmt;
       }
     } else if (eDate >= normFrom && eDate <= normTo) {
       if (is131Debit && drPartnerId) {
-        const p = findOrCreatePartnerInMap(partnerMap, [drPartnerId], { name: e.partner_name || drPartnerId });
+        const p = findOrCreatePartnerInMap(partnerMap, [drPartnerId, entryTax, entryName], {
+          tax_code: entryTax,
+          name: entryName || drPartnerId,
+        });
         p.ar_period_debit += drAmt;
       }
       if (is131Credit && crPartnerId) {
-        const p = findOrCreatePartnerInMap(partnerMap, [crPartnerId], { name: e.partner_name || crPartnerId });
+        const p = findOrCreatePartnerInMap(partnerMap, [crPartnerId, entryTax, entryName], {
+          tax_code: entryTax,
+          name: entryName || crPartnerId,
+        });
         p.ar_period_credit += crAmt;
       }
       if (is331Debit && drPartnerId) {
-        const p = findOrCreatePartnerInMap(partnerMap, [drPartnerId], { name: e.partner_name || drPartnerId, role: 'SUPPLIER' });
+        const p = findOrCreatePartnerInMap(partnerMap, [drPartnerId, entryTax, entryName], {
+          tax_code: entryTax,
+          name: entryName || drPartnerId,
+          role: 'SUPPLIER',
+        });
         p.ap_period_debit += drAmt;
       }
       if (is331Credit && crPartnerId) {
-        const p = findOrCreatePartnerInMap(partnerMap, [crPartnerId], { name: e.partner_name || crPartnerId, role: 'SUPPLIER' });
+        const p = findOrCreatePartnerInMap(partnerMap, [crPartnerId, entryTax, entryName], {
+          tax_code: entryTax,
+          name: entryName || crPartnerId,
+          role: 'SUPPLIER',
+        });
         p.ap_period_credit += crAmt;
       }
     }
@@ -424,6 +509,8 @@ export function computePartnerBalances(
       p.ar_close_debit = 0;
       p.ar_close_credit = totalArCr - totalArDr;
     }
+    p.ar_closing_debit = p.ar_close_debit;
+    p.ar_closing_credit = p.ar_close_credit;
 
     const totalApDr = p.ap_open_debit + p.ap_period_debit;
     const totalApCr = p.ap_open_credit + p.ap_period_credit;
@@ -434,9 +521,16 @@ export function computePartnerBalances(
       p.ap_close_credit = 0;
       p.ap_close_debit = totalApDr - totalApCr;
     }
+    p.ap_closing_debit = p.ap_close_debit;
+    p.ap_closing_credit = p.ap_close_credit;
   });
 
-  // Gắn cảnh báo thiếu partner_id (non-enumerable để Object.values(partnerMap) giữ nguyên mảng đối tác)
+  // Gắn cảnh báo thiếu partner_id và alias rows (non-enumerable để Object.values(partnerMap) giữ nguyên mảng đối tác)
+  Object.defineProperty(partnerMap, 'rows', {
+    value: Object.values(partnerMap),
+    enumerable: false,
+    configurable: true,
+  });
   Object.defineProperty(partnerMap, 'missingPartnerEntries', {
     value: missingPartnerEntries,
     enumerable: false,

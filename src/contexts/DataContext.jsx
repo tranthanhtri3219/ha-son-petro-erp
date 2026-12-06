@@ -1154,6 +1154,15 @@ export function DataProvider({ children }) {
             if (extraCfg.office_cost_allocation_config && typeof extraCfg.office_cost_allocation_config === 'object') {
               setOfficeCostAllocationConfig(extraCfg.office_cost_allocation_config);
             }
+            if (Array.isArray(extraCfg.lube_inventory)) {
+              setLubeInventory(extraCfg.lube_inventory);
+            }
+            if (Array.isArray(extraCfg.xml_input_invoices)) {
+              setXmlInputInvoices(extraCfg.xml_input_invoices);
+            }
+            if (Array.isArray(extraCfg.output_invoices)) {
+              setOutputInvoices(extraCfg.output_invoices);
+            }
           }
           setStaffList(bundle.employees || []);
           if (bundle.attendanceMatrix) {
@@ -1187,6 +1196,9 @@ export function DataProvider({ children }) {
       setMatchedDebtVouchers,
       setMonthlyClosingSteps,
       setOfficeCostAllocationConfig,
+      setLubeInventory,
+      setXmlInputInvoices,
+      setOutputInvoices,
       setStaffList,
       setAttendanceMatrices,
       setPayrollRecords,
@@ -2122,11 +2134,49 @@ export function DataProvider({ children }) {
     [priceAdjustments, priceUpdates, systemConfig?.fuelCategories, stations, systemConfig?.stations]
   );
 
+  const addTankDeliveryRef = useRef(null);
+
   const creditCustomers = useMemo(() => {
     const hasRetail = rawCustomers.some((c) => c.customer_code === 'KH-LE' || c.is_retail_pool);
-    const list = hasRetail ? rawCustomers : [SYSTEM_RETAIL_CUSTOMER, ...rawCustomers];
-    return recalculateCustomersWithTransactions(list, creditTransactions);
-  }, [rawCustomers, creditTransactions]);
+    const baseList = hasRetail ? rawCustomers : [SYSTEM_RETAIL_CUSTOMER, ...rawCustomers];
+    const openPartners = Array.isArray(openingBalances?.partners) ? openingBalances.partners : [];
+    const cleanTax = (v) => String(v || '').trim().replace(/[\s.-]+/g, '').toUpperCase();
+    const cleanName = (v) => String(v || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+    const enrichedList =
+      openPartners.length === 0
+        ? baseList
+        : baseList.map((cust) => {
+            if (!cust || cust.is_retail_pool || cust.customer_code === 'KH-LE') return cust;
+            const cTax = cleanTax(cust.tax_code);
+            const cCode = String(cust.customer_code || '').trim().toUpperCase();
+            const cName = cleanName(cust.company_name);
+            const matchedRows = openPartners.filter((row) => {
+              if (!row) return false;
+              const pType = String(row.partner_type || row.role || '').trim().toUpperCase();
+              const acc = String(row.account_code || '').trim();
+              if (pType === 'SUPPLIER' || acc.startsWith('331')) return false;
+              const rTax = cleanTax(row.tax_code);
+              if (cTax.length >= 9 && rTax.length >= 9 && rTax === cTax) return true;
+              const rCode = String(row.partner_code || row.partner_id || '').trim().toUpperCase();
+              if (cCode && rCode && rCode === cCode) return true;
+              const rName = cleanName(row.partner_name || row.name);
+              if (cName && rName && rName === cName) return true;
+              return false;
+            });
+            if (matchedRows.length === 0) return cust;
+            const obNet131 = matchedRows.reduce(
+              (s, row) => s + Number(row.opening_debit ?? 0) - Number(row.opening_credit ?? 0),
+              0
+            );
+            return {
+              ...cust,
+              opening_debt: Number(cust.opening_debt || 0) !== 0 ? Number(cust.opening_debt) : obNet131,
+            };
+          });
+
+    return recalculateCustomersWithTransactions(enrichedList, creditTransactions);
+  }, [rawCustomers, creditTransactions, openingBalances]);
 
   const allJournalEntries = useMemo(() => {
     const entries = [];
@@ -2452,7 +2502,15 @@ export function DataProvider({ children }) {
       vat_status: 'KKKNT (NQ 43/2026)',
       invoice_type: payload.invoice_type || 'POS_SINGLE',
     };
-    setOutputInvoices((prev) => [newInv, ...prev]);
+    const nextList = [newInv, ...(Array.isArray(outputInvoices) ? outputInvoices : [])];
+    setOutputInvoices(nextList);
+    if (isSupabaseMode() && userProfile?.company_id) {
+      await patchSystemConfigExtraRemote({
+        companyId: userProfile.company_id,
+        patch: { output_invoices: nextList },
+        userId: userProfile?.id || null,
+      });
+    }
     return newInv;
   };
 
@@ -2479,8 +2537,40 @@ export function DataProvider({ children }) {
       });
     });
     if (newEntries.length > 0) {
-      setManualJournalEntries((prev) => [...newEntries, ...prev]);
-      setBankReconciledIds((prev) => [...new Set([...prev, ...newIds])]);
+      if (isSupabaseMode() && userProfile?.company_id) {
+        for (const item of newEntries) {
+          const isInflow = String(item.debit_account || '').startsWith('112');
+          await postManualVoucherBundleRemote({
+            companyId: userProfile.company_id,
+            stationId: null,
+            voucherType: isInflow ? 'BC' : 'BN',
+            voucherDate: item.entry_date,
+            voucherNo: item.voucher_no,
+            description: item.description,
+            sourceModule: item.source_module,
+            entries: [
+              {
+                debit_account: item.debit_account,
+                credit_account: item.credit_account,
+                amount: item.amount,
+                description: item.description,
+              },
+            ],
+            idempotencyKey: `bank-stmt:${item.voucher_no}:${item.entry_date}:${item.amount}`,
+          });
+        }
+        const nextRecIds = [...new Set([...(Array.isArray(bankReconciledIds) ? bankReconciledIds : []), ...newIds])];
+        setBankReconciledIds(nextRecIds);
+        await patchSystemConfigExtraRemote({
+          companyId: userProfile.company_id,
+          patch: { bank_reconciled_ids: nextRecIds },
+          userId: userProfile?.id || null,
+        });
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setManualJournalEntries((prev) => [...newEntries, ...prev]);
+        setBankReconciledIds((prev) => [...new Set([...prev, ...newIds])]);
+      }
     }
     return newEntries.length;
   };
@@ -2552,7 +2642,15 @@ export function DataProvider({ children }) {
       unit_price: Number(payload.unit_price || 0),
       allocations: Array.isArray(payload.allocations) ? payload.allocations : [],
     };
-    setXmlInputInvoices((prev) => [newInv, ...prev]);
+    const nextList = [newInv, ...(Array.isArray(xmlInputInvoices) ? xmlInputInvoices : [])];
+    setXmlInputInvoices(nextList);
+    if (isSupabaseMode() && userProfile?.company_id) {
+      await patchSystemConfigExtraRemote({
+        companyId: userProfile.company_id,
+        patch: { xml_input_invoices: nextList },
+        userId: userProfile?.id || null,
+      });
+    }
 
     // Nếu có phân bổ về bồn chứa xăng dầu, tự động đẩy vào tankDeliveries
     if (Array.isArray(payload.allocations) && payload.allocations.length > 0) {
@@ -2568,7 +2666,7 @@ export function DataProvider({ children }) {
         unit_price: Number(payload.unit_price || 0),
         amount: Number(alloc.liters || 0) * Number(payload.unit_price || 0),
       }));
-      addTankDelivery(deliveryRows);
+      await addTankDelivery(deliveryRows);
     }
 
     return newInv;
@@ -4432,47 +4530,45 @@ export function DataProvider({ children }) {
         return { success: false, message: 'Số lượng và đơn giá vốn phải lớn hơn 0!' };
       }
 
-      setLubeInventory((prev) => {
-        const list = Array.isArray(prev) ? [...prev] : [];
-        const idx = list.findIndex(
-          (item) => sameStationId(item.station_id, station_id) && item.lube_code === lube_code
-        );
-        if (idx >= 0) {
-          const current = list[idx];
-          const newImported = (Number(current.imported_qty) || 0) + numQty;
-          const newClosing = (Number(current.opening_qty) || 0) + newImported - (Number(current.sold_qty) || 0);
-          list[idx] = {
-            ...current,
-            imported_qty: newImported,
-            closing_qty: newClosing,
-            unit_cost: numCost,
-          };
-        } else {
-          const matchedSt = (stations || []).find((s) => sameStationId(s.id, station_id));
-          list.push({
-            id: Date.now(),
-            station_id,
-            station_code: station_code || matchedSt?.station_code || '',
-            lube_code,
-            lube_name,
-            unit_name,
-            opening_qty: 0,
-            imported_qty: numQty,
-            sold_qty: 0,
-            closing_qty: numQty,
-            unit_cost: numCost,
-            unit_price: Math.round(numCost * 1.3),
-          });
-        }
-        return list;
-      });
+      const nextLubeList = Array.isArray(lubeInventory) ? [...lubeInventory] : [];
+      const idx = nextLubeList.findIndex(
+        (item) => sameStationId(item.station_id, station_id) && item.lube_code === lube_code
+      );
+      const matchedSt = (stations || []).find((s) => sameStationId(s.id, station_id));
+      if (idx >= 0) {
+        const current = nextLubeList[idx];
+        const newImported = (Number(current.imported_qty) || 0) + numQty;
+        const newClosing = (Number(current.opening_qty) || 0) + newImported - (Number(current.sold_qty) || 0);
+        nextLubeList[idx] = {
+          ...current,
+          imported_qty: newImported,
+          closing_qty: newClosing,
+          unit_cost: numCost,
+        };
+      } else {
+        nextLubeList.push({
+          id: Date.now(),
+          station_id,
+          station_code: station_code || matchedSt?.station_code || '',
+          lube_code,
+          lube_name,
+          unit_name,
+          opening_qty: 0,
+          imported_qty: numQty,
+          sold_qty: 0,
+          closing_qty: numQty,
+          unit_cost: numCost,
+          unit_price: Math.round(numCost * 1.3),
+        });
+      }
+      setLubeInventory(nextLubeList);
 
       // Bút toán Nợ 1561 / Có 331 (hoặc 1111, 1121)
-      const matchedSt = (stations || []).find((s) => sameStationId(s.id, station_id));
       const voucherNo = `PNK-LUBE-${Date.now().toString().slice(-6)}`;
+      const entryDate = getTodayVN();
       const entry = {
         id: `je-lube-in-${Date.now()}`,
-        entry_date: new Date().toISOString().split('T')[0],
+        entry_date: entryDate,
         voucher_no: voucherNo,
         source_module: 'Kho Dầu Nhớt & Phụ Trợ',
         station_code: station_code || matchedSt?.station_code || '',
@@ -4484,7 +4580,35 @@ export function DataProvider({ children }) {
         is_auto: true,
         doc_status: 'POSTED',
       };
-      setManualJournalEntries((prev) => [entry, ...(Array.isArray(prev) ? prev : [])]);
+      if (isSupabaseMode() && userProfile?.company_id) {
+        await patchSystemConfigExtraRemote({
+          companyId: userProfile.company_id,
+          patch: { lube_inventory: nextLubeList },
+          userId: userProfile?.id || null,
+        });
+        await postManualVoucherBundleRemote({
+          companyId: userProfile.company_id,
+          stationId: matchedSt?.id || null,
+          voucherType: 'NK',
+          voucherDate: entryDate,
+          voucherNo,
+          description: entry.description,
+          sourceModule: entry.source_module,
+          entries: [
+            {
+              debit_account: entry.debit_account,
+              credit_account: entry.credit_account,
+              amount: totalAmount,
+              description: entry.description,
+              partner_name: supplier_name,
+            },
+          ],
+          idempotencyKey: `lube-in:${voucherNo}`,
+        });
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setManualJournalEntries((prev) => [entry, ...(Array.isArray(prev) ? prev : [])]);
+      }
 
       return {
         success: true,
@@ -4492,7 +4616,7 @@ export function DataProvider({ children }) {
         voucherNo,
       };
     },
-    [stations, setLubeInventory, setManualJournalEntries]
+    [lubeInventory, stations, userProfile?.company_id, userProfile?.id, setLubeInventory, setManualJournalEntries, refreshAccountingPeriod]
   );
 
   // 7. Bán lẻ Dầu nhớt & Phụ trợ tại trạm (Nợ 1111 / Có 5111 & Nợ 632 / Có 1561)
@@ -4501,27 +4625,21 @@ export function DataProvider({ children }) {
       const numQty = Number(qty || 0);
       if (numQty <= 0) return { success: false, message: 'Số lượng bán phải lớn hơn 0!' };
 
-      let itemFound = null;
-      setLubeInventory((prev) => {
-        const list = Array.isArray(prev) ? [...prev] : [];
-        const idx = list.findIndex(
-          (item) => sameStationId(item.station_id, station_id) && item.lube_code === lube_code
-        );
-        if (idx >= 0) {
-          const current = list[idx];
-          itemFound = current;
-          const newSold = (Number(current.sold_qty) || 0) + numQty;
-          const newClosing = (Number(current.opening_qty) || 0) + (Number(current.imported_qty) || 0) - newSold;
-          list[idx] = {
-            ...current,
-            sold_qty: newSold,
-            closing_qty: Math.max(0, newClosing),
-          };
-        }
-        return list;
-      });
+      const nextLubeList = Array.isArray(lubeInventory) ? [...lubeInventory] : [];
+      const idx = nextLubeList.findIndex(
+        (item) => sameStationId(item.station_id, station_id) && item.lube_code === lube_code
+      );
+      if (idx < 0) return { success: false, message: 'Không tìm thấy mặt hàng trong kho trạm!' };
 
-      if (!itemFound) return { success: false, message: 'Không tìm thấy mặt hàng trong kho trạm!' };
+      const itemFound = nextLubeList[idx];
+      const newSold = (Number(itemFound.sold_qty) || 0) + numQty;
+      const newClosing = (Number(itemFound.opening_qty) || 0) + (Number(itemFound.imported_qty) || 0) - newSold;
+      nextLubeList[idx] = {
+        ...itemFound,
+        sold_qty: newSold,
+        closing_qty: Math.max(0, newClosing),
+      };
+      setLubeInventory(nextLubeList);
 
       const price = Number(unit_price || itemFound.unit_price || 0);
       const cost = Number(itemFound.unit_cost || 0);
@@ -4529,8 +4647,9 @@ export function DataProvider({ children }) {
       const totalCost = numQty * cost;
 
       const voucherNo = `PXK-LUBE-${Date.now().toString().slice(-6)}`;
-      const today = new Date().toISOString().split('T')[0];
-      const stCode = station_code || (station_id === 2 ? 'HSP-CH02' : 'HSP-CH01');
+      const today = getTodayVN();
+      const matchedSt = (stations || []).find((s) => sameStationId(s.id, station_id));
+      const stCode = station_code || matchedSt?.station_code || '';
 
       const entries = [
         {
@@ -4561,7 +4680,34 @@ export function DataProvider({ children }) {
         },
       ];
 
-      setManualJournalEntries((prev) => [...entries, ...(Array.isArray(prev) ? prev : [])]);
+      if (isSupabaseMode() && userProfile?.company_id) {
+        await patchSystemConfigExtraRemote({
+          companyId: userProfile.company_id,
+          patch: { lube_inventory: nextLubeList },
+          userId: userProfile?.id || null,
+        });
+        await postManualVoucherBundleRemote({
+          companyId: userProfile.company_id,
+          stationId: matchedSt?.id || null,
+          voucherType: 'XK',
+          voucherDate: today,
+          voucherNo,
+          description: `Xuất bán phụ trợ ${itemFound.lube_name} (${numQty} ${itemFound.unit_name || 'chai'})`,
+          sourceModule: 'Bán lẻ Phụ trợ',
+          entries: entries
+            .filter((e) => Number(e.amount || 0) > 0)
+            .map((e) => ({
+              debit_account: e.debit_account,
+              credit_account: e.credit_account,
+              amount: e.amount,
+              description: e.description,
+            })),
+          idempotencyKey: `lube-out:${voucherNo}`,
+        });
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setManualJournalEntries((prev) => [...entries, ...(Array.isArray(prev) ? prev : [])]);
+      }
 
       return {
         success: true,
@@ -4569,7 +4715,7 @@ export function DataProvider({ children }) {
         voucherNo,
       };
     },
-    [setLubeInventory, setManualJournalEntries]
+    [lubeInventory, stations, userProfile?.company_id, userProfile?.id, setLubeInventory, setManualJournalEntries, refreshAccountingPeriod]
   );
 
   // Helper lấy thông tin & số liệu xem trước 4 bước chốt tháng
@@ -5684,11 +5830,39 @@ export function DataProvider({ children }) {
         created_at: now.toISOString(),
       };
 
-      // Atomic commit
-      setPurchaseInvoices((prev) => [newPurchaseInvoice, ...(Array.isArray(prev) ? prev : [])]);
-      setTankDeliveries((prev) => [newTankDelivery, ...(Array.isArray(prev) ? prev : [])]);
-      setManualJournalEntries((prev) => [...(Array.isArray(prev) ? prev : []), ...newJournalEntries]);
-      setVoucherVault((prev) => [vaultEntry, ...(Array.isArray(prev) ? prev : [])]);
+      // Atomic commit (Supabase Single Source of Truth + Local fallback)
+      if (isSupabaseMode() && userProfile?.company_id) {
+        if (typeof addPurchaseInvoice === 'function') {
+          await addPurchaseInvoice(newPurchaseInvoice);
+        }
+        if (typeof addTankDeliveryRef.current === 'function') {
+          await addTankDeliveryRef.current([newTankDelivery]);
+        }
+        await postManualVoucherBundleRemote({
+          companyId: userProfile.company_id,
+          stationId: stObj.id || null,
+          voucherType: 'NK',
+          voucherDate: invDate,
+          voucherNo,
+          description: newPurchaseInvoice.description,
+          sourceModule: 'PURCHASE_INVOICE_XML',
+          entries: newJournalEntries.map((e) => ({
+            debit_account: e.debit_account,
+            credit_account: e.credit_account,
+            amount: e.amount,
+            description: e.description,
+            partner_name: e.partner_name,
+            partner_tax_code: e.partner_tax_code,
+          })),
+          idempotencyKey: `xml-fuel:${uniqueKey}`,
+        });
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setPurchaseInvoices((prev) => [newPurchaseInvoice, ...(Array.isArray(prev) ? prev : [])]);
+        setTankDeliveries((prev) => [newTankDelivery, ...(Array.isArray(prev) ? prev : [])]);
+        setManualJournalEntries((prev) => [...(Array.isArray(prev) ? prev : []), ...newJournalEntries]);
+        setVoucherVault((prev) => [vaultEntry, ...(Array.isArray(prev) ? prev : [])]);
+      }
 
       logAuditEvent({
         action: 'IMPORT_FUEL_PURCHASE_XML',
@@ -5704,7 +5878,7 @@ export function DataProvider({ children }) {
         message: `Đã đồng bộ thành công HĐ ${invoiceNo} (${liters.toLocaleString('vi-VN')}L ${fuelItemName}) vào Kho & Sổ 1561!`,
       };
     },
-    [purchaseInvoices, isPeriodLocked, itemsCatalog, voucherVault, stations, numberToVietnameseWords, setPurchaseInvoices, setTankDeliveries, setManualJournalEntries, setVoucherVault, logAuditEvent]
+    [purchaseInvoices, isPeriodLocked, itemsCatalog, voucherVault, stations, userProfile?.company_id, addPurchaseInvoice, refreshAccountingPeriod, numberToVietnameseWords, setPurchaseInvoices, setTankDeliveries, setManualJournalEntries, setVoucherVault, logAuditEvent]
   );
 
   // Mở khóa hoặc xóa Hóa đơn Nhập Xăng Dầu XML đồng bộ
@@ -7030,13 +7204,23 @@ export function DataProvider({ children }) {
   const importLubeStock = async ({ lube_id, add_qty }) => {
     const qty = Number(add_qty || 0);
     if (qty <= 0) return;
-    setLubeInventory((prev) =>
-      prev.map((item) => {
-        if (Number(item.id) !== Number(lube_id)) return item;
-        const nextImported = Number(item.imported_qty) + qty;
-        return { ...item, imported_qty: nextImported, closing_qty: Number(item.opening_qty) + nextImported - Number(item.sold_qty) };
-      })
-    );
+    const nextList = (Array.isArray(lubeInventory) ? lubeInventory : []).map((item) => {
+      if (String(item.id) !== String(lube_id)) return item;
+      const nextImported = Number(item.imported_qty || 0) + qty;
+      return {
+        ...item,
+        imported_qty: nextImported,
+        closing_qty: Number(item.opening_qty || 0) + nextImported - Number(item.sold_qty || 0),
+      };
+    });
+    setLubeInventory(nextList);
+    if (isSupabaseMode() && userProfile?.company_id) {
+      await patchSystemConfigExtraRemote({
+        companyId: userProfile.company_id,
+        patch: { lube_inventory: nextList },
+        userId: userProfile?.id || null,
+      });
+    }
   };
 
   // addSupplierQuote được ủy quyền qua createAdminComplianceActions (adminComplianceService.js)
@@ -7346,12 +7530,17 @@ export function DataProvider({ children }) {
       setVoucherVault,
     ]
   );
+  addTankDeliveryRef.current = addTankDelivery;
 
   // =========================================================================
   // HỢP NHẤT DÒNG TIỀN THỰC (CASHFLOW BRIDGE) - TK 111, 112
   // =========================================================================
   const unifiedCashflow = useMemo(() => {
-    const safeOpeningBalances = Array.isArray(openingBalances) ? openingBalances : [];
+    const safeOpeningBalances = Array.isArray(openingBalances?.accounts)
+      ? openingBalances.accounts
+      : Array.isArray(openingBalances)
+      ? openingBalances
+      : [];
     const safeShifts = Array.isArray(shiftLogs) ? shiftLogs : [];
     const safeCreditTxs = Array.isArray(creditTransactions) ? creditTransactions : [];
     const safeRequests = Array.isArray(requests) ? requests : [];
