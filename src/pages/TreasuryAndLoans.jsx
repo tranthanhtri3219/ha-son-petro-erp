@@ -12,7 +12,7 @@ import CurrencyInput from '../components/CurrencyInput';
 import ErpProcessHub from '../components/ErpProcessHub';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import Requests from './Requests';
-import { parseBankStatementFile } from '../utils/bankStatementReconcileEngine';
+import { parseBankStatementFile, downloadStatementTemplateCSV } from '../utils/bankStatementReconcileEngine';
 import { downloadBankStatementTemplate } from '../utils/excelTemplateGenerator';
 import ExcelImportExportBar from '../components/ExcelImportExportBar';
 import { nextMonotonicVoucherNo } from '../utils/ledgerGuards';
@@ -63,6 +63,9 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     openingBalances = {},
     voucherVault = [],
     partners = [],
+    bankReconciledIds = [],
+    toggleBankReconcile,
+    importBankStatementBatch,
     reconcileBankBatch,
     createCashOrBankVoucher,
   } = useData();
@@ -74,7 +77,16 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
   const loanEarlyDays = Number(systemConfig?.alertRules?.loanAlertDays?.early || 15);
 
   // Tab điều hướng nội bộ (ErpProcessHub): process | requests_bank | bank_vouchers | bank_reconcile | loans | cashflow_ledger | forecast | ledger_3411
-  const [activeSubTab, setActiveSubTab] = useState('process');
+  const [activeSubTab, setActiveSubTab] = useState(() => {
+    try {
+      const pending = window.sessionStorage?.getItem('hsp_pending_treasury_subtab');
+      if (pending) {
+        window.sessionStorage.removeItem('hsp_pending_treasury_subtab');
+        return pending;
+      }
+    } catch (err) { /* ignore */ }
+    return 'process';
+  });
   const [bankVoucherFilter, setBankVoucherFilter] = useState('ALL');
   const [bankVoucherSearch, setBankVoucherSearch] = useState('');
   const [previewVoucherData, setPreviewVoucherData] = useState(null);
@@ -85,11 +97,14 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
   const [transferModal, setTransferModal] = useState(null);
   const [transferError, setTransferError] = useState('');
 
-  // Đối chiếu ngân hàng (1121) & Import sao kê
-  const [reconcileBankAcc, setReconcileBankAcc] = useState('1121.ACB');
+  // Đối chiếu ngân hàng (1121) & Import sao kê (động theo tài khoản thật của doanh nghiệp)
+  const [reconcileBankAcc, setReconcileBankAcc] = useState('');
   const [statementClosingInput, setStatementClosingInput] = useState(0);
   const [importedStmtRows, setImportedStmtRows] = useState([]);
   const [selectedStmtIds, setSelectedStmtIds] = useState([]);
+  const [isPostingStmt, setIsPostingStmt] = useState(false);
+  const [showManualStmtPaste, setShowManualStmtPaste] = useState(false);
+  const [manualStmtText, setManualStmtText] = useState('');
 
   // Bộ lọc cho Sổ Dòng Tiền Hợp Nhất (TK 111, 112)
   const [cashflowAccountFilter, setCashflowAccountFilter] = useState('ALL'); // 'ALL' | '111' | '112'
@@ -120,7 +135,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
 
   // Modal State: Tất toán KUNN
   const [settleModalLoan, setSettleModalLoan] = useState(null);
-  const [settleBankAcc, setSettleBankAcc] = useState('1121.VCB');
+  const [settleBankAcc, setSettleBankAcc] = useState('');
   const [settleSuccessMsg, setSettleSuccessMsg] = useState('');
   const [uiErrorBanner, setUiErrorBanner] = useState('');
   const [confirmDialog, setConfirmDialog] = useState(null);
@@ -517,6 +532,25 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     });
   }, [bankAccountsList, openingBalances, allJournalEntries]);
 
+  // Tài khoản ngân hàng đang chọn đối chiếu (luôn đồng bộ với danh sách thật, không gán cứng)
+  const activeReconcileBankRow = useMemo(() => {
+    if (!Array.isArray(perBankBalances) || perBankBalances.length === 0) return null;
+    return perBankBalances.find((b) => b.code === reconcileBankAcc) || perBankBalances[0];
+  }, [perBankBalances, reconcileBankAcc]);
+
+  const effectiveReconcileBankAcc = activeReconcileBankRow?.code || bankAccountsList[0]?.code || '1121';
+  const effectiveSettleBankAcc = settleBankAcc || bankAccountsList[0]?.code || '1121';
+
+  const bankReconcileLedgerRows = useMemo(() => {
+    return (Array.isArray(allJournalEntries) ? allJournalEntries : [])
+      .filter(
+        (e) =>
+          e.debit_account === effectiveReconcileBankAcc ||
+          e.credit_account === effectiveReconcileBankAcc
+      )
+      .sort((a, b) => String(b.entry_date || '').localeCompare(String(a.entry_date || '')));
+  }, [allJournalEntries, effectiveReconcileBankAcc]);
+
   const openBankVoucherModal = (voucherType, presetId = null, prefill = null) => {
     setBankModalError('');
     const presets = voucherType === 'BC' ? BANK_RECEIPT_PRESETS : BANK_PAYMENT_PRESETS;
@@ -660,7 +694,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
   };
 
   // Nghiệp vụ Chuyển tiền nội bộ 1 chứng từ duy nhất (chống ghi trùng)
-  const openInternalTransferModal = (defaultFrom = '1111-VP', defaultTo = '1121.ACB') => {
+  const openInternalTransferModal = (defaultFrom = '1111-VP', defaultTo = bankAccountsList[0]?.code || '1121') => {
     setTransferError('');
     setTransferModal({
       voucher_date: getTodayVN(),
@@ -717,44 +751,111 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
-        const res = parseBankStatementFile(evt.target?.result, file.name, reconcileBankAcc, {
+        const res = parseBankStatementFile(evt.target?.result, file.name, effectiveReconcileBankAcc, {
           partners,
           creditCustomers,
           stations,
         });
-        if (res.success && Array.isArray(res.items)) {
+        if (res.success && Array.isArray(res.items) && res.items.length > 0) {
           setImportedStmtRows(res.items);
           setSelectedStmtIds(res.items.map((it) => it.id));
-          setSettleSuccessMsg(`Đã phân tích ${res.items.length} dòng sao kê từ "${file.name}" cho ${reconcileBankAcc}.`);
-          setTimeout(() => setSettleSuccessMsg(''), 5000);
+          setSettleSuccessMsg(
+            `Đã phân tích ${res.items.length} dòng sao kê từ "${file.name}" cho ${effectiveReconcileBankAcc}. Kiểm tra TK đối ứng rồi bấm Duyệt & Ghi sổ.`
+          );
+          setTimeout(() => setSettleSuccessMsg(''), 6000);
         } else {
-          notifyUiError(res.error || 'Không đọc được sao kê.');
+          notifyUiError(res.error || 'Không đọc được dòng giao dịch nào từ file sao kê.');
         }
       } catch (err) {
         notifyUiError('Lỗi đọc sao kê: ' + err.message);
       }
     };
-    if (file.name.toLowerCase().endsWith('.csv')) reader.readAsText(file);
+    if (file.name.toLowerCase().endsWith('.csv')) reader.readAsText(file, 'utf-8');
     else reader.readAsBinaryString(file);
     e.target.value = '';
   };
 
+  const handleManualStmtPasteSubmit = async (e) => {
+    e.preventDefault();
+    const lines = String(manualStmtText || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) {
+      notifyUiError('Vui lòng dán ít nhất 1 dòng sao kê theo định dạng: Ngày | Diễn giải | Tiền vào | Tiền ra | TK Đối ứng.');
+      return;
+    }
+    const parsedRows = lines
+      .map((line) => {
+        const parts = line.split('|').map((s) => s.trim());
+        return {
+          date: parts[0] || getTodayVN(),
+          description: parts[1] || 'Giao dịch sao kê ngân hàng',
+          inflow: Number(String(parts[2] || '0').replace(/[^\d.-]/g, '')) || 0,
+          outflow: Number(String(parts[3] || '0').replace(/[^\d.-]/g, '')) || 0,
+          contra_account: parts[4] || '',
+        };
+      })
+      .filter((r) => r.inflow > 0 || r.outflow > 0);
+    if (parsedRows.length === 0) {
+      notifyUiError('Không tìm thấy số tiền hợp lệ (> 0) trong nội dung vừa dán.');
+      return;
+    }
+    if (typeof importBankStatementBatch === 'function') {
+      const count = await importBankStatementBatch(parsedRows, effectiveReconcileBankAcc);
+      setManualStmtText('');
+      setShowManualStmtPaste(false);
+      setSettleSuccessMsg(`✓ Đã ghi sổ ${count} dòng sao kê vào ${effectiveReconcileBankAcc}!`);
+      setTimeout(() => setSettleSuccessMsg(''), 5000);
+    }
+  };
+
+  const handleUpdateImportedStmtAccount = (rowId, field, value) => {
+    setImportedStmtRows((prev) =>
+      prev.map((r) => (r.id === rowId ? { ...r, [field]: value } : r))
+    );
+  };
+
   const handlePostImportedStmt = async () => {
     const selected = importedStmtRows.filter((r) => selectedStmtIds.includes(r.id));
-    if (selected.length === 0 || typeof reconcileBankBatch !== 'function') return;
-    const pairs = selected.map((row) => ({
-      bankRow: row,
-      matchType: row.matchType,
-      erpRecord: row.erpRecord,
-      suggestedDebit: row.suggestedDebit,
-      suggestedCredit: row.suggestedCredit,
-    }));
-    const res = await reconcileBankBatch(pairs, reconcileBankAcc);
-    if (res?.success) {
-      setSettleSuccessMsg(`Đã đối khớp & ghi sổ ${res.createdCount || selected.length} giao dịch sao kê vào ${reconcileBankAcc}.`);
-      setImportedStmtRows([]);
-      setSelectedStmtIds([]);
-      setTimeout(() => setSettleSuccessMsg(''), 5000);
+    if (selected.length === 0 || typeof reconcileBankBatch !== 'function' || isPostingStmt) return;
+    setIsPostingStmt(true);
+    try {
+      const matchedPairs = selected.map((row) => ({
+        bankRow: {
+          id: row.id,
+          date: row.date,
+          refNo: row.refNo,
+          inflow: row.inflow,
+          outflow: row.outflow,
+          description: row.description,
+          counterparty: row.counterparty,
+          suggestedDebit: row.suggestedDebit,
+          suggestedCredit: row.suggestedCredit,
+        },
+        matchType: row.matchType,
+        erpRecord: row.erpRecord,
+        suggestedDebit: row.suggestedDebit,
+        suggestedCredit: row.suggestedCredit,
+      }));
+      const res = await reconcileBankBatch(
+        { matchedPairs, bankAccount: effectiveReconcileBankAcc },
+        userProfile
+      );
+      if (res?.success) {
+        setSettleSuccessMsg(
+          res.message || `✓ Đã đối khớp & ghi sổ ${res.createdCount || selected.length} giao dịch sao kê vào ${effectiveReconcileBankAcc}.`
+        );
+        setImportedStmtRows((prev) => prev.filter((r) => !selectedStmtIds.includes(r.id)));
+        setSelectedStmtIds([]);
+        setTimeout(() => setSettleSuccessMsg(''), 6000);
+      } else {
+        notifyUiError(res?.message || 'Không thể ghi sổ các dòng sao kê đã chọn.');
+      }
+    } catch (err) {
+      notifyUiError('Lỗi ghi sổ sao kê: ' + err.message);
+    } finally {
+      setIsPostingStmt(false);
     }
   };
 
@@ -802,10 +903,10 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
   const handleConfirmSettleLoan = () => {
     if (!settleModalLoan) return;
     if (typeof settleBankLoan === 'function') {
-      settleBankLoan(settleModalLoan.id, settleBankAcc);
+      settleBankLoan(settleModalLoan.id, effectiveSettleBankAcc);
     }
     setSettleSuccessMsg(
-      `Đã tất toán thành công Khế ước ${settleModalLoan.contract_no}! Hệ thống đã tự động định khoản Nợ TK 3411 / Có TK ${settleBankAcc} số tiền ${formatVND(
+      `Đã tất toán thành công Khế ước ${settleModalLoan.contract_no}! Hệ thống đã tự động định khoản Nợ TK 3411 / Có TK ${effectiveSettleBankAcc} số tiền ${formatVND(
         settleModalLoan.principal_amount
       )} ₫.`
     );
@@ -1347,23 +1448,39 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
         </div>
       )}
 
-      {/* SUBTAB MỚI 3: SAO KÊ & ĐỐI CHIẾU NGÂN HÀNG (1121) */}
+      {/* SUBTAB MỚI 3: SAO KÊ & ĐỐI CHIẾU NGÂN HÀNG (1121) — ĐẦU MỐI DUY NHẤT */}
       {activeSubTab === 'bank_reconcile' && (
         <div className="space-y-4">
           {/* Bảng số dư từng tài khoản 1121 & So khớp số dư sao kê */}
-          <div className="bg-white rounded-[var(--radius-lg)] p-5-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 space-y-4">
+          <div className="bg-white rounded-[var(--radius-lg)] p-5 border border-slate-100/80 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Đối Chiếu Số Dư Sổ Tiền Gửi (S08-DN) & Sao Kê Ngân Hàng</h3>
-                <p className="text-xs text-slate-500">Chọn tài khoản 1121 để đối khớp sao kê Excel hoặc đối chiếu số dư cuối kỳ</p>
+                <p className="text-xs text-slate-500">
+                  Bấm chọn 1 tài khoản ngân hàng 1121 bên dưới để import sao kê, dán text nhanh hoặc so khớp số dư cuối kỳ
+                </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => downloadBankStatementTemplate(reconcileBankAcc, systemConfig?.companyLegal)}
+                  onClick={() => downloadBankStatementTemplate(effectiveReconcileBankAcc, systemConfig?.companyLegal)}
                   className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-[var(--radius-md)] text-xs font-semibold flex items-center gap-1.5"
                 >
                   <i className="ph ph-download-simple text-teal-600" /> Tải mẫu (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadStatementTemplateCSV(effectiveReconcileBankAcc)}
+                  className="px-2.5 py-1.5 bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-[var(--radius-md)] text-xs font-medium flex items-center gap-1"
+                >
+                  <i className="ph ph-file-csv" /> CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowManualStmtPaste((v) => !v)}
+                  className="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-[var(--radius-md)] text-xs font-medium flex items-center gap-1"
+                >
+                  <i className="ph ph-file-text" /> {showManualStmtPaste ? 'Ẩn dán text' : 'Dán sao kê text'}
                 </button>
                 <label className="px-3.5 py-1.5 bg-[#0D9488] hover:bg-teal-700 text-white rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-1.5 cursor-pointer">
                   <i className="ph ph-upload-simple" />
@@ -1392,6 +1509,25 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
               </div>
             </div>
 
+            {showManualStmtPaste && (
+              <form onSubmit={handleManualStmtPasteSubmit} className="p-3.5 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-slate-700">Dán dòng sao kê nhanh cho {effectiveReconcileBankAcc}:</span>
+                  <span className="text-[11px] text-slate-500">Định dạng: YYYY-MM-DD | Diễn giải | Tiền vào | Tiền ra | TK Đối ứng (vd: 635, 6425, 131, 331)</span>
+                </div>
+                <textarea
+                  rows={3}
+                  value={manualStmtText}
+                  onChange={(e) => setManualStmtText(e.target.value)}
+                  placeholder="2026-01-15 | Thu lãi vay Shinhan Bank | 0 | 16382268 | 635"
+                  className="w-full p-2.5 border border-slate-300 rounded-lg font-mono text-xs bg-white"
+                />
+                <button type="submit" className="px-3.5 py-1.5 bg-[#0D9488] hover:bg-teal-700 text-white font-bold rounded-lg text-xs">
+                  + Ghi sổ vào {effectiveReconcileBankAcc}
+                </button>
+              </form>
+            )}
+
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
@@ -1404,32 +1540,40 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {perBankBalances.map((b) => (
-                    <tr
-                      key={b.code}
-                      onClick={() => setReconcileBankAcc(b.code)}
-                      className={`cursor-pointer transition-colors ${reconcileBankAcc === b.code ? 'bg-[#E8F7F4]/60' : 'hover:bg-slate-50/70'}`}
-                    >
-                      <td className="p-3 font-bold text-slate-900">{b.label}</td>
-                      <td className="p-3 text-right font-mono tabular-nums">{formatVND(b.opening)} ₫</td>
-                      <td className="p-3 text-right font-mono tabular-nums text-emerald-700">+{formatVND(b.inAmount)} ₫</td>
-                      <td className="p-3 text-right font-mono tabular-nums text-rose-700">-{formatVND(b.outAmount)} ₫</td>
-                      <td className="p-3 text-right font-mono tabular-nums font-bold text-slate-900">{formatVND(b.closing)} ₫</td>
-                    </tr>
-                  ))}
+                  {perBankBalances.map((b) => {
+                    const isSelected = effectiveReconcileBankAcc === b.code;
+                    return (
+                      <tr
+                        key={b.code}
+                        onClick={() => {
+                          setReconcileBankAcc(b.code);
+                          setStatementClosingInput(0);
+                        }}
+                        className={`cursor-pointer transition-colors ${isSelected ? 'bg-[#E8F7F4]/80' : 'hover:bg-slate-50/70'}`}
+                      >
+                        <td className="p-3 font-bold text-slate-900 flex items-center gap-2">
+                          <span className={`w-2 h-2 rounded-full ${isSelected ? 'bg-teal-600' : 'bg-slate-200'}`} />
+                          <span>{b.label}</span>
+                        </td>
+                        <td className="p-3 text-right font-mono tabular-nums">{formatVND(b.opening)} ₫</td>
+                        <td className="p-3 text-right font-mono tabular-nums text-emerald-700">+{formatVND(b.inAmount)} ₫</td>
+                        <td className="p-3 text-right font-mono tabular-nums text-rose-700">-{formatVND(b.outAmount)} ₫</td>
+                        <td className="p-3 text-right font-mono tabular-nums font-bold text-slate-900">{formatVND(b.closing)} ₫</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
             {/* So khớp số dư cuối kỳ sao kê giấy / PDF */}
             {(() => {
-              const activeBankRow = perBankBalances.find((b) => b.code === reconcileBankAcc) || perBankBalances[0];
-              const bookBal = Number(activeBankRow?.closing || 0);
+              const bookBal = Number(activeReconcileBankRow?.closing || 0);
               const diff = Number(statementClosingInput || 0) - bookBal;
               return (
                 <div className="p-4 rounded-[var(--radius-lg)] bg-[#F4FAF9] border border-slate-100 grid grid-cols-1 md:grid-cols-3 gap-4 items-center text-xs">
                   <div>
-                    <div className="text-slate-500 font-medium mb-1">Số dư cuối kỳ trên Sổ ({reconcileBankAcc}):</div>
+                    <div className="text-slate-500 font-medium mb-1">Số dư cuối kỳ trên Sổ ({effectiveReconcileBankAcc}):</div>
                     <div className="text-lg font-bold font-mono text-slate-900 tabular-nums">{formatVND(bookBal)} ₫</div>
                   </div>
                   <div>
@@ -1452,33 +1596,55 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
 
             {importedStmtRows.length > 0 && (
               <div className="space-y-3 pt-2 border-t border-slate-100">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-800">
-                    Danh sách sao kê chờ duyệt đối khớp ({importedStmtRows.length} dòng)
+                    Danh sách sao kê chờ duyệt đối khớp cho <span className="font-mono text-teal-700">{effectiveReconcileBankAcc}</span> ({importedStmtRows.length} dòng)
                   </span>
-                  <button
-                    type="button"
-                    onClick={handlePostImportedStmt}
-                    className="px-4 py-2 bg-[#0F294A] hover:bg-[#12355B] text-white rounded-[var(--radius-md)] text-xs font-bold"
-                  >
-                    Duyệt & Ghi sổ ({selectedStmtIds.length} dòng)
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setImportedStmtRows([]);
+                        setSelectedStmtIds([]);
+                      }}
+                      className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-600 rounded-[var(--radius-md)] text-xs font-semibold"
+                    >
+                      Xóa danh sách tạm
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selectedStmtIds.length === 0 || isPostingStmt}
+                      onClick={handlePostImportedStmt}
+                      className="px-4 py-1.5 bg-[#0F294A] hover:bg-[#12355B] disabled:opacity-50 text-white rounded-[var(--radius-md)] text-xs font-bold"
+                    >
+                      {isPostingStmt ? 'Đang ghi sổ...' : `Duyệt & Ghi sổ (${selectedStmtIds.length} dòng)`}
+                    </button>
+                  </div>
                 </div>
-                <div className="overflow-x-auto max-h-72 border border-slate-100 rounded-[var(--radius-md)]">
+                <div className="overflow-x-auto max-h-96 border border-slate-100 rounded-[var(--radius-md)]">
                   <table className="w-full text-xs text-left">
-                    <thead className="bg-slate-50 text-slate-500">
+                    <thead className="bg-slate-50 text-slate-500 sticky top-0">
                       <tr>
-                        <th className="p-2.5">Chọn</th>
+                        <th className="p-2.5 w-10 text-center">
+                          <input
+                            type="checkbox"
+                            checked={selectedStmtIds.length > 0 && selectedStmtIds.length === importedStmtRows.length}
+                            onChange={(e) =>
+                              setSelectedStmtIds(e.target.checked ? importedStmtRows.map((r) => r.id) : [])
+                            }
+                          />
+                        </th>
                         <th className="p-2.5">Ngày</th>
-                        <th className="p-2.5">Diễn giải</th>
-                        <th className="p-2.5">Định khoản gợi ý</th>
+                        <th className="p-2.5">Diễn giải & Phân loại</th>
+                        <th className="p-2.5 w-28">TK Nợ</th>
+                        <th className="p-2.5 w-28">TK Có</th>
                         <th className="p-2.5 text-right">Số tiền</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {importedStmtRows.map((row) => (
-                        <tr key={row.id}>
-                          <td className="p-2.5">
+                        <tr key={row.id} className="hover:bg-slate-50/50">
+                          <td className="p-2.5 text-center">
                             <input
                               type="checkbox"
                               checked={selectedStmtIds.includes(row.id)}
@@ -1489,13 +1655,35 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                               }
                             />
                           </td>
-                          <td className="p-2.5 font-mono">{row.date}</td>
-                          <td className="p-2.5">{row.description}</td>
-                          <td className="p-2.5 font-mono font-semibold text-teal-700">
-                            Nợ {row.suggestedDebit} / Có {row.suggestedCredit}
+                          <td className="p-2.5 font-mono whitespace-nowrap">{row.date}</td>
+                          <td className="p-2.5">
+                            <div className="font-medium text-slate-900">{row.description}</div>
+                            {(row.matchLabel || row.counterparty) && (
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                {row.matchLabel ? <span className="text-teal-700 font-semibold">{row.matchLabel}</span> : null}
+                                {row.matchLabel && row.counterparty ? ' • ' : ''}
+                                {row.counterparty || ''}
+                              </div>
+                            )}
                           </td>
-                          <td className="p-2.5 text-right font-mono font-bold tabular-nums">
-                            {row.inflow > 0 ? `+${formatVND(row.inflow)}` : `-${formatVND(row.outflow)}`}
+                          <td className="p-2">
+                            <input
+                              type="text"
+                              value={row.suggestedDebit || ''}
+                              onChange={(e) => handleUpdateImportedStmtAccount(row.id, 'suggestedDebit', e.target.value.trim())}
+                              className="w-full px-2 py-1 border border-slate-200 rounded font-mono text-xs font-semibold text-teal-800 bg-white"
+                            />
+                          </td>
+                          <td className="p-2">
+                            <input
+                              type="text"
+                              value={row.suggestedCredit || ''}
+                              onChange={(e) => handleUpdateImportedStmtAccount(row.id, 'suggestedCredit', e.target.value.trim())}
+                              className="w-full px-2 py-1 border border-slate-200 rounded font-mono text-xs font-semibold text-teal-800 bg-white"
+                            />
+                          </td>
+                          <td className={`p-2.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${row.inflow > 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                            {row.inflow > 0 ? `+${formatVND(row.inflow)} ₫` : `-${formatVND(row.outflow)} ₫`}
                           </td>
                         </tr>
                       ))}
@@ -1504,6 +1692,71 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                 </div>
               </div>
             )}
+          </div>
+
+          {/* Bảng tích chọn đối chiếu chứng từ đã ghi sổ của tài khoản ngân hàng đang chọn */}
+          <div className="bg-white rounded-[var(--radius-lg)] border border-slate-100/80 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-bold text-slate-900">
+                  Tích đối chiếu chứng từ đã ghi sổ trên <span className="font-mono text-teal-700">{effectiveReconcileBankAcc}</span>
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Đánh dấu các bút toán đã khớp với sao kê giấy / PDF của ngân hàng
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-slate-600 font-mono">
+                Đã khớp: {bankReconcileLedgerRows.filter((je) => bankReconciledIds.includes(je.id)).length} / {bankReconcileLedgerRows.length}
+              </span>
+            </div>
+            <div className="overflow-x-auto max-h-80">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead className="bg-slate-50 text-slate-500 sticky top-0">
+                  <tr>
+                    <th className="p-2.5 text-center w-16">Khớp SK</th>
+                    <th className="p-2.5">Ngày</th>
+                    <th className="p-2.5">Số chứng từ</th>
+                    <th className="p-2.5">Diễn giải</th>
+                    <th className="p-2.5">Đối ứng</th>
+                    <th className="p-2.5 text-right">Số tiền</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {bankReconcileLedgerRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-6 text-center text-slate-400">
+                        Chưa có bút toán phát sinh trong kỳ cho tài khoản {effectiveReconcileBankAcc}.
+                      </td>
+                    </tr>
+                  ) : (
+                    bankReconcileLedgerRows.map((je) => {
+                      const isRec = bankReconciledIds.includes(je.id);
+                      const isInflow = je.debit_account === effectiveReconcileBankAcc;
+                      const contra = isInflow ? je.credit_account : je.debit_account;
+                      return (
+                        <tr key={je.id} className={isRec ? 'bg-emerald-50/40' : 'hover:bg-slate-50/60'}>
+                          <td className="p-2.5 text-center">
+                            <input
+                              type="checkbox"
+                              checked={isRec}
+                              onChange={() => typeof toggleBankReconcile === 'function' && toggleBankReconcile(je.id)}
+                              className="w-4 h-4 rounded accent-teal-600 cursor-pointer"
+                            />
+                          </td>
+                          <td className="p-2.5 font-mono text-slate-600 whitespace-nowrap">{je.entry_date}</td>
+                          <td className="p-2.5 font-mono font-bold text-slate-900 whitespace-nowrap">{je.voucher_no}</td>
+                          <td className="p-2.5 text-slate-700">{je.description}</td>
+                          <td className="p-2.5 font-mono text-slate-600">{contra}</td>
+                          <td className={`p-2.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${isInflow ? 'text-emerald-700' : 'text-rose-700'}`}>
+                            {isInflow ? `+${formatVND(je.amount)} ₫` : `-${formatVND(je.amount)} ₫`}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -3174,15 +3427,13 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                   Chọn Tài Khoản Ngân Hàng Trích Tiền Thanh Toán:
                 </label>
                 <select
-                  value={settleBankAcc}
+                  value={effectiveSettleBankAcc}
                   onChange={(e) => setSettleBankAcc(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-[var(--radius-md)] font-bold text-slate-900 focus:bg-white focus:outline-none"
                 >
-                  <option value="1121.VCB">TK 1121.VCB — Vietcombank (CN TP.HCM)</option>
-                  <option value="1121.BIDV">TK 1121.BIDV — BIDV (CN Đông Sài Gòn)</option>
-                  <option value="1121.ACB">TK 1121.ACB — Ngân hàng Á Châu (PGD Hàng Xanh)</option>
-                  <option value="1121.SHINHAN">TK 1121.SHINHAN — Shinhan Bank (CN TP.HCM)</option>
-                  <option value="1121.MB">TK 1121.MB — MBBank (CN Bắc Sài Gòn)</option>
+                  {bankAccountsList.map((b) => (
+                    <option key={b.code} value={b.code}>{b.label}</option>
+                  ))}
                 </select>
               </div>
 
@@ -3192,7 +3443,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                 </div>
                 <div className="pl-4 font-mono">
                   • Nợ TK 3411: {formatVND(settleModalLoan.principal_amount)} ₫<br />
-                  • Có TK {settleBankAcc}: {formatVND(settleModalLoan.principal_amount)} ₫
+                  • Có TK {effectiveSettleBankAcc}: {formatVND(settleModalLoan.principal_amount)} ₫
                 </div>
               </div>
             </div>

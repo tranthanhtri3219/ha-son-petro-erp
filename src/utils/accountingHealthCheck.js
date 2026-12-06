@@ -529,9 +529,9 @@ export function runAccountingHealthCheck(monthKey = '2026-11', snapshot = {}) {
       details,
       offendingDocs,
       fixGuide:
-        'Kiểm tra kênh thanh toán Quẹt thẻ POS (TK 131-POS) trên các Ca chốt M16 hoặc vào Sổ sách & HĐĐT → Đối soát NH để xác nhận tiền nộp trạm.',
-      targetTab: 'BANK_RECONCILE',
-      targetRoute: '/ledgers-tax',
+        'Kiểm tra kênh thanh toán Quẹt thẻ POS (TK 131-POS) trên các Ca chốt M16 hoặc vào Tài chính → Tiền gửi & Vay → Sao kê & Đối chiếu NH để xác nhận tiền nộp trạm.',
+      targetTab: 'bank_reconcile',
+      targetRoute: '/treasury',
     });
   }
 

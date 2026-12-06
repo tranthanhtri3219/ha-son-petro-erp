@@ -985,6 +985,15 @@ export default function GeneralAccounting({ setActiveTab }) {
     if (checkItem.targetRoute === '/accounting' || checkItem.targetRoute === 'accounting_gl') {
       setSubTab(checkItem.targetTab || 'JOURNALS');
       setMainTab('JOURNALS_AND_EQUITY');
+    } else if (checkItem.targetRoute === '/treasury' || checkItem.targetRoute === 'treasury_loans') {
+      if (checkItem.targetTab && typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.setItem('hsp_pending_treasury_subtab', checkItem.targetTab);
+        } catch (err) { /* ignore */ }
+      }
+      if (typeof setActiveTab === 'function') {
+        setActiveTab('treasury_loans');
+      }
     } else if (checkItem.targetRoute === '/ledgers-tax' || checkItem.targetRoute === 'ledgers_tax') {
       if (checkItem.targetTab && typeof window !== 'undefined') {
         try {

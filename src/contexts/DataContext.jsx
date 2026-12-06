@@ -2520,7 +2520,9 @@ export function DataProvider({ children }) {
     return newInv;
   };
 
-  const importBankStatementBatch = async (parsedRows, bankName = 'Vietcombank') => {
+  const importBankStatementBatch = async (parsedRows, bankName = '1121') => {
+    const bankAccCode = String(bankName || '').trim().startsWith('112') ? String(bankName).trim() : '1121';
+    const bankTag = String(bankAccCode).replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase() || '1121';
     const newEntries = [];
     const newIds = [];
     parsedRows.forEach((row, idx) => {
@@ -2532,12 +2534,12 @@ export function DataProvider({ children }) {
       newEntries.push({
         id,
         entry_date: row.date || getTodayVN(),
-        voucher_no: `SK-${bankName.slice(0, 3).toUpperCase()}-${idx + 1}`,
+        voucher_no: `SK-${bankTag}-${Date.now().toString().slice(-4)}-${idx + 1}`,
         source_module: `Sao kê ${bankName}`,
         station_code: 'VP',
         description: `[Sao kê ${bankName}] ${row.description}`,
-        debit_account: isInflow ? '1121' : row.contra_account || '642',
-        credit_account: isInflow ? row.contra_account || '515' : '1121',
+        debit_account: isInflow ? bankAccCode : row.contra_account || '642',
+        credit_account: isInflow ? row.contra_account || '515' : bankAccCode,
         amount: Math.round(amt),
         is_auto: false,
       });
@@ -6244,14 +6246,48 @@ export function DataProvider({ children }) {
         if (erpRecord?.id) newReconciledIds.push(erpRecord.id);
       }
 
-      setManualJournalEntries((prev) => [...(Array.isArray(prev) ? prev : []), ...newEntries]);
-      setVoucherVault((prev) => [...newVouchers, ...(Array.isArray(prev) ? prev : [])]);
-      setBankReconciledIds((prev) => [...new Set([...(Array.isArray(prev) ? prev : []), ...newReconciledIds])]);
+      const nextReconciledIds = [...new Set([...(Array.isArray(bankReconciledIds) ? bankReconciledIds : []), ...newReconciledIds])];
+
+      if (isSupabaseMode() && userProfile?.company_id) {
+        for (const item of newEntries) {
+          const isInflow = String(item.debit_account || '').startsWith('112');
+          await postManualVoucherBundleRemote({
+            companyId: userProfile.company_id,
+            stationId: null,
+            voucherType: isInflow ? 'BC' : 'BN',
+            voucherDate: item.entry_date,
+            voucherNo: item.voucher_no,
+            description: item.description,
+            sourceModule: 'BANK_RECONCILE',
+            partnerName: item.partner_name || null,
+            entries: [
+              {
+                debit_account: item.debit_account,
+                credit_account: item.credit_account,
+                amount: Math.round(Number(item.amount || 0)),
+                description: item.description,
+              },
+            ],
+            idempotencyKey: `bank-rec:${bankAccount}:${item.voucher_no}:${item.entry_date}:${Math.round(Number(item.amount || 0))}`,
+          });
+        }
+        setBankReconciledIds(nextReconciledIds);
+        await patchSystemConfigExtraRemote({
+          companyId: userProfile.company_id,
+          patch: { bank_reconciled_ids: nextReconciledIds },
+          userId: userProfile?.id || null,
+        });
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setManualJournalEntries((prev) => [...(Array.isArray(prev) ? prev : []), ...newEntries]);
+        setVoucherVault((prev) => [...newVouchers, ...(Array.isArray(prev) ? prev : [])]);
+        setBankReconciledIds(nextReconciledIds);
+      }
 
       logAuditEvent({
         action: 'RECONCILE_BANK_BATCH',
         action_name: 'Duyệt Đối khớp & Ghi sổ Hàng loạt Sao kê Ngân hàng',
-        module: 'LedgersAndTax',
+        module: 'TreasuryAndLoans',
         actor: currentUser?.full_name || 'Kế toán',
         details: `Đối khớp thành công ${matchedPairs.length} giao dịch cho TK ${bankAccount}, tự động sinh ${newVouchers.length} chứng từ BC/BN.`,
       });
@@ -6259,11 +6295,12 @@ export function DataProvider({ children }) {
       return {
         success: true,
         count: matchedPairs.length,
+        createdCount: newEntries.length,
         vouchers: newVouchers.map((v) => v.voucher_no),
-        message: `Đã đối khớp & ghi sổ thành công ${matchedPairs.length} giao dịch sao kê!`,
+        message: `Đã đối khớp & ghi sổ thành công ${matchedPairs.length} giao dịch sao kê vào ${bankAccount}!`,
       };
     },
-    [voucherVault, shiftLogs, numberToVietnameseWords, setShiftLogs, setManualJournalEntries, setVoucherVault, setBankReconciledIds, logAuditEvent]
+    [voucherVault, shiftLogs, bankReconciledIds, userProfile, numberToVietnameseWords, setShiftLogs, setManualJournalEntries, setVoucherVault, setBankReconciledIds, refreshAccountingPeriod, logAuditEvent]
   );
 
   // Alias tương thích ngược cho runPeriodEndClosing
