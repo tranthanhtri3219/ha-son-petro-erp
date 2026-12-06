@@ -166,9 +166,10 @@ export default function PurchasingHub({ setActiveTab }) {
     const { fromDate, toDate } = getMonthDateRange(periodMonth);
     const pMap = computePartnerBalances(fromDate, toDate, openingBalances, allJournalEntries, suppliers);
     return suppliers.map((s) => {
-      const key = s.tax_code || s.partner_code || s.full_name || s.company_name;
-      const b = pMap[key] || pMap[s.full_name] || pMap[s.company_name] || Object.values(pMap).find(
-        (x) => (x.tax_code && x.tax_code === s.tax_code) || x.partner_name === (s.full_name || s.company_name)
+      const key = s.tax_code || s.partner_code || s.partner_name || s.full_name || s.company_name;
+      const resolvedName = s.partner_name || s.full_name || s.company_name || s.short_name || '';
+      const b = pMap[key] || pMap[resolvedName] || pMap[s.full_name] || pMap[s.company_name] || Object.values(pMap).find(
+        (x) => (x.tax_code && x.tax_code === s.tax_code) || x.partner_name === resolvedName
       );
       const openCredit = Number(b?.ap_open_credit ?? s.opening_credit_331 ?? 0) - Number(b?.ap_open_debit ?? 0);
       const periodCr = Number(b?.ap_period_credit ?? 0);
@@ -176,7 +177,7 @@ export default function PurchasingHub({ setActiveTab }) {
       const closeCredit = openCredit + periodCr - periodDr;
       return {
         ...s,
-        displayName: s.full_name || s.company_name || s.short_name,
+        displayName: resolvedName || s.partner_code || 'Nhà cung cấp',
         openCredit,
         periodCr,
         periodDr,
@@ -207,7 +208,7 @@ export default function PurchasingHub({ setActiveTab }) {
       voucher_type: 'BN',
       voucher_date: getTodayVN(),
       partner_id: row?.partner_id || suppliers[0]?.tax_code || suppliers[0]?.partner_code || '',
-      partner_name: row?.seller_name || suppliers[0]?.full_name || '',
+      partner_name: row?.seller_name || suppliers[0]?.partner_name || suppliers[0]?.full_name || '',
       partner_tax_code: row?.seller_tax_code || suppliers[0]?.tax_code || '',
       credit_account: defaultBank,
       debit_account: '331',

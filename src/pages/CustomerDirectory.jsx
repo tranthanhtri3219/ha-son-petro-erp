@@ -30,6 +30,7 @@ export default function CustomerDirectory({ searchQuery = '' }) {
   const { userProfile } = useAuth();
   const {
     creditCustomers = [],
+    partners = [],
     stations = [],
     createCreditCustomer,
     updateCreditCustomer,
@@ -39,6 +40,7 @@ export default function CustomerDirectory({ searchQuery = '' }) {
 
   const roleCode = String(userProfile?.role_code || 'GUEST').toUpperCase();
   const canEdit = ['DIRECTOR', 'ACCOUNTANT', 'SALES'].includes(roleCode);
+  const canViewSuppliers = ['DIRECTOR', 'ACCOUNTANT'].includes(roleCode);
   const canRevealPii = ['DIRECTOR', 'ACCOUNTANT', 'SALES'].includes(roleCode);
 
   const allowedStations = useMemo(
@@ -46,6 +48,7 @@ export default function CustomerDirectory({ searchQuery = '' }) {
     [userProfile, stations]
   );
 
+  const [partnerTypeTab, setPartnerTypeTab] = useState('ALL'); // 'ALL' | 'CUSTOMER' | 'SUPPLIER'
   const [localSearch, setLocalSearch] = useState('');
   const [stationFilter, setStationFilter] = useState('ALL');
   const [profileStatusFilter, setProfileStatusFilter] = useState('ALL');
@@ -60,6 +63,7 @@ export default function CustomerDirectory({ searchQuery = '' }) {
   const [notice, setNotice] = useState({ tone: '', text: '' });
 
   const initialForm = {
+    partner_type: 'CUSTOMER',
     customer_code: '',
     company_name: '',
     tax_code: '',
@@ -135,12 +139,20 @@ export default function CustomerDirectory({ searchQuery = '' }) {
     }
   };
 
-  const openCreateModal = () => {
+  const openCreateModal = (defaultType = null) => {
+    const chosenType =
+      defaultType ||
+      (canViewSuppliers && partnerTypeTab === 'SUPPLIER' ? 'SUPPLIER' : 'CUSTOMER');
+    const prefix = chosenType === 'SUPPLIER' ? 'NCC' : chosenType === 'BOTH' ? 'DT' : 'KH-B2B';
+    const nextNum = String(unifiedDirectory.length + 1).padStart(2, '0');
     setEditingCustomer(null);
     setFormError('');
     setFormData({
       ...initialForm,
-      customer_code: `KH-B2B-${String(creditCustomers.length + 1).padStart(2, '0')}`,
+      partner_type: chosenType,
+      customer_code: `${prefix}-${nextNum}`,
+      credit_limit: chosenType === 'SUPPLIER' ? 0 : 50000000,
+      credit_limit_liters: chosenType === 'SUPPLIER' ? 0 : 2500,
     });
     setPlateInput('');
     setShowModal(true);
@@ -150,6 +162,7 @@ export default function CustomerDirectory({ searchQuery = '' }) {
     setEditingCustomer(cust);
     setFormError('');
     setFormData({
+      partner_type: String(cust.partner_type || 'CUSTOMER').toUpperCase(),
       customer_code: cust.customer_code || '',
       company_name: cust.company_name || '',
       tax_code: cust.tax_code || '',
@@ -237,6 +250,74 @@ export default function CustomerDirectory({ searchQuery = '' }) {
     return raw;
   }, [creditCustomers, roleCode, allowedStations.length, userProfile]);
 
+  // Hợp nhất Khách hàng B2B (b2b_customers) + Nhà cung cấp / Đối tác (partners) theo đúng RBAC
+  const unifiedDirectory = useMemo(() => {
+    const result = [...scopedCustomers].map((c) => ({
+      ...c,
+      partner_type: String(c.partner_type || 'CUSTOMER').toUpperCase(),
+    }));
+    if (!canViewSuppliers) return result;
+
+    const seenPartnerIds = new Set(result.map((c) => c.partner_id).filter(Boolean).map(String));
+    const seenCodes = new Set(result.map((c) => String(c.customer_code || '').trim().toUpperCase()).filter(Boolean));
+    const seenTaxes = new Set(result.map((c) => String(c.tax_code || '').trim()).filter(Boolean));
+
+    (Array.isArray(partners) ? partners : []).forEach((p) => {
+      const pCode = String(p.partner_code || p.code || '').trim().toUpperCase();
+      const pTax = String(p.tax_code || '').trim();
+      if (seenPartnerIds.has(String(p.id))) return;
+      if (pCode && seenCodes.has(pCode)) return;
+      if (pTax && seenTaxes.has(pTax) && p.partner_type !== 'SUPPLIER') return;
+
+      const resolvedType = ['CUSTOMER', 'SUPPLIER', 'BOTH'].includes(String(p.partner_type || '').toUpperCase())
+        ? String(p.partner_type).toUpperCase()
+        : p.is_supplier && p.is_customer
+          ? 'BOTH'
+          : p.is_supplier
+            ? 'SUPPLIER'
+            : 'CUSTOMER';
+
+      result.push({
+        ...p,
+        id: p.id,
+        partner_id: p.id,
+        customer_code: pCode || `NCC-${String(p.id || '').slice(0, 6).toUpperCase()}`,
+        company_name: p.partner_name || p.full_name || p.company_name || pCode,
+        tax_code: pTax,
+        address: p.address || '',
+        contact_person: p.contact_person || '',
+        phone_number: p.phone || p.phone_number || '',
+        station_id: p.station_id || null,
+        credit_limit: Number(p.credit_limit || 0),
+        credit_limit_liters: Number(p.credit_limit_liters || 0),
+        payment_term_days: Number(p.payment_term_days || 15),
+        opening_debt: Number(resolvedType === 'SUPPLIER' ? (p.opening_credit_331 || 0) : (p.opening_debit_131 || 0)),
+        allowed_plates: p.allowed_plates || '',
+        partner_type: resolvedType,
+        is_supplier_only: resolvedType === 'SUPPLIER',
+        is_active: p.is_active !== false,
+        is_locked: Boolean(p.is_locked),
+      });
+      if (pCode) seenCodes.add(pCode);
+    });
+
+    return result;
+  }, [scopedCustomers, partners, canViewSuppliers]);
+
+  const directoryCounts = useMemo(() => {
+    const customersOnly = unifiedDirectory.filter(
+      (c) => c.partner_type === 'CUSTOMER' || c.partner_type === 'BOTH' || c.is_retail_pool
+    ).length;
+    const suppliersOnly = unifiedDirectory.filter(
+      (c) => c.partner_type === 'SUPPLIER' || c.partner_type === 'BOTH'
+    ).length;
+    return {
+      all: unifiedDirectory.length,
+      customers: customersOnly,
+      suppliers: suppliersOnly,
+    };
+  }, [unifiedDirectory]);
+
   const stationMap = useMemo(() => {
     const m = {};
     (Array.isArray(stations) ? stations : []).forEach((s) => {
@@ -247,8 +328,14 @@ export default function CustomerDirectory({ searchQuery = '' }) {
 
   const filteredCustomers = useMemo(() => {
     const q = (searchQuery || localSearch).trim().toLowerCase();
-    const list = scopedCustomers.filter((c) => {
+    const list = unifiedDirectory.filter((c) => {
       const isRetail = Boolean(c.is_retail_pool || c.customer_code === 'KH-LE');
+      const pType = String(c.partner_type || 'CUSTOMER').toUpperCase();
+      if (canViewSuppliers) {
+        if (partnerTypeTab === 'CUSTOMER' && pType === 'SUPPLIER' && !isRetail) return false;
+        if (partnerTypeTab === 'SUPPLIER' && pType === 'CUSTOMER') return false;
+      }
+
       if (stationFilter !== 'ALL') {
         if (stationFilter === 'SYSTEM' && !isRetail) return false;
         if (stationFilter !== 'SYSTEM' && String(c.station_id) !== String(stationFilter)) return false;
@@ -274,6 +361,7 @@ export default function CustomerDirectory({ searchQuery = '' }) {
           c.contact_person,
           c.allowed_plates,
           c.phone_number,
+          pType,
         ]
           .map((v) => String(v || '').toLowerCase())
           .join(' ');
@@ -292,7 +380,7 @@ export default function CustomerDirectory({ searchQuery = '' }) {
       }
       return String(a.customer_code || '').localeCompare(String(b.customer_code || '')) * dirMul;
     });
-  }, [scopedCustomers, searchQuery, localSearch, stationFilter, profileStatusFilter, sortConfig]);
+  }, [unifiedDirectory, canViewSuppliers, partnerTypeTab, searchQuery, localSearch, stationFilter, profileStatusFilter, sortConfig]);
 
   const toggleSort = (key) => {
     setSortConfig((prev) => ({
@@ -302,9 +390,10 @@ export default function CustomerDirectory({ searchQuery = '' }) {
   };
 
   const stats = useMemo(() => {
-    const b2bList = scopedCustomers.filter((c) => !c.is_retail_pool && c.customer_code !== 'KH-LE');
+    const b2bList = unifiedDirectory.filter((c) => !c.is_retail_pool && c.customer_code !== 'KH-LE');
     const activeCount = b2bList.filter((c) => c.is_active !== false).length;
     const lockedCount = b2bList.filter((c) => Boolean(c.is_locked)).length;
+    const supplierCount = b2bList.filter((c) => c.partner_type === 'SUPPLIER' || c.partner_type === 'BOTH').length;
     const hasLimits = b2bList.some((c) => Number(c.credit_limit || 0) > 0);
     const totalLimit = hasLimits
       ? b2bList.reduce((s, c) => s + Number(c.credit_limit || 0), 0)
@@ -316,28 +405,33 @@ export default function CustomerDirectory({ searchQuery = '' }) {
 
     return {
       activeCount,
+      supplierCount,
       lockedCount,
       totalLimit,
       totalLiters,
-      totalProfiles: scopedCustomers.length,
+      totalProfiles: unifiedDirectory.length,
     };
-  }, [scopedCustomers]);
+  }, [unifiedDirectory]);
 
   return (
     <div className="space-y-[20px]">
       {/* Tiêu đề màn hình + duy nhất 1 nút chính --teal */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="erp-page-title">Khách hàng B2B</h1>
+          <h1 className="erp-page-title">
+            {canViewSuppliers ? 'Khách hàng B2B & Nhà cung cấp' : 'Khách hàng B2B'}
+          </h1>
           <p className="text-[13px] leading-5 text-[var(--mute)]">
-            Danh bạ pháp lý, thông tin liên hệ và hạn mức hợp đồng
+            {canViewSuppliers
+              ? 'Danh bạ pháp lý đối tác (Khách hàng 131 & Nhà cung cấp 331), thông tin liên hệ và hạn mức hợp đồng'
+              : 'Danh bạ pháp lý, thông tin liên hệ và hạn mức hợp đồng'}
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           <ExcelImportExportBar
             schemaKey="PARTNERS"
-            exportRows={(scopedCustomers || []).map((c) => {
+            exportRows={(unifiedDirectory || []).map((c) => {
               const st = (stations || []).find((s) => String(s.id) === String(c.station_id));
               return {
                 partner_type: c.partner_type || 'CUSTOMER',
@@ -360,12 +454,12 @@ export default function CustomerDirectory({ searchQuery = '' }) {
                     let count = 0;
                     let supplierCount = 0;
                     const existingKeys = new Set(
-                      (creditCustomers || [])
-                        .flatMap((c) => [c.tax_code, c.customer_code])
+                      [...(unifiedDirectory || []), ...(partners || [])]
+                        .flatMap((c) => [c.tax_code, c.customer_code, c.partner_code])
                         .filter(Boolean)
                         .map((k) => String(k).trim().toUpperCase())
                     );
-                    let autoSeq = (creditCustomers || []).length + 1;
+                    let autoSeq = (unifiedDirectory || []).length + 1;
                     const generateUniqueCode = (prefix, mstVal) => {
                       if (mstVal) {
                         const cleanMst = mstVal.replace(/[^0-9A-Z]/gi, '').slice(-6);
@@ -390,7 +484,10 @@ export default function CustomerDirectory({ searchQuery = '' }) {
                       }
                       const finalCode =
                         rawCode ||
-                        generateUniqueCode(partnerType === 'SUPPLIER' ? 'NCC' : 'KH-B2B', mst);
+                        generateUniqueCode(
+                          partnerType === 'SUPPLIER' ? 'NCC' : partnerType === 'BOTH' ? 'DT' : 'KH-B2B',
+                          mst
+                        );
                       const matchedSt = (stations || []).find(
                         (s) =>
                           String(s.station_code || s.code || '').toUpperCase() ===
@@ -426,7 +523,7 @@ export default function CustomerDirectory({ searchQuery = '' }) {
                     }
 
                     const notes = [];
-                    if (supplierCount > 0) notes.push(`gồm ${supplierCount} NCC lưu vào danh bạ đối tác`);
+                    if (supplierCount > 0) notes.push(`gồm ${supplierCount} NCC`);
                     if (count < validRows.length) notes.push('đã bỏ qua các MST/mã trùng');
                     notes.push('đã đồng bộ bền vững lên Supabase');
                     return { importedCount: count, message: notes.join('; ') };
@@ -436,12 +533,36 @@ export default function CustomerDirectory({ searchQuery = '' }) {
             onNotify={({ type, text }) => showNotice(type === 'error' ? 'flame' : 'ok', text)}
           />
           {canEdit && (
-            <Button variant="primary" size="md" icon="ph-plus" onClick={openCreateModal}>
-              Thêm khách hàng
+            <Button variant="primary" size="md" icon="ph-plus" onClick={() => openCreateModal()}>
+              {canViewSuppliers ? 'Thêm đối tác' : 'Thêm khách hàng'}
             </Button>
           )}
         </div>
       </div>
+
+      {/* Bộ chuyển tab Đối tác: Khách hàng B2B / Nhà cung cấp (chỉ Giám đốc & Kế toán) */}
+      {canViewSuppliers && (
+        <div className="inline-flex items-center gap-1 p-1 bg-[var(--surface)] border border-[var(--line)] rounded-[var(--radius-md)]">
+          {[
+            { id: 'ALL', label: `Tất cả đối tác (${directoryCounts.all})` },
+            { id: 'CUSTOMER', label: `Khách hàng B2B (${directoryCounts.customers})` },
+            { id: 'SUPPLIER', label: `Nhà cung cấp (${directoryCounts.suppliers})` },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setPartnerTypeTab(tab.id)}
+              className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-[12px] font-semibold transition-colors cursor-pointer ${
+                partnerTypeTab === tab.id
+                  ? 'bg-[var(--teal)] text-white'
+                  : 'text-[var(--ink-2)] hover:bg-[var(--surface-muted)]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {notice.text && (
         <div
@@ -669,10 +790,16 @@ export default function CustomerDirectory({ searchQuery = '' }) {
                         <span className="text-[13px] font-semibold text-[var(--ink)]">
                           {cust.company_name}
                         </span>
-                        {isRetail && (
+                        {isRetail ? (
                           <span className="text-[11px] leading-4 text-[var(--mute)]">
                             Hệ thống cố định
                           </span>
+                        ) : cust.partner_type === 'SUPPLIER' ? (
+                          <Badge tone="fuel" variant="soft">NCC</Badge>
+                        ) : cust.partner_type === 'BOTH' ? (
+                          <Badge tone="teal" variant="soft">KH + NCC</Badge>
+                        ) : (
+                          canViewSuppliers && <Badge tone="neutral" variant="outline">KH</Badge>
                         )}
                       </div>
                     </td>
@@ -715,9 +842,11 @@ export default function CustomerDirectory({ searchQuery = '' }) {
                     <td className="num whitespace-nowrap font-semibold">
                       {isRetail
                         ? 'Không nợ'
-                        : hasLimit
-                        ? formatMoney(cust.credit_limit)
-                        : 'Chưa có dữ liệu'}
+                        : cust.partner_type === 'SUPPLIER'
+                          ? 'Nhà cung cấp (331)'
+                          : hasLimit
+                            ? formatMoney(cust.credit_limit)
+                            : 'Chưa có dữ liệu'}
                     </td>
                     <td className="whitespace-nowrap">
                       <Badge tone={statusBadgeTone} variant={statusBadgeVariant}>
@@ -791,8 +920,35 @@ export default function CustomerDirectory({ searchQuery = '' }) {
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {canViewSuppliers && editingCustomer?.customer_code !== 'KH-LE' && (
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="block erp-label">Loại đối tác *</label>
+                    <select
+                      value={formData.partner_type || 'CUSTOMER'}
+                      onChange={(e) => {
+                        const nextType = e.target.value;
+                        setFormData((prev) => {
+                          const shouldSwapPrefix =
+                            !editingCustomer && /^(KH-B2B-|NCC-|DT-)\d+$/.test(prev.customer_code || '');
+                          const nextPrefix = nextType === 'SUPPLIER' ? 'NCC' : nextType === 'BOTH' ? 'DT' : 'KH-B2B';
+                          const suffix = String(prev.customer_code || '').split('-').pop() || '01';
+                          return {
+                            ...prev,
+                            partner_type: nextType,
+                            customer_code: shouldSwapPrefix ? `${nextPrefix}-${suffix}` : prev.customer_code,
+                          };
+                        });
+                      }}
+                      className="erp-input w-full font-semibold"
+                    >
+                      <option value="CUSTOMER">Khách hàng B2B (Công nợ phải thu 131)</option>
+                      <option value="SUPPLIER">Nhà cung cấp đầu mối / dịch vụ (Công nợ phải trả 331)</option>
+                      <option value="BOTH">Vừa là Khách hàng vừa là Nhà cung cấp (131 & 331)</option>
+                    </select>
+                  </div>
+                )}
                 <FieldInput
-                  label="Mã khách hàng *"
+                  label={formData.partner_type === 'SUPPLIER' ? 'Mã nhà cung cấp *' : 'Mã đối tác / khách hàng *'}
                   required
                   disabled={editingCustomer?.customer_code === 'KH-LE'}
                   value={formData.customer_code}

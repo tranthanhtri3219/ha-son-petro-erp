@@ -765,7 +765,12 @@ export async function fetchStationInfrastructure(companyId) {
 
     const stations = (stationsRes.data || []).map(normalizeStationRow).filter(Boolean);
     const stationsById = new Map(stations.map((s) => [String(s.id), s]));
-    const partners = Array.isArray(partnersRes.data) ? partnersRes.data : [];
+    const partners = (Array.isArray(partnersRes.data) ? partnersRes.data : []).map((p) => ({
+      ...p,
+      full_name: p.partner_name || p.full_name || p.company_name || '',
+      company_name: p.partner_name || p.company_name || p.full_name || '',
+      phone_number: p.phone || p.phone_number || '',
+    }));
     const partnersById = new Map(partners.map((p) => [String(p.id), p]));
 
     const tanks = (tanksRes.data || []).map((t) => normalizeTankRow(t, stationsById)).filter(Boolean);

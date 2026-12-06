@@ -93,7 +93,7 @@ export const NAV_GROUPS = [
       },
       {
         id: 'customer_directory',
-        label: 'Khách hàng B2B',
+        label: 'Khách hàng & NCC',
         icon: 'ph-address-book',
         roles: ['DIRECTOR', 'ACCOUNTANT', 'SALES'],
       },

@@ -419,6 +419,39 @@ export const deleteOrArchiveB2bCustomerRemote = async ({
   return { ok: true };
 };
 
+export const deleteOrArchivePartnerRemote = async ({
+  companyId,
+  partnerId,
+  archiveOnly = false,
+} = {}) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  const safeCompanyId = toValidUuidOrNull(companyId);
+  const safeId = toValidUuidOrNull(partnerId);
+  if (!safeCompanyId || !safeId) {
+    throw new Error('ID đối tác hoặc company_id không hợp lệ để xóa trên Supabase.');
+  }
+  if (archiveOnly) {
+    const { data, error } = await supabase
+      .from('partners')
+      .update({ is_active: false })
+      .eq('id', safeId)
+      .eq('company_id', safeCompanyId)
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    return { ok: true, archived: true, partner: data };
+  }
+  const { error } = await supabase
+    .from('partners')
+    .delete()
+    .eq('id', safeId)
+    .eq('company_id', safeCompanyId);
+  if (error) throw new Error(error.message);
+  return { ok: true };
+};
+
 export const toggleB2bCustomerLockRemote = async (customerId, isLocked, manualUnlock = !isLocked) => {
   const { data, error } = await supabase
     .from('b2b_customers')

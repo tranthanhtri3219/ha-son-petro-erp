@@ -123,6 +123,7 @@ import {
   subscribeAccountingCoreRealtime,
   saveB2bCustomerWithPartnerRemote,
   deleteOrArchiveB2bCustomerRemote,
+  deleteOrArchivePartnerRemote,
 } from '../services/b2bCreditService';
 import {
   subscribeGdtInvoicesRealtime,
@@ -6512,14 +6513,23 @@ export function DataProvider({ children }) {
     const stObj = stations.find((s) => sameStationId(s.id, payload.station_id));
     if (isSupabaseMode()) {
       const existing = (rawCustomers || []).find((c) => c.id === customerId || String(c.id) === String(customerId));
+      const existingPartner = (partners || []).find((p) => p.id === customerId || String(p.id) === String(customerId));
+      const isSupplierOnlyRecord = !existing && Boolean(existingPartner);
+      const targetPartnerType = String(
+        payload.partner_type || existing?.partner_type || existingPartner?.partner_type || 'CUSTOMER'
+      )
+        .trim()
+        .toUpperCase();
+
       const { customer, partner } = await saveB2bCustomerWithPartnerRemote({
-        ...(existing || {}),
+        ...(existing || existingPartner || {}),
         ...payload,
-        id: existing?.id || customerId,
-        partner_id: existing?.partner_id || payload.partner_id || null,
+        id: existing ? existing.id : undefined,
+        partner_id: existing?.partner_id || existingPartner?.id || payload.partner_id || null,
         company_id: userProfile?.company_id,
-        station_id: payload.station_id !== undefined ? (stObj ? stObj.id : null) : existing?.station_id || null,
-        customer_code: existing?.customer_code === 'KH-LE' ? 'KH-LE' : payload.customer_code || existing?.customer_code,
+        station_id: payload.station_id !== undefined ? (stObj ? stObj.id : null) : (existing?.station_id || existingPartner?.station_id || null),
+        customer_code: existing?.customer_code === 'KH-LE' ? 'KH-LE' : (payload.customer_code || existing?.customer_code || existingPartner?.partner_code),
+        partner_type: targetPartnerType,
       });
       if (partner) {
         setPartners((prev) =>
@@ -6534,12 +6544,20 @@ export function DataProvider({ children }) {
           station_name: stObj ? stObj.station_name : existing?.station_name || 'Toàn hệ thống trạm',
         };
         setRawCustomers((prev) =>
-          (Array.isArray(prev) ? prev : []).map((c) =>
-            c.id === customerId || String(c.id) === String(customerId) ? enriched : c
-          )
+          (Array.isArray(prev) ? prev : []).some((c) => c.id === enriched.id || String(c.id) === String(customerId))
+            ? prev.map((c) => (c.id === enriched.id || String(c.id) === String(customerId) ? enriched : c))
+            : [enriched, ...(Array.isArray(prev) ? prev : [])]
         );
+      } else if (existing && targetPartnerType === 'SUPPLIER') {
+        // Nếu chuyển từ Khách hàng sang chỉ Nhà cung cấp -> gỡ khỏi danh sách b2b_customers
+        await deleteOrArchiveB2bCustomerRemote({
+          companyId: userProfile?.company_id,
+          customerId: existing.id,
+          archiveOnly: false,
+        }).catch(() => {});
+        setRawCustomers((prev) => prev.filter((c) => c.id !== existing.id));
       }
-      return customer;
+      return customer || partner || (isSupplierOnlyRecord ? existingPartner : null);
     }
 
     setRawCustomers((prev) =>
@@ -6564,11 +6582,20 @@ export function DataProvider({ children }) {
 
   const deleteCreditCustomer = async (customerId, options = {}) => {
     const target = rawCustomers.find((c) => c.id === customerId || String(c.id) === String(customerId));
+    const partnerTarget = !target
+      ? (partners || []).find((p) => p.id === customerId || String(p.id) === String(customerId))
+      : null;
     if (target && (target.customer_code === 'KH-LE' || target.is_retail_pool)) {
       return { success: false, inUse: true, message: 'Không thể xóa bản ghi hệ thống [KH-LE] Khách hàng bán lẻ vãng lai!' };
     }
 
-    const usage = checkEntityUsage('PARTNER', target?.tax_code || target?.customer_code || customerId, {
+    const entityKey =
+      target?.tax_code ||
+      target?.customer_code ||
+      partnerTarget?.tax_code ||
+      partnerTarget?.partner_code ||
+      customerId;
+    const usage = checkEntityUsage('PARTNER', entityKey, {
       creditTransactions,
       salesInvoices,
       purchaseInvoices,
@@ -6580,9 +6607,25 @@ export function DataProvider({ children }) {
       return {
         success: false,
         inUse: true,
-        message: `Khách hàng này đã phát sinh ${usage.count} chứng từ trong hệ thống (${usage.modules.join(', ')}). Không thể xóa cứng để bảo vệ tính toàn vẹn sổ sách!`,
+        message: `Đối tác này đã phát sinh ${usage.count} chứng từ trong hệ thống (${usage.modules.join(', ')}). Không thể xóa cứng để bảo vệ tính toàn vẹn sổ sách!`,
         usage,
       };
+    }
+
+    if (partnerTarget && !target) {
+      if (isSupabaseMode()) {
+        await deleteOrArchivePartnerRemote({
+          companyId: userProfile?.company_id,
+          partnerId: partnerTarget.id,
+          archiveOnly: Boolean(usage.inUse && options.forceArchive),
+        });
+      }
+      setPartners((prev) =>
+        usage.inUse && options.forceArchive
+          ? prev.map((p) => (p.id === partnerTarget.id ? { ...p, is_active: false } : p))
+          : prev.filter((p) => p.id !== partnerTarget.id)
+      );
+      return { success: true, archived: Boolean(usage.inUse && options.forceArchive) };
     }
 
     if (usage.inUse && options.forceArchive) {
@@ -6609,6 +6652,14 @@ export function DataProvider({ children }) {
         customerId,
         archiveOnly: false,
       });
+      if (target?.partner_id) {
+        await deleteOrArchivePartnerRemote({
+          companyId: userProfile?.company_id,
+          partnerId: target.partner_id,
+          archiveOnly: false,
+        }).catch(() => {});
+        setPartners((prev) => prev.filter((p) => p.id !== target.partner_id));
+      }
     }
     setRawCustomers((prev) => prev.filter((c) => c.id !== customerId && String(c.id) !== String(customerId)));
     return { success: true };
