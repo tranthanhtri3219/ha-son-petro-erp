@@ -7250,7 +7250,10 @@ export function DataProvider({ children }) {
           userId: userProfile?.id || null,
         });
       }
-      await refreshAccountingPeriod({ silent: true });
+      await Promise.all([
+        refreshStationInfrastructure(userProfile?.company_id),
+        refreshAccountingPeriod({ silent: true }),
+      ]);
       logAuditEvent({
         action: 'MIGRATE_PARTNER_CODES_TO_TAX_CODE',
         action_name: 'Chuẩn hóa toàn bộ Mã KH & NCC sang Mã số thuế (MST)',

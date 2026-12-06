@@ -613,6 +613,26 @@ export default function CustomerDirectory({ searchQuery = '' }) {
         </div>
       </div>
 
+      {canViewSuppliers && pendingMstSyncCount > 0 && (
+        <div className="px-4 py-3 rounded-[var(--radius-md)] border border-[var(--fuel)]/40 bg-[var(--fuel-soft)]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[13px]">
+          <div className="flex items-center gap-2 text-[var(--ink)]">
+            <i className="ph ph-info text-[18px] text-[var(--fuel)] shrink-0" aria-hidden="true" />
+            <span>
+              Đang có <strong className="erp-mono">{pendingMstSyncCount}</strong> hồ sơ KH/NCC vẫn dùng mã cũ (<span className="erp-mono">KH-xxx / DT-xxx / NCC-xxx</span>) thay vì MST. Bấm nút bên cạnh để đổi sạch sang MST trên Supabase.
+            </span>
+          </div>
+          <Button
+            variant="primary"
+            size="sm"
+            icon="ph-arrows-clockwise"
+            disabled={isSyncingMst}
+            onClick={() => setShowSyncMstModal(true)}
+          >
+            {isSyncingMst ? 'Đang đồng bộ...' : `Đồng bộ ${pendingMstSyncCount} mã → MST`}
+          </Button>
+        </div>
+      )}
+
       {/* Bộ chuyển tab Đối tác: Khách hàng B2B / Nhà cung cấp (chỉ Giám đốc & Kế toán) */}
       {canViewSuppliers && (
         <div className="inline-flex items-center gap-1 p-1 bg-[var(--surface)] border border-[var(--line)] rounded-[var(--radius-md)]">

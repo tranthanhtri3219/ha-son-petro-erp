@@ -193,7 +193,7 @@ export const normalizeB2bCustomerRow = (c, fallbackPartner = null) => {
 
 export const B2B_CUSTOMER_WITH_PARTNER_SELECT = `${B2B_CUSTOMER_SELECT_COLUMNS}, partners(id, partner_code, partner_name, partner_type, address, phone, credit_limit_liters, allowed_plates, opening_debit_131, opening_credit_331)`;
 
-export const fetchB2bCustomers = async ({ companyId, page = 1, pageSize = 200 } = {}) => {
+export const fetchB2bCustomers = async ({ companyId, page = 1, pageSize = 500 } = {}) => {
   if (!isSupabaseMode() || !isSupabaseConfigured || !supabase || !companyId) {
     return buildServiceResponse({ data: [], page, pageSize, totalCount: 0 });
   }
@@ -397,7 +397,7 @@ export const migratePartnerCodesToTaxCodeRemote = async ({
       .limit(2000),
     supabase
       .from('b2b_customers')
-      .select('id, customer_code, tax_code, customer_name')
+      .select('id, partner_id, customer_code, tax_code, customer_name')
       .eq('company_id', safeCompanyId)
       .order('created_at', { ascending: true })
       .limit(2000),
@@ -405,6 +405,42 @@ export const migratePartnerCodesToTaxCodeRemote = async ({
 
   if (pErr) throw new Error(`Không thể đọc danh sách partners: ${pErr.message}`);
   if (cErr) throw new Error(`Không thể đọc danh sách b2b_customers: ${cErr.message}`);
+
+  // Bù chéo MST giữa partners <-> b2b_customers nếu 1 trong 2 bảng bị thiếu tax_code
+  const partnerById = new Map((partnerRows || []).map((p) => [String(p.id), p]));
+  const partnerByCode = new Map(
+    (partnerRows || [])
+      .filter((p) => p.partner_code)
+      .map((p) => [String(p.partner_code).trim().toUpperCase(), p])
+  );
+  const customerByPartnerId = new Map(
+    (customerRows || []).filter((c) => c.partner_id).map((c) => [String(c.partner_id), c])
+  );
+  const customerByCode = new Map(
+    (customerRows || [])
+      .filter((c) => c.customer_code)
+      .map((c) => [String(c.customer_code).trim().toUpperCase(), c])
+  );
+
+  const enrichedPartners = (partnerRows || []).map((p) => {
+    if (isValidTaxCodeForPartnerCode(p.tax_code)) return p;
+    const linkedCust =
+      customerByPartnerId.get(String(p.id)) ||
+      customerByCode.get(String(p.partner_code || '').trim().toUpperCase());
+    return linkedCust && isValidTaxCodeForPartnerCode(linkedCust.tax_code)
+      ? { ...p, tax_code: linkedCust.tax_code }
+      : p;
+  });
+
+  const enrichedCustomers = (customerRows || []).map((c) => {
+    if (isValidTaxCodeForPartnerCode(c.tax_code)) return c;
+    const linkedPartner =
+      (c.partner_id ? partnerById.get(String(c.partner_id)) : null) ||
+      partnerByCode.get(String(c.customer_code || '').trim().toUpperCase());
+    return linkedPartner && isValidTaxCodeForPartnerCode(linkedPartner.tax_code)
+      ? { ...c, tax_code: linkedPartner.tax_code }
+      : c;
+  });
 
   const buildMigrationPlan = (rows, codeField) => {
     const usedCodes = new Set();
@@ -456,8 +492,8 @@ export const migratePartnerCodesToTaxCodeRemote = async ({
     return { updates, skippedNoTax, skippedAlreadySynced };
   };
 
-  const partnerPlan = buildMigrationPlan(partnerRows || [], 'partner_code');
-  const customerPlan = buildMigrationPlan(customerRows || [], 'customer_code');
+  const partnerPlan = buildMigrationPlan(enrichedPartners, 'partner_code');
+  const customerPlan = buildMigrationPlan(enrichedCustomers, 'customer_code');
 
   const errors = [];
   let updatedPartners = 0;

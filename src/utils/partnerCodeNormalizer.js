@@ -15,8 +15,10 @@ export const RETAIL_POOL_CODE = 'KH-LE';
  * - Bỏ khoảng trắng, dấu chấm, ký tự thừa
  */
 export function normalizeTaxCodeDisplay(raw) {
-  const cleaned = String(raw || '')
+  let cleaned = String(raw || '')
     .trim()
+    .replace(/^['"`]+|['"`]+$/g, '')
+    .replace(/\.0+$/, '')
     .replace(/[\s._]+/g, '')
     .replace(/–|—/g, '-')
     .toUpperCase();
