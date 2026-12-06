@@ -224,15 +224,6 @@ export default function CustomerDirectory({ searchQuery = '' }) {
     }
   };
 
-  const pendingMstSyncCount = useMemo(() => {
-    return unifiedDirectory.filter((c) => {
-      if (!c || c.is_retail_pool || c.customer_code === 'KH-LE') return false;
-      const cleanTax = normalizeTaxCodeDisplay(c.tax_code || '');
-      if (!isValidTaxCodeForPartnerCode(cleanTax)) return false;
-      return String(c.customer_code || '').trim().toUpperCase() !== cleanTax;
-    }).length;
-  }, [unifiedDirectory]);
-
   const handleConfirmSyncCodesToMst = async () => {
     if (typeof migrateAllPartnerCodesToTaxCode !== 'function') return;
     setIsSyncingMst(true);
@@ -358,6 +349,15 @@ export default function CustomerDirectory({ searchQuery = '' }) {
 
     return result;
   }, [scopedCustomers, partners, canViewSuppliers]);
+
+  const pendingMstSyncCount = useMemo(() => {
+    return unifiedDirectory.filter((c) => {
+      if (!c || c.is_retail_pool || c.customer_code === 'KH-LE') return false;
+      const cleanTax = normalizeTaxCodeDisplay(c.tax_code || '');
+      if (!isValidTaxCodeForPartnerCode(cleanTax)) return false;
+      return String(c.customer_code || '').trim().toUpperCase() !== cleanTax;
+    }).length;
+  }, [unifiedDirectory]);
 
   const directoryCounts = useMemo(() => {
     const customersOnly = unifiedDirectory.filter(
