@@ -1674,14 +1674,11 @@ Trân trọng thông báo.`;
                 </div>
 
                 <div className="text-center space-y-1">
-                  <p className="font-bold uppercase text-slate-900">TM. BAN GIÁM ĐỐC</p>
                   <p className="font-bold uppercase text-slate-900">GIÁM ĐỐC</p>
-                  <div className="min-h-[72px] flex items-center justify-center italic text-slate-400 text-[11px]">
-                    (Ký sống & đóng dấu đỏ)
-                  </div>
-                  <p className="font-bold text-slate-900">
-                    {systemConfig?.companyLegal?.signatories?.director || ''}
+                  <p className="italic text-slate-500 text-[11px]">
+                    (Ký, ghi rõ họ tên và đóng dấu)
                   </p>
+                  <div className="h-24" />
                 </div>
               </div>
             </div>

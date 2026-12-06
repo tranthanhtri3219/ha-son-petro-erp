@@ -2549,28 +2549,19 @@ export default function ExecutiveReports({ setActiveTab }) {
               <div>
                 <p className="font-bold uppercase text-slate-900">NGƯỜI LẬP BIỂU</p>
                 <p className="text-[11px] text-slate-500 italic">(Ký, họ tên)</p>
-                <div className="h-20"></div>
-                <p className="font-bold text-slate-900">
-                  {systemConfig?.companyLegal?.signatories?.preparer || ''}
-                </p>
+                <div className="h-24" />
               </div>
 
               <div>
                 <p className="font-bold uppercase text-slate-900">KẾ TOÁN TRƯỞNG</p>
                 <p className="text-[11px] text-slate-500 italic">(Ký, họ tên)</p>
-                <div className="h-20"></div>
-                <p className="font-bold text-slate-900">
-                  {systemConfig?.companyLegal?.signatories?.chiefAccountant || ''}
-                </p>
+                <div className="h-24" />
               </div>
 
               <div>
-                <p className="font-bold uppercase text-slate-900">TM. BAN GIÁM ĐỐC CÔNG TY</p>
+                <p className="font-bold uppercase text-slate-900">GIÁM ĐỐC</p>
                 <p className="text-[11px] text-slate-500 italic">(Ký, họ tên, đóng dấu)</p>
-                <div className="h-20"></div>
-                <p className="font-bold text-slate-900">
-                  {systemConfig?.companyLegal?.signatories?.director || ''}
-                </p>
+                <div className="h-24" />
               </div>
             </div>
           </div>

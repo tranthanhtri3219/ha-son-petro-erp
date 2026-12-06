@@ -1543,34 +1543,30 @@ export default function HRPayroll({ setActiveTab }) {
               </tbody>
             </table>
 
-            {/* Khối 4 Chữ ký cuối trang (Lấy động từ Cấu hình Pháp nhân TT99) */}
+            {/* Khối 4 Chữ ký cuối trang */}
             <div className="grid grid-cols-4 gap-4 text-center mt-6 break-inside-avoid">
-              <div className="space-y-16">
+              <div>
                 <p className="font-bold uppercase text-[9.5pt]">NGƯỜI LẬP BIỂU</p>
-                <p className="font-bold text-[10pt]">
-                  {systemConfig?.companyLegal?.signatories?.preparer || ''}
-                </p>
+                <p className="text-[8.5pt] italic text-slate-600">(Ký, ghi rõ họ tên)</p>
+                <div className="h-20" />
               </div>
 
-              <div className="space-y-16">
+              <div>
                 <p className="font-bold uppercase text-[9.5pt]">KẾ TOÁN TRƯỞNG</p>
-                <p className="font-bold text-[10pt]">
-                  {systemConfig?.companyLegal?.signatories?.chiefAccountant || ''}
-                </p>
+                <p className="text-[8.5pt] italic text-slate-600">(Ký, ghi rõ họ tên)</p>
+                <div className="h-20" />
               </div>
 
-              <div className="space-y-16">
+              <div>
                 <p className="font-bold uppercase text-[9.5pt]">CỬA HÀNG TRƯỞNG</p>
-                <p className="font-bold text-[10pt]">
-                  {systemConfig?.companyLegal?.signatories?.storeManager || systemConfig?.companyLegal?.signatories?.treasurer || ''}
-                </p>
+                <p className="text-[8.5pt] italic text-slate-600">(Ký, ghi rõ họ tên)</p>
+                <div className="h-20" />
               </div>
 
-              <div className="space-y-16">
+              <div>
                 <p className="font-bold uppercase text-[9.5pt]">GIÁM ĐỐC DUYỆT</p>
-                <p className="font-bold text-[10pt]">
-                  {systemConfig?.companyLegal?.signatories?.director || ''}
-                </p>
+                <p className="text-[8.5pt] italic text-slate-600">(Ký, ghi rõ họ tên, đóng dấu)</p>
+                <div className="h-20" />
               </div>
             </div>
           </div>
@@ -2017,26 +2013,21 @@ export default function HRPayroll({ setActiveTab }) {
               </div>
 
               {/* Chữ ký 3 bên */}
-              <div className="grid grid-cols-3 gap-4 text-center mt-6 pt-2">
+              <div className="grid grid-cols-3 gap-4 text-center mt-6 pt-2 break-inside-avoid">
                 <div className="space-y-1">
                   <p className="font-bold uppercase text-[9.5pt]">NGƯỜI LẬP BIỂU</p>
                   <p className="text-[8.5pt] italic text-slate-600">(Ký, ghi rõ họ tên)</p>
-                  <div className="h-14"></div>
-                  <p className="font-semibold text-[9.5pt]">Kế toán Tiền lương</p>
+                  <div className="h-20" />
                 </div>
                 <div className="space-y-1">
                   <p className="font-bold uppercase text-[9.5pt]">KẾ TOÁN TRƯỞNG</p>
                   <p className="text-[8.5pt] italic text-slate-600">(Ký, ghi rõ họ tên)</p>
-                  <div className="h-14"></div>
-                  <p className="font-semibold text-[9.5pt]">
-                    {systemConfig?.companyLegal?.signatories?.chiefAccountant || 'Kế toán trưởng'}
-                  </p>
+                  <div className="h-20" />
                 </div>
                 <div className="space-y-1">
                   <p className="font-bold uppercase text-[9.5pt]">NGƯỜI LAO ĐỘNG</p>
-                  <p className="text-[8.5pt] italic text-slate-600">(Ký nhận tiền)</p>
-                  <div className="h-14"></div>
-                  <p className="font-semibold text-[9.5pt]">{selectedPayslipEmp.full_name}</p>
+                  <p className="text-[8.5pt] italic text-slate-600">(Ký, ghi rõ họ tên)</p>
+                  <div className="h-20" />
                 </div>
               </div>
             </div>

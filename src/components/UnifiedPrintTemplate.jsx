@@ -576,8 +576,7 @@ export default function UnifiedPrintTemplate({
             <div key={idx}>
               <p className="font-bold text-slate-900">{col.role}</p>
               <p className="italic text-[8pt] text-slate-500">{col.hint}</p>
-              <div className="h-16" />
-              <p className="font-bold text-slate-900">{signatories[col.key] || ''}</p>
+              <div className="h-20" />
             </div>
           ))}
         </div>

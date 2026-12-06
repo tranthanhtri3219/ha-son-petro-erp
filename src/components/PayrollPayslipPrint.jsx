@@ -290,12 +290,12 @@ export default function PayrollPayslipPrint({
                   <div>
                     <div className="font-bold">Kế toán tiền lương</div>
                     <div className="italic text-slate-500">(Ký, ghi rõ họ tên)</div>
-                    <div className="mt-8 font-semibold">{legal.signatories?.chiefAccountant || ''}</div>
+                    <div className="h-16" />
                   </div>
                   <div>
                     <div className="font-bold">Người lao động xác nhận</div>
                     <div className="italic text-slate-500">(Ký, ghi rõ họ tên)</div>
-                    <div className="mt-8 font-semibold">{rec.full_name || ''}</div>
+                    <div className="h-16" />
                   </div>
                 </div>
               </div>

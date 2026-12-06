@@ -1016,7 +1016,7 @@ export default function VoucherTemplates() {
                     </div>
                   </div>
 
-                  {/* Khối chữ ký và con dấu mô phỏng */}
+                  {/* Khối chữ ký chừa khoảng trống ký sống & đóng dấu thực tế */}
                   <div className="pt-8 grid grid-cols-2 text-[11pt] break-inside-avoid">
                     <div>
                       <p className="font-bold italic">Nơi nhận:</p>
@@ -1024,24 +1024,11 @@ export default function VoucherTemplates() {
                       <p className="text-[10pt]">- Ban Kiểm soát Công ty;</p>
                       <p className="text-[10pt]">- Lưu: VT, KT.</p>
                     </div>
-                    <div className="text-center relative">
+                    <div className="text-center">
                       <p className="font-bold uppercase">{companyLegal.companyName}</p>
-                      <p className="font-bold uppercase text-[11pt]">TỔNG GIÁM ĐỐC</p>
+                      <p className="font-bold uppercase text-[11pt]">GIÁM ĐỐC</p>
                       <p className="italic text-[10pt]">(Ký, ghi rõ họ tên và đóng dấu)</p>
-                      
-                      {/* Dấu mộc tròn đỏ mô phỏng */}
-                      <div className="relative my-4 flex items-center justify-center">
-                        <div className="w-28 h-28 rounded-full border-2 border-red-600/80 p-1 flex items-center justify-center text-center text-red-600 select-none opacity-85 rotate-[-8deg]">
-                          <div className="w-full h-full rounded-full border border-dashed border-red-500 flex flex-col items-center justify-center p-1 text-[8px] font-bold leading-tight uppercase font-sans">
-                            <span>★ CÔNG TY TNHH ★</span>
-                            <span className="text-[9px] font-black my-0.5">{companyLegal.shortName.toUpperCase()}</span>
-                            <span className="text-[7.5px]">MST: {companyLegal.taxCode}</span>
-                            <span className="text-[7px]">VIỆT NAM</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <p className="font-bold text-[12pt]">{signatories.director}</p>
+                      <div className="h-24" />
                     </div>
                   </div>
 
@@ -1770,9 +1757,7 @@ export default function VoucherTemplates() {
                       <p className="font-bold text-[13px]">{companyLegal.companyName}</p>
                       <p>Mã số thuế: <b>{companyLegal.taxCode}</b></p>
                       <p>Địa chỉ: {companyLegal.address}</p>
-                      <p>Đại diện theo PL: Ông <b>{signatories.director}</b> - Chức vụ: Giám đốc</p>
-                      <p>Kế toán lập biểu: <b>{signatories.preparer}</b></p>
-                      <p>Điện thoại: {companyLegal.phone} • Hotline: {companyLegal.hotline}</p>
+                      <p>Điện thoại: {companyLegal.phone}{companyLegal.hotline ? ` • Hotline: ${companyLegal.hotline}` : ''}</p>
                     </div>
 
                     <div className="p-3 border border-black rounded-none leading-relaxed text-black text-[12.5px]">
@@ -1781,9 +1766,7 @@ export default function VoucherTemplates() {
                       </p>
                       <p className="font-bold text-[13px]">{selectedCustomer?.company_name}</p>
                       <p>Mã số thuế: <b>{selectedCustomer?.tax_code || 'Chưa cập nhật'}</b></p>
-                      <p>Địa chỉ: {selectedCustomer?.address}</p>
-                      <p>Đại diện liên hệ: Ông/Bà <b>{selectedCustomer?.contact_person || 'Đại diện Khách hàng'}</b></p>
-                      <p>Chức vụ: Đại diện theo ủy quyền / Phụ trách nhiên liệu</p>
+                      <p>Địa chỉ: {selectedCustomer?.address || '-'}</p>
                       <p>Điện thoại: {selectedCustomer?.phone_number || '-'}</p>
                     </div>
                   </div>
@@ -2054,36 +2037,32 @@ export default function VoucherTemplates() {
                       </p>
                       <div className="grid grid-cols-2 gap-4 mt-3">
                         <div>
-                          <p className="font-bold  text-[11pt]">Kế toán lập biểu</p>
+                          <p className="font-bold text-[11pt]">Kế toán lập biểu</p>
                           <p className="italic text-[10pt] text-black">(Ký, ghi rõ họ tên)</p>
-                          <div className="h-20"></div>
-                          <p className="font-bold text-[11pt]">{signatories.preparer}</p>
+                          <div className="h-24" />
                         </div>
                         <div>
-                          <p className="font-bold  text-[11pt]">Giám đốc</p>
+                          <p className="font-bold text-[11pt]">Giám đốc</p>
                           <p className="italic text-[10pt] text-black">(Ký, ghi rõ họ tên, đóng dấu)</p>
-                          <div className="h-20"></div>
-                          <p className="font-bold text-[11pt]">{signatories.director}</p>
+                          <div className="h-24" />
                         </div>
                       </div>
                     </div>
 
                     <div>
-                      <p className="font-bold  text-[12pt] border-b border-black pb-1">
-                        ĐẠI DIỆN BÊN B - {selectedCustomer?.customer_code}
+                      <p className="font-bold text-[12pt] border-b border-black pb-1">
+                        ĐẠI DIỆN BÊN B - {selectedCustomer?.company_name || selectedCustomer?.customer_code}
                       </p>
                       <div className="grid grid-cols-2 gap-4 mt-3">
                         <div>
-                          <p className="font-bold  text-[11pt]">Kế toán đối chiếu</p>
+                          <p className="font-bold text-[11pt]">Kế toán đối chiếu</p>
                           <p className="italic text-[10pt] text-black">(Ký, ghi rõ họ tên)</p>
-                          <div className="h-20"></div>
-                          <p className="text-black italic">...................................</p>
+                          <div className="h-24" />
                         </div>
                         <div>
-                          <p className="font-bold  text-[11pt]">Đại diện theo pháp luật</p>
+                          <p className="font-bold text-[11pt]">Đại diện theo pháp luật</p>
                           <p className="italic text-[10pt] text-black">(Ký, ghi rõ họ tên, đóng dấu)</p>
-                          <div className="h-20"></div>
-                          <p className="font-bold text-[11pt]">{selectedCustomer?.contact_person || 'Đại diện Khách hàng'}</p>
+                          <div className="h-24" />
                         </div>
                       </div>
                     </div>
@@ -2281,30 +2260,26 @@ export default function VoucherTemplates() {
               <div className="pt-8 border-t border-black mt-6 break-inside-avoid print:break-inside-avoid signature-block">
                 <div className="grid grid-cols-4 gap-2 text-center text-[12px] text-black">
                   <div>
-                    <p className="font-bold  text-[11pt]">Giám đốc</p>
+                    <p className="font-bold text-[11pt]">Giám đốc</p>
                     <p className="italic text-[10pt] text-black">(Ký, họ tên, đóng dấu)</p>
-                    <div className="h-20"></div>
-                    <p className="font-bold text-[11pt]">{signatories.director}</p>
+                    <div className="h-24" />
                   </div>
                   <div>
-                    <p className="font-bold  text-[11pt]">Kế toán trưởng</p>
+                    <p className="font-bold text-[11pt]">Kế toán trưởng</p>
                     <p className="italic text-[10pt] text-black">(Ký, ghi rõ họ tên)</p>
-                    <div className="h-20"></div>
-                    <p className="font-bold text-[11pt]">{signatories.chiefAccountant}</p>
+                    <div className="h-24" />
                   </div>
                   <div>
-                    <p className="font-bold  text-[11pt]">
+                    <p className="font-bold text-[11pt]">
                       {['PT', 'PC'].includes(selectedType) ? 'Thủ quỹ' : 'Người giao / nhận'}
                     </p>
                     <p className="italic text-[10pt] text-black">(Ký, ghi rõ họ tên)</p>
-                    <div className="h-20"></div>
-                    <p className="text-black font-semibold">{signatories.treasurer || '..........................'}</p>
+                    <div className="h-24" />
                   </div>
                   <div>
-                    <p className="font-bold  text-[11pt]">Người lập biểu</p>
+                    <p className="font-bold text-[11pt]">Người lập biểu</p>
                     <p className="italic text-[10pt] text-black">(Ký, ghi rõ họ tên)</p>
-                    <div className="h-20"></div>
-                    <p className="font-bold text-[11pt]">{signatories.preparer}</p>
+                    <div className="h-24" />
                   </div>
                 </div>
               </div>
@@ -2401,26 +2376,22 @@ export default function VoucherTemplates() {
                   <div>
                     <p className="font-bold uppercase">Giám đốc</p>
                     <p className="italic text-[10px]">(Ký, họ tên, đóng dấu)</p>
-                    <div className="h-16"></div>
-                    <p className="font-bold">{signatories.director}</p>
+                    <div className="h-20" />
                   </div>
                   <div>
                     <p className="font-bold uppercase">Kế toán trưởng</p>
                     <p className="italic text-[10px]">(Ký, họ tên)</p>
-                    <div className="h-16"></div>
-                    <p className="font-bold">{signatories.chiefAccountant}</p>
+                    <div className="h-20" />
                   </div>
                   <div>
                     <p className="font-bold uppercase">Thủ quỹ / Thủ kho</p>
                     <p className="italic text-[10px]">(Ký, họ tên)</p>
-                    <div className="h-16"></div>
-                    <p className="font-semibold">{signatories.treasurer || '...................'}</p>
+                    <div className="h-20" />
                   </div>
                   <div>
                     <p className="font-bold uppercase">Người lập biểu</p>
                     <p className="italic text-[10px]">(Ký, họ tên)</p>
-                    <div className="h-16"></div>
-                    <p className="font-bold">{v.created_by || signatories.preparer}</p>
+                    <div className="h-20" />
                   </div>
                 </div>
               </div>

@@ -6181,8 +6181,7 @@ export default function GeneralAccounting({ setActiveTab }) {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-3 bg-white rounded-lg border border-slate-200 text-xs">
                 <div>
                   <p className="font-bold text-slate-800 uppercase mb-1">BÊN A: {companyLegalName}</p>
-                  <p><span className="text-slate-500">Đại diện:</span> Ông/Bà {chiefAccName}</p>
-                  <p><span className="text-slate-500">Chức vụ:</span> Kế toán trưởng</p>
+                  <p><span className="text-slate-500">Mã số thuế:</span> <span className="font-mono font-bold">{companyTaxCode}</span></p>
                   <p><span className="text-slate-500">Địa chỉ:</span> {companyAddress}</p>
                 </div>
                 <div>
@@ -6281,27 +6280,21 @@ export default function GeneralAccounting({ setActiveTab }) {
               </table>
 
               {/* Chữ ký 3 bên */}
-              <div className="pt-6 grid grid-cols-3 gap-4 text-center text-xs">
-                <div className="space-y-12">
-                  <div>
-                    <p className="font-bold text-slate-800 ">NGƯỜI LẬP BIỂU</p>
-                    <p className="text-slate-400 italic text-[11px]">(Ký, ghi rõ họ tên)</p>
-                  </div>
-                  <p className="font-semibold text-slate-700">{preparerName}</p>
+              <div className="pt-6 grid grid-cols-3 gap-4 text-center text-xs break-inside-avoid">
+                <div>
+                  <p className="font-bold text-slate-800">NGƯỜI LẬP BIỂU</p>
+                  <p className="text-slate-400 italic text-[11px]">(Ký, ghi rõ họ tên)</p>
+                  <div className="h-20" />
                 </div>
-                <div className="space-y-12">
-                  <div>
-                    <p className="font-bold text-slate-800 ">ĐẠI DIỆN {companyShortName.toUpperCase()}</p>
-                    <p className="text-slate-400 italic text-[11px]">(Ký tên & đóng dấu)</p>
-                  </div>
-                  <p className="font-semibold text-slate-700">{dirName} (Giám Đốc)</p>
+                <div>
+                  <p className="font-bold text-slate-800">ĐẠI DIỆN {companyShortName.toUpperCase()}</p>
+                  <p className="text-slate-400 italic text-[11px]">(Ký tên & đóng dấu)</p>
+                  <div className="h-20" />
                 </div>
-                <div className="space-y-12">
-                  <div>
-                    <p className="font-bold text-slate-800 ">ĐẠI DIỆN ĐỐI TÁC BCC</p>
-                    <p className="text-slate-400 italic text-[11px]">(Ký tên & đóng dấu)</p>
-                  </div>
-                  <p className="font-semibold text-slate-700">Đại diện {bccData.partnerName}</p>
+                <div>
+                  <p className="font-bold text-slate-800">ĐẠI DIỆN ĐỐI TÁC BCC</p>
+                  <p className="text-slate-400 italic text-[11px]">(Ký tên & đóng dấu)</p>
+                  <div className="h-20" />
                 </div>
               </div>
             </div>
@@ -6654,27 +6647,21 @@ export default function GeneralAccounting({ setActiveTab }) {
               </table>
 
               {/* Chữ ký pháp lý 3 bên */}
-              <div className="pt-6 grid grid-cols-3 gap-4 text-center text-xs">
-                <div className="space-y-12">
-                  <div>
-                    <p className="font-bold text-slate-800 uppercase">NGƯỜI LẬP BIỂU</p>
-                    <p className="text-slate-400 italic text-[11px]">(Ký, ghi rõ họ tên)</p>
-                  </div>
-                  <p className="font-semibold text-slate-700">{preparerName}</p>
+              <div className="pt-6 grid grid-cols-3 gap-4 text-center text-xs break-inside-avoid">
+                <div>
+                  <p className="font-bold text-slate-800 uppercase">NGƯỜI LẬP BIỂU</p>
+                  <p className="text-slate-400 italic text-[11px]">(Ký, ghi rõ họ tên)</p>
+                  <div className="h-20" />
                 </div>
-                <div className="space-y-12">
-                  <div>
-                    <p className="font-bold text-slate-800 uppercase">KẾ TOÁN TRƯỞNG</p>
-                    <p className="text-slate-400 italic text-[11px]">(Ký, ghi rõ họ tên)</p>
-                  </div>
-                  <p className="font-semibold text-slate-700">{chiefAccName}</p>
+                <div>
+                  <p className="font-bold text-slate-800 uppercase">KẾ TOÁN TRƯỞNG</p>
+                  <p className="text-slate-400 italic text-[11px]">(Ký, ghi rõ họ tên)</p>
+                  <div className="h-20" />
                 </div>
-                <div className="space-y-12">
-                  <div>
-                    <p className="font-bold text-slate-800 uppercase">GIÁM ĐỐC DOANH NGHIỆP</p>
-                    <p className="text-slate-400 italic text-[11px]">(Ký tên & đóng dấu)</p>
-                  </div>
-                  <p className="font-semibold text-slate-700">{dirName}</p>
+                <div>
+                  <p className="font-bold text-slate-800 uppercase">GIÁM ĐỐC</p>
+                  <p className="text-slate-400 italic text-[11px]">(Ký tên & đóng dấu)</p>
+                  <div className="h-20" />
                 </div>
               </div>
             </div>

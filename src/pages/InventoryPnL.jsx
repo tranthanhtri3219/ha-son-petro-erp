@@ -728,20 +728,17 @@ export default function InventoryPnL({ setActiveTab }) {
               <div>
                 <p className="font-bold uppercase">NGƯỜI LẬP BIỂU</p>
                 <p className="italic text-[11px] text-gray-500">(Ký, ghi rõ họ tên)</p>
-                <div className="h-16"></div>
-                <p className="font-semibold">Nguyễn Thị Thu</p>
+                <div className="h-24" />
               </div>
               <div>
                 <p className="font-bold uppercase">KẾ TOÁN TRƯỞNG</p>
                 <p className="italic text-[11px] text-gray-500">(Ký, ghi rõ họ tên)</p>
-                <div className="h-16"></div>
-                <p className="font-semibold">Trần Mai Anh</p>
+                <div className="h-24" />
               </div>
               <div>
-                <p className="font-bold uppercase">GIÁM ĐỐC PHÊ DUYỆT</p>
-                <p className="italic text-[11px] text-gray-500">(Ký, đóng dấu)</p>
-                <div className="h-16"></div>
-                <p className="font-semibold">Vũ Đình Hà</p>
+                <p className="font-bold uppercase">GIÁM ĐỐC</p>
+                <p className="italic text-[11px] text-gray-500">(Ký, ghi rõ họ tên, đóng dấu)</p>
+                <div className="h-24" />
               </div>
             </div>
           </div>

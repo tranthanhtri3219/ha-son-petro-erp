@@ -355,12 +355,10 @@ export default function VoucherPreviewModal({
                 <p className="font-extrabold text-xs uppercase tracking-wide text-slate-900">
                   GIÁM ĐỐC
                 </p>
-                <div className="min-h-[72px] flex items-center justify-center italic text-slate-400 text-xs py-2">
+                <p className="italic text-slate-500 text-xs">
                   (Ký, ghi rõ họ tên và đóng dấu)
-                </div>
-                <p className="font-bold text-sm text-slate-900 underline underline-offset-4">
-                  {signatories.director || 'Giám đốc'}
                 </p>
+                <div className="h-24" />
               </div>
             </div>
           </div>

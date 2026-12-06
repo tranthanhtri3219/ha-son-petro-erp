@@ -7694,14 +7694,12 @@ export default function LedgersAndTax() {
               <div>
                 <p className="font-bold ">KẾ TOÁN TRƯỞNG</p>
                 <p className="italic text-xs">(Ký, ghi rõ họ tên)</p>
-                <div className="h-20"></div>
-                <p className="font-bold text-base">{chiefAccName}</p>
+                <div className="h-24" />
               </div>
               <div>
-                <p className="font-bold ">TỔNG GIÁM ĐỐC</p>
+                <p className="font-bold ">GIÁM ĐỐC</p>
                 <p className="italic text-xs">(Ký, họ tên, đóng dấu)</p>
-                <div className="h-20"></div>
-                <p className="font-bold text-base">{dirName}</p>
+                <div className="h-24" />
               </div>
             </div>
           </div>
@@ -8002,20 +8000,17 @@ export default function LedgersAndTax() {
                 <div className="space-y-1">
                   <p className="font-bold uppercase text-[9.5pt]">NGƯỜI LẬP BIỂU</p>
                   <p className="text-[8.5pt] italic text-slate-600">(Ký, ghi rõ họ tên)</p>
-                  <div className="h-16"></div>
-                  <p className="font-semibold text-[9.5pt]">{preparerName}</p>
+                  <div className="h-20" />
                 </div>
                 <div className="space-y-1">
                   <p className="font-bold uppercase text-[9.5pt]">KẾ TOÁN TRƯỞNG</p>
                   <p className="text-[8.5pt] italic text-slate-600">(Ký, ghi rõ họ tên)</p>
-                  <div className="h-16"></div>
-                  <p className="font-semibold text-[9.5pt]">{chiefAccName}</p>
+                  <div className="h-20" />
                 </div>
                 <div className="space-y-1">
                   <p className="font-bold uppercase text-[9.5pt]">NGƯỜI ĐẠI DIỆN PHÁP LUẬT</p>
                   <p className="text-[8.5pt] italic text-slate-600">(Ký, đóng dấu & họ tên)</p>
-                  <div className="h-16"></div>
-                  <p className="font-semibold text-[9.5pt]">{dirName}</p>
+                  <div className="h-20" />
                 </div>
               </div>
             </div>

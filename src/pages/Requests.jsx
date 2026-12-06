@@ -1396,60 +1396,24 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
                   </div>
                 </div>
 
-                {/* Khung 3 chữ ký chuẩn Thông tư 99 (Chừa khoảng trống ký tay, không dùng stamp che) */}
-                <div className="grid grid-cols-3 gap-4 text-center text-xs pt-4 font-sans border-t border-gray-200">
-                  <div className="flex flex-col justify-between">
-                    <div>
-                      <p className="font-bold uppercase text-gray-900">Người Đề Nghị</p>
-                      <p className="text-[11px] text-gray-500 italic">(Ký, họ tên)</p>
-                    </div>
-                    <div className="h-20 min-h-[64px] flex items-center justify-center">
-                      {/* Khoảng trống ký tay mực tươi */}
-                    </div>
-                    <div>
-                      <p className="font-bold text-gray-900">{printVoucherRequest.requester_name}</p>
-                      {printVoucherRequest.created_at && (
-                        <p className="text-[10px] text-slate-400 italic mt-0.5">
-                          Tạo phiếu: {new Date(printVoucherRequest.created_at).toLocaleDateString('vi-VN')}
-                        </p>
-                      )}
-                    </div>
+                {/* Khung 3 chữ ký chuẩn Thông tư 99 (Chừa khoảng trống ký tay & đóng dấu thực tế) */}
+                <div className="grid grid-cols-3 gap-4 text-center text-xs pt-4 font-sans border-t border-gray-200 break-inside-avoid">
+                  <div>
+                    <p className="font-bold uppercase text-gray-900">Người Đề Nghị</p>
+                    <p className="text-[11px] text-gray-500 italic">(Ký, họ tên)</p>
+                    <div className="h-24" />
                   </div>
 
-                  <div className="flex flex-col justify-between">
-                    <div>
-                      <p className="font-bold uppercase text-gray-900">Kế Toán Trưởng</p>
-                      <p className="text-[11px] text-gray-500 italic">(Ký, họ tên)</p>
-                    </div>
-                    <div className="h-20 min-h-[64px] flex items-center justify-center">
-                      {/* Khoảng trống ký tay mực tươi */}
-                    </div>
-                    <div>
-                      <p className="font-bold text-gray-900">{chiefAccountant}</p>
-                      {printVoucherRequest.status === 'APPROVED' && (
-                        <p className="text-[10px] text-slate-400 italic mt-0.5">
-                          Đã soát xét điện tử trên E-Office
-                        </p>
-                      )}
-                    </div>
+                  <div>
+                    <p className="font-bold uppercase text-gray-900">Kế Toán Trưởng</p>
+                    <p className="text-[11px] text-gray-500 italic">(Ký, họ tên)</p>
+                    <div className="h-24" />
                   </div>
 
-                  <div className="flex flex-col justify-between">
-                    <div>
-                      <p className="font-bold uppercase text-gray-900">Giám Đốc Duyệt Chi</p>
-                      <p className="text-[11px] text-gray-500 italic">(Ký, họ tên, đóng dấu)</p>
-                    </div>
-                    <div className="h-20 min-h-[64px] flex items-center justify-center">
-                      {/* Khoảng trống ký tay mực tươi và đóng dấu tròn */}
-                    </div>
-                    <div>
-                      <p className="font-bold text-gray-900">{directorName}</p>
-                      {printVoucherRequest.status === 'APPROVED' && (
-                        <p className="text-[10px] text-slate-400 italic mt-0.5">
-                          Đã phê duyệt điện tử trên E-Office
-                        </p>
-                      )}
-                    </div>
+                  <div>
+                    <p className="font-bold uppercase text-gray-900">Giám Đốc</p>
+                    <p className="text-[11px] text-gray-500 italic">(Ký, họ tên, đóng dấu)</p>
+                    <div className="h-24" />
                   </div>
                 </div>
               </div>
@@ -1965,34 +1929,26 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
                 </div>
 
                 {/* 4 Chữ ký theo Thông tư 99/2025/TT-BTC */}
-                <div className="grid grid-cols-4 gap-4 pt-6 text-center text-xs">
-                  <div className="space-y-16">
-                    <div>
-                      <p className="font-bold uppercase">Người Thanh Toán</p>
-                      <p className="text-[11px] italic text-gray-500">(Ký, họ tên)</p>
-                    </div>
-                    <p className="font-bold text-gray-900">{req.requester_name}</p>
+                <div className="grid grid-cols-4 gap-4 pt-6 text-center text-xs break-inside-avoid">
+                  <div>
+                    <p className="font-bold uppercase">Người Thanh Toán</p>
+                    <p className="text-[11px] italic text-gray-500">(Ký, họ tên)</p>
+                    <div className="h-20" />
                   </div>
-                  <div className="space-y-16">
-                    <div>
-                      <p className="font-bold uppercase">Kế Toán Trưởng</p>
-                      <p className="text-[11px] italic text-gray-500">(Ký, họ tên)</p>
-                    </div>
-                    <p className="font-bold text-gray-900">{chiefAccountant}</p>
+                  <div>
+                    <p className="font-bold uppercase">Kế Toán Trưởng</p>
+                    <p className="text-[11px] italic text-gray-500">(Ký, họ tên)</p>
+                    <div className="h-20" />
                   </div>
-                  <div className="space-y-16">
-                    <div>
-                      <p className="font-bold uppercase">Thủ Quỹ</p>
-                      <p className="text-[11px] italic text-gray-500">(Ký, họ tên)</p>
-                    </div>
-                    <p className="font-bold text-gray-900">{cashierName}</p>
+                  <div>
+                    <p className="font-bold uppercase">Thủ Quỹ</p>
+                    <p className="text-[11px] italic text-gray-500">(Ký, họ tên)</p>
+                    <div className="h-20" />
                   </div>
-                  <div className="space-y-16">
-                    <div>
-                      <p className="font-bold uppercase">Giám Đốc Duyệt</p>
-                      <p className="text-[11px] italic text-gray-500">(Ký, họ tên, đóng dấu)</p>
-                    </div>
-                    <p className="font-bold text-gray-900">{directorName}</p>
+                  <div>
+                    <p className="font-bold uppercase">Giám Đốc</p>
+                    <p className="text-[11px] italic text-gray-500">(Ký, họ tên, đóng dấu)</p>
+                    <div className="h-20" />
                   </div>
                 </div>
               </div>
