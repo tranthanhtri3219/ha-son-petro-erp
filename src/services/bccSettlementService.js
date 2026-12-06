@@ -738,6 +738,9 @@ export function createAccountingBccActions(getCtx) {
 
   const addPrepaidTool = async (payload) => {
     const { stations, prepaidTools, setPrepaidTools } = getCtx();
+    const resolvedAllocated = Math.round(
+      Number(payload.allocated_amount ?? payload.allocated_value ?? payload.opening_accumulated ?? 0)
+    );
     if (isSupabaseMode()) {
       const matchedSt = (stations || []).find(
         (s) => sameStationId(s.id, payload.station_id) || s.station_code === payload.station_code
@@ -745,6 +748,8 @@ export function createAccountingBccActions(getCtx) {
       const created = await createPrepaidToolRemote(
         {
           ...payload,
+          allocated_amount: resolvedAllocated,
+          opening_accumulated: resolvedAllocated,
           company_id: resolveCompanyId(),
           station_id: matchedSt?.id || null,
           start_date: payload.start_date || payload.issue_date || getTodayVN(),
@@ -757,7 +762,10 @@ export function createAccountingBccActions(getCtx) {
     }
     const original_cost = Math.round(Number(payload.original_cost || payload.total_value || 0));
     const useful_months = Math.max(1, Number(payload.useful_months || payload.total_months || 12));
-    const monthly_amount = payload.monthly_amount ? Number(payload.monthly_amount) : Math.round(original_cost / useful_months);
+    const clampedAllocated = Math.min(original_cost, Math.max(0, resolvedAllocated));
+    const remaining_amount = Math.max(0, original_cost - clampedAllocated);
+    const baseMonthly = payload.monthly_amount ? Number(payload.monthly_amount) : Math.round(original_cost / useful_months);
+    const monthly_amount = remaining_amount <= 0 && original_cost > 0 ? 0 : Math.min(remaining_amount, baseMonthly);
     const stationCode = payload.station_id || payload.station_code || 'HSP-CH01';
     const newTool = {
       id: payload.id || `cc-${Date.now()}`,
@@ -776,11 +784,17 @@ export function createAccountingBccActions(getCtx) {
       useful_months,
       total_months: useful_months,
       monthly_amount,
-      opening_accumulated: Math.round(Number(payload.opening_accumulated || (Number(payload.allocated_months || 0) * monthly_amount) || 0)),
-      allocated_months: Math.round(Number(payload.opening_accumulated || 0) / Math.max(1, monthly_amount)),
+      allocated_amount: clampedAllocated,
+      allocated_value: clampedAllocated,
+      opening_accumulated: clampedAllocated,
+      remaining_amount,
+      allocated_months:
+        remaining_amount <= 0 && original_cost > 0
+          ? useful_months
+          : Math.min(useful_months, Math.round(clampedAllocated / Math.max(1, baseMonthly))),
       posted_months: Array.isArray(payload.posted_months) ? payload.posted_months : [],
       source_invoice_id: payload.source_invoice_id || '',
-      status: payload.status || 'ACTIVE',
+      status: payload.status || (remaining_amount <= 0 && original_cost > 0 ? 'FULLY_ALLOCATED' : 'ACTIVE'),
     };
     setPrepaidTools((prev) => [newTool, ...(Array.isArray(prev) ? prev : [])]);
     return newTool;
@@ -827,7 +841,13 @@ export function createAccountingBccActions(getCtx) {
       const remaining = Math.max(0, Number(a.original_cost || 0) - Number(a.accumulated_depreciation || 0));
       if (remaining <= 0) return;
       const monthly = Math.min(remaining, Math.round(Number(a.original_cost || 0) / Math.max(1, Number(a.useful_months || a.useful_life_months || 60))));
-      const key = `${a.station_id || ''}__${a.station_code || 'VP'}__${a.expense_account || '6424'}`;
+      if (monthly <= 0) return;
+      const accumAcc =
+        a.accum_depr_account ||
+        (String(a.account_code || '').startsWith('213') || /vô hình|vo hinh|213/i.test(a.asset_name || '')
+          ? '2143'
+          : '2141');
+      const key = `${a.station_id || ''}__${a.station_code || 'VP'}__${a.expense_account || '6424'}__${accumAcc}`;
       depByKey[key] = (depByKey[key] || 0) + monthly;
     });
 
@@ -835,9 +855,11 @@ export function createAccountingBccActions(getCtx) {
       if (c.status && c.status !== 'ACTIVE') return;
       const cost = Number(c.original_cost || c.total_value || 0);
       const months = Math.max(1, Number(c.allocation_months || c.useful_months || c.total_months || 12));
-      const remaining = Math.max(0, cost - Number(c.allocated_amount || c.opening_accumulated || 0));
+      const allocated = Number(c.allocated_amount ?? c.allocated_value ?? c.opening_accumulated ?? 0);
+      const remaining = Math.max(0, cost - allocated);
       if (remaining <= 0) return;
       const monthly = Math.min(remaining, Math.round(cost / months));
+      if (monthly <= 0) return;
       const key = `${c.station_id || ''}__${c.station_code || 'VP'}__${c.expense_account || '6423'}`;
       allocByKey[key] = (allocByKey[key] || 0) + monthly;
     });
@@ -850,11 +872,11 @@ export function createAccountingBccActions(getCtx) {
       const stSet = new Set((stations || []).map((s) => String(s.id)));
       Object.entries(depByKey).forEach(([key, amt]) => {
         if (amt <= 0) return;
-        const [stId, stCode, expAcc] = key.split('__');
+        const [stId, stCode, expAcc, accumAcc = '2141'] = key.split('__');
         lines.push({
           description: `Trích khấu hao TSCĐ tháng ${periodMonth} (${stCode})`,
           debit_account: expAcc,
-          credit_account: '2141',
+          credit_account: accumAcc,
           amount: amt,
           station_id: stId && stSet.has(stId) ? stId : null,
         });

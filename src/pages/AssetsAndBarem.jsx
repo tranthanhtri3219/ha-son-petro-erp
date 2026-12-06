@@ -11,8 +11,9 @@ export default function AssetsAndBarem() {
   const { userProfile } = useAuth();
   const {
     stations = [],
-    fixedAssets,
-    ccdcTools,
+    fixedAssets = [],
+    ccdcTools = [],
+    openingBalances = {},
     tankBaremTables = [],
     fuelCategories = [],
     pumpNozzles = [],
@@ -20,8 +21,10 @@ export default function AssetsAndBarem() {
     shiftLogs = [],
     itemsCatalog = [],
     addFixedAsset,
+    updateFixedAsset,
     transferAssetStation,
     addCcdcTool,
+    updatePrepaidTool,
     runMonthlyDepreciationAndAllocation,
     saveTank,
     toggleTankActive,
@@ -38,6 +41,8 @@ export default function AssetsAndBarem() {
   const [statusBanner, setStatusBanner] = useState('');
   const [showTankModal, setShowTankModal] = useState(false);
   const [editingTank, setEditingTank] = useState(null);
+  const [editingRecord, setEditingRecord] = useState(null); // { kind: 'TSCD'|'CCDC', id, code, name, original_cost, accumulated, months }
+  const [isSavingRecord, setIsSavingRecord] = useState(false);
 
   // State công cụ tra cứu Barem nhanh (không hardcode barem-ch01-b3)
   const [selectedTankId, setSelectedTankId] = useState(() => tankBaremTables[0]?.id || '');
@@ -76,6 +81,140 @@ export default function AssetsAndBarem() {
 
   const formatVND = (num) =>
     new Intl.NumberFormat('vi-VN').format(Math.round(Number(num || 0)));
+
+  // Đối chiếu tự động Sổ TSCĐ (211/213/214) & Sổ CCDC (242) với Số dư Đầu kỳ Kế toán
+  const openingReconciliation = useMemo(() => {
+    const openAccs = Array.isArray(openingBalances?.accounts)
+      ? openingBalances.accounts
+      : Array.isArray(openingBalances)
+      ? openingBalances
+      : [];
+
+    let ob211And213 = 0;
+    let ob214 = 0;
+    let ob242 = 0;
+    openAccs.forEach((o) => {
+      const code = String(o?.account_code || o?.accountCode || o?.code || '').trim().toUpperCase();
+      const dr = Number(o?.opening_debit ?? o?.debitOpening ?? o?.initial_debit ?? 0);
+      const cr = Number(o?.opening_credit ?? o?.creditOpening ?? o?.initial_credit ?? 0);
+      if (code.startsWith('211') || code.startsWith('213')) {
+        ob211And213 += dr - cr;
+      } else if (code.startsWith('214')) {
+        ob214 += cr - dr;
+      } else if (code.startsWith('242')) {
+        ob242 += dr - cr;
+      }
+    });
+
+    const bookAssetCost = (fixedAssets || []).reduce((s, a) => s + Number(a.original_cost || 0), 0);
+    const bookAssetAccum = (fixedAssets || []).reduce((s, a) => s + Number(a.accumulated_depreciation || 0), 0);
+    const bookAssetNet = (fixedAssets || []).reduce(
+      (s, a) => s + Math.max(0, Number(a.original_cost || 0) - Number(a.accumulated_depreciation || 0)),
+      0
+    );
+
+    const bookCcdcRemaining = (ccdcTools || []).reduce((s, c) => {
+      const cost = Number(c.total_value ?? c.original_cost ?? 0);
+      const alloc = Math.min(
+        cost,
+        Math.max(0, Number(c.allocated_amount ?? c.allocated_value ?? c.opening_accumulated ?? 0))
+      );
+      const rem = c.status === 'FULLY_ALLOCATED' ? 0 : Math.max(0, cost - alloc);
+      return s + rem;
+    }, 0);
+
+    return {
+      hasOpeningData: openAccs.length > 0,
+      obAssetCost: Math.round(ob211And213),
+      obAssetAccum: Math.round(ob214),
+      obAssetNet: Math.round(ob211And213 - ob214),
+      bookAssetCost: Math.round(bookAssetCost),
+      bookAssetAccum: Math.round(bookAssetAccum),
+      bookAssetNet: Math.round(bookAssetNet),
+      assetCostDiff: Math.round(bookAssetCost - ob211And213),
+      assetAccumDiff: Math.round(bookAssetAccum - ob214),
+      assetNetDiff: Math.round(bookAssetNet - (ob211And213 - ob214)),
+      ob242: Math.round(ob242),
+      bookCcdcRemaining: Math.round(bookCcdcRemaining),
+      ccdcDiff: Math.round(bookCcdcRemaining - ob242),
+    };
+  }, [openingBalances, fixedAssets, ccdcTools]);
+
+  const handleMarkCcdcFullyAllocated = async (tool) => {
+    if (!tool || typeof updatePrepaidTool !== 'function') return;
+    const cost = Math.round(Number(tool.total_value ?? tool.original_cost ?? 0));
+    const months = Math.max(1, Number(tool.total_months ?? tool.useful_months ?? tool.allocation_months ?? 12));
+    try {
+      await updatePrepaidTool(tool.id, {
+        original_cost: cost,
+        allocated_amount: cost,
+        remaining_amount: 0,
+        allocation_months: months,
+        status: 'FULLY_ALLOCATED',
+      });
+      setStatusBanner(`✓ Đã chốt phân bổ hết CCDC ${tool.tool_code} (Còn lại: 0 ₫, mức phân bổ tháng: 0 ₫/tháng).`);
+      setTimeout(() => setStatusBanner(''), 5000);
+    } catch (err) {
+      setStatusBanner(`Lỗi cập nhật CCDC: ${err?.message || 'Không thể lưu lên Supabase'}`);
+    }
+  };
+
+  const handleMarkAssetFullyDepreciated = async (asset) => {
+    if (!asset || typeof updateFixedAsset !== 'function') return;
+    const cost = Math.round(Number(asset.original_cost || 0));
+    try {
+      await updateFixedAsset(asset.id, {
+        original_cost: cost,
+        accumulated_depreciation: cost,
+        residual_value: 0,
+        status: 'FULLY_DEPRECIATED',
+      });
+      setStatusBanner(`✓ Đã chốt khấu hao hết TSCĐ ${asset.asset_code} (Giá trị còn lại: 0 ₫, khấu hao tháng: 0 ₫/tháng).`);
+      setTimeout(() => setStatusBanner(''), 5000);
+    } catch (err) {
+      setStatusBanner(`Lỗi cập nhật TSCĐ: ${err?.message || 'Không thể lưu lên Supabase'}`);
+    }
+  };
+
+  const handleSaveEditRecord = async (e) => {
+    e.preventDefault();
+    if (!editingRecord) return;
+    const cost = Math.max(0, Math.round(Number(editingRecord.original_cost || 0)));
+    const accum = Math.min(cost, Math.max(0, Math.round(Number(editingRecord.accumulated || 0))));
+    const months = Math.max(1, Number(editingRecord.months || 12));
+    const remaining = Math.max(0, cost - accum);
+
+    setIsSavingRecord(true);
+    try {
+      if (editingRecord.kind === 'CCDC') {
+        await updatePrepaidTool?.(editingRecord.id, {
+          tool_name: editingRecord.name,
+          original_cost: cost,
+          allocated_amount: accum,
+          remaining_amount: remaining,
+          allocation_months: months,
+          status: remaining <= 0 && cost > 0 ? 'FULLY_ALLOCATED' : 'ACTIVE',
+        });
+        setStatusBanner(`✓ Đã cập nhật CCDC ${editingRecord.code} lên Supabase.`);
+      } else {
+        await updateFixedAsset?.(editingRecord.id, {
+          asset_name: editingRecord.name,
+          original_cost: cost,
+          accumulated_depreciation: accum,
+          residual_value: remaining,
+          useful_life_months: months,
+          status: remaining <= 0 && cost > 0 ? 'FULLY_DEPRECIATED' : 'ACTIVE',
+        });
+        setStatusBanner(`✓ Đã cập nhật TSCĐ ${editingRecord.code} lên Supabase.`);
+      }
+      setEditingRecord(null);
+      setTimeout(() => setStatusBanner(''), 5000);
+    } catch (err) {
+      setStatusBanner(`Lỗi lưu chỉnh sửa: ${err?.message || 'Không thể cập nhật Supabase'}`);
+    } finally {
+      setIsSavingRecord(false);
+    }
+  };
 
   const activeBaremTank = useMemo(
     () =>
@@ -209,7 +348,7 @@ export default function AssetsAndBarem() {
                   start_date: cc.issue_date || cc.start_date || '',
                   original_cost: Number(cc.total_value ?? cc.original_cost ?? 0),
                   useful_months: Number(cc.total_months ?? cc.useful_months ?? 12),
-                  opening_accumulated: Number(cc.allocated_value ?? cc.opening_accumulated ?? 0),
+                  opening_accumulated: Number(cc.allocated_amount ?? cc.allocated_value ?? cc.opening_accumulated ?? 0),
                   expense_account: cc.expense_account || '641',
                 })),
               ]}
@@ -217,32 +356,73 @@ export default function AssetsAndBarem() {
                 let count = 0;
                 for (const r of validRows) {
                   const kind = String(r.asset_kind || 'TSCD').trim().toUpperCase();
+                  const cleanCode = String(r.asset_code || '').trim();
+                  const cost = Math.round(Number(r.original_cost || 0));
+                  const accum = Math.min(cost, Math.max(0, Math.round(Number(r.opening_accumulated || 0))));
+                  const remaining = Math.max(0, cost - accum);
+
                   if (kind.includes('CCDC') || kind.includes('242')) {
-                    await Promise.resolve(
-                      addCcdcTool?.({
-                        tool_code: r.asset_code,
+                    const months = Math.max(1, Number(r.useful_months || 12));
+                    const existingTool = (ccdcTools || []).find(
+                      (t) => cleanCode && String(t.tool_code || t.code || '').trim().toUpperCase() === cleanCode.toUpperCase()
+                    );
+                    if (existingTool && typeof updatePrepaidTool === 'function') {
+                      await updatePrepaidTool(existingTool.id, {
                         tool_name: r.asset_name,
-                        station_code: r.station_code || 'VP',
-                        issue_date: r.start_date,
-                        total_value: Number(r.original_cost || 0),
-                        total_months: Math.max(1, Number(r.useful_months || 12)),
-                        allocated_value: Number(r.opening_accumulated || 0),
-                        expense_account: r.expense_account || '641',
-                      })
-                    );
+                        original_cost: cost,
+                        allocated_amount: accum,
+                        remaining_amount: remaining,
+                        allocation_months: months,
+                        expense_account: r.expense_account || '6423',
+                        status: remaining <= 0 && cost > 0 ? 'FULLY_ALLOCATED' : 'ACTIVE',
+                      });
+                    } else {
+                      await Promise.resolve(
+                        addCcdcTool?.({
+                          tool_code: cleanCode,
+                          tool_name: r.asset_name,
+                          station_code: r.station_code || 'VP',
+                          issue_date: r.start_date,
+                          total_value: cost,
+                          total_months: months,
+                          allocated_amount: accum,
+                          allocated_value: accum,
+                          opening_accumulated: accum,
+                          expense_account: r.expense_account || '6423',
+                          status: remaining <= 0 && cost > 0 ? 'FULLY_ALLOCATED' : 'ACTIVE',
+                        })
+                      );
+                    }
                   } else {
-                    await Promise.resolve(
-                      addFixedAsset?.({
-                        asset_code: r.asset_code,
-                        asset_name: r.asset_name,
-                        station_code: r.station_code || 'VP',
-                        put_in_use_date: r.start_date,
-                        original_cost: Number(r.original_cost || 0),
-                        useful_months: Math.max(1, Number(r.useful_months || 60)),
-                        accumulated_depreciation: Number(r.opening_accumulated || 0),
-                        expense_account: r.expense_account || '641',
-                      })
+                    const months = Math.max(1, Number(r.useful_months || 60));
+                    const existingAsset = (fixedAssets || []).find(
+                      (a) => cleanCode && String(a.asset_code || a.code || '').trim().toUpperCase() === cleanCode.toUpperCase()
                     );
+                    if (existingAsset && typeof updateFixedAsset === 'function') {
+                      await updateFixedAsset(existingAsset.id, {
+                        asset_name: r.asset_name,
+                        original_cost: cost,
+                        accumulated_depreciation: accum,
+                        residual_value: remaining,
+                        useful_life_months: months,
+                        expense_account: r.expense_account || '6414',
+                        status: remaining <= 0 && cost > 0 ? 'FULLY_DEPRECIATED' : 'ACTIVE',
+                      });
+                    } else {
+                      await Promise.resolve(
+                        addFixedAsset?.({
+                          asset_code: cleanCode,
+                          asset_name: r.asset_name,
+                          station_code: r.station_code || 'VP',
+                          put_in_use_date: r.start_date,
+                          original_cost: cost,
+                          useful_months: months,
+                          accumulated_depreciation: accum,
+                          expense_account: r.expense_account || '6414',
+                          status: remaining <= 0 && cost > 0 ? 'FULLY_DEPRECIATED' : 'ACTIVE',
+                        })
+                      );
+                    }
                   }
                   count += 1;
                 }
@@ -590,10 +770,66 @@ export default function AssetsAndBarem() {
       )}
 
       {/* =====================================================================
-          TAB 2: SỔ TÀI SẢN CỐ ĐỊNH (MẪU S09-DN - TK 211 / TK 2141)
+          TAB 2: SỔ TÀI SẢN CỐ ĐỊNH (MẪU S09-DN - TK 211 / 213 / 214)
          ===================================================================== */}
       {activeSubTab === 'ASSETS' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
+          {/* Thanh đối chiếu tự động Sổ TSCĐ vs Số dư Đầu kỳ (TK 211/213 & 214) */}
+          <div
+            className={`p-4 rounded-[var(--radius-md)] border text-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+              !openingReconciliation.hasOpeningData
+                ? 'bg-slate-50 border-slate-200 text-slate-700'
+                : openingReconciliation.assetCostDiff === 0 && openingReconciliation.assetAccumDiff === 0
+                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                : 'bg-amber-50/80 border-amber-200 text-amber-950'
+            }`}
+          >
+            <div className="space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <i
+                  className={`ph text-base ${
+                    !openingReconciliation.hasOpeningData
+                      ? 'ph-info text-slate-500'
+                      : openingReconciliation.assetCostDiff === 0 && openingReconciliation.assetAccumDiff === 0
+                      ? 'ph-check-circle text-emerald-600'
+                      : 'ph-warning-circle text-amber-600'
+                  }`}
+                />
+                <span>
+                  {!openingReconciliation.hasOpeningData
+                    ? 'Đối chiếu Số dư Đầu kỳ TSCĐ (Chưa nạp Số dư ĐK 211/213/214)'
+                    : openingReconciliation.assetCostDiff === 0 && openingReconciliation.assetAccumDiff === 0
+                    ? '✓ Sổ Tài sản cố định KHỚP 100% với Số dư Đầu kỳ (TK 211/213 & TK 214)'
+                    : '⚠ Sổ Tài sản cố định đang LỆCH với Số dư Đầu kỳ (TK 211/213 & TK 214)'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px]">
+                <span>
+                  Nguyên giá (211+213): Sổ TSCĐ <b>{formatVND(openingReconciliation.bookAssetCost)} ₫</b> vs ĐK{' '}
+                  <b>{formatVND(openingReconciliation.obAssetCost)} ₫</b>
+                  {openingReconciliation.assetCostDiff !== 0 && (
+                    <span className="ml-1 text-rose-700 font-bold">
+                      (Lệch {openingReconciliation.assetCostDiff > 0 ? '+' : ''}{formatVND(openingReconciliation.assetCostDiff)} ₫)
+                    </span>
+                  )}
+                </span>
+                <span>
+                  Hao mòn lũy kế (214): Sổ TSCĐ <b>{formatVND(openingReconciliation.bookAssetAccum)} ₫</b> vs ĐK{' '}
+                  <b>{formatVND(openingReconciliation.obAssetAccum)} ₫</b>
+                  {openingReconciliation.assetAccumDiff !== 0 && (
+                    <span className="ml-1 text-rose-700 font-bold">
+                      (Lệch {openingReconciliation.assetAccumDiff > 0 ? '+' : ''}{formatVND(openingReconciliation.assetAccumDiff)} ₫)
+                    </span>
+                  )}
+                </span>
+                <span>
+                  Giá trị còn lại: Sổ TSCĐ <b>{formatVND(openingReconciliation.bookAssetNet)} ₫</b> vs ĐK{' '}
+                  <b>{formatVND(openingReconciliation.obAssetNet)} ₫</b>
+                </span>
+              </div>
+            </div>
+          </div>
+
           {canManageAssets && (
             <form
               onSubmit={handleCreateAsset}
@@ -679,16 +915,17 @@ export default function AssetsAndBarem() {
                 <tr className="bg-slate-50 text-slate-600 text-xs  tracking-wider font-semibold sticky top-0 border-b border-slate-200">
                   <th className="p-3">Mã / Tên Tài Sản Cố Định</th>
                   <th className="p-3">Bộ Phận / Trạm (Điều Chuyển)</th>
-                  <th className="p-3 text-right">Nguyên Giá (TK 211)</th>
+                  <th className="p-3 text-right">Nguyên Giá (211/213)</th>
                   <th className="p-3 text-right">Khấu Hao / Tháng</th>
-                  <th className="p-3 text-right">Hao Mòn Lũy Kế (2141)</th>
+                  <th className="p-3 text-right">Hao Mòn Lũy Kế (214)</th>
                   <th className="p-3 text-right">Giá Trị Còn Lại</th>
+                  {canManageAssets && <th className="p-3 text-right">Thao Tác</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {fixedAssets.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-400">
+                    <td colSpan={canManageAssets ? 7 : 6} className="py-10 text-center text-slate-400">
                       <div className="flex flex-col items-center justify-center gap-2">
                         <i className="ph ph-buildings text-2xl text-slate-300"></i>
                         <span className="font-semibold text-slate-600">Chưa có tài sản cố định nào trong danh mục</span>
@@ -698,21 +935,32 @@ export default function AssetsAndBarem() {
                 ) : (
                   <>
                     {fixedAssets.map((a) => {
-                      const monthlyDep = Math.round(
-                        Number(a.original_cost) / Math.max(1, Number(a.useful_months))
-                      );
-                      const netBook = Math.max(
-                        0,
-                        Number(a.original_cost) - Number(a.accumulated_depreciation)
-                      );
+                      const cost = Number(a.original_cost || 0);
+                      const accum = Math.min(cost, Math.max(0, Number(a.accumulated_depreciation || 0)));
+                      const netBook = a.status === 'FULLY_DEPRECIATED' ? 0 : Math.max(0, cost - accum);
+                      const isFullyDep = (cost > 0 && netBook <= 0) || a.status === 'FULLY_DEPRECIATED';
+                      const baseMonthly = Math.round(cost / Math.max(1, Number(a.useful_months || a.useful_life_months || 1)));
+                      const monthlyDep = isFullyDep ? 0 : Math.min(netBook, baseMonthly);
+                      const accLabel =
+                        String(a.account_code || '').startsWith('213') || /vô hình|vo hinh|213|phần mềm/i.test(a.asset_name || '')
+                          ? 'TK 213'
+                          : 'TK 211';
                       return (
                         <tr key={a.id} className="hover:bg-slate-50/70 transition-colors">
                           <td className="p-3">
-                            <div className="font-bold text-slate-900">
-                              {a.asset_code} • {a.asset_name}
+                            <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                              <span>{a.asset_code} • {a.asset_name}</span>
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-100 text-slate-600">
+                                {accLabel}
+                              </span>
+                              {isFullyDep && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-200 text-slate-700">
+                                  Đã KH hết
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-slate-500">
-                              Ngày đưa vào SD: {a.put_in_use_date} • Thời gian KH: {a.useful_months} tháng
+                              Ngày đưa vào SD: {a.put_in_use_date} • Thời gian KH: {a.useful_months || a.useful_life_months} tháng
                             </div>
                           </td>
                           <td className="p-3">
@@ -730,16 +978,49 @@ export default function AssetsAndBarem() {
                               <option value="VP">Văn Phòng / Vận Tải</option>
                             </select>
                           </td>
-                          <td className="p-3 text-right tabular-nums font-bold text-slate-900">{formatVND(a.original_cost)} ₫</td>
-                          <td className="p-3 text-right tabular-nums font-semibold text-teal-700">
+                          <td className="p-3 text-right tabular-nums font-bold text-slate-900">{formatVND(cost)} ₫</td>
+                          <td className={`p-3 text-right tabular-nums font-semibold ${isFullyDep ? 'text-slate-400' : 'text-teal-700'}`}>
                             {formatVND(monthlyDep)} ₫/tháng
                           </td>
                           <td className="p-3 text-right tabular-nums font-mono text-slate-600">
-                            {formatVND(a.accumulated_depreciation)} ₫
+                            {formatVND(accum)} ₫
                           </td>
-                          <td className="p-3 text-right tabular-nums font-mono font-bold text-slate-900">
+                          <td className={`p-3 text-right tabular-nums font-mono font-bold ${isFullyDep ? 'text-slate-400' : 'text-slate-900'}`}>
                             {formatVND(netBook)} ₫
                           </td>
+                          {canManageAssets && (
+                            <td className="p-3 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                {!isFullyDep && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMarkAssetFullyDepreciated(a)}
+                                    className="px-2 py-1 rounded border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                    title="Đánh dấu TSCĐ đã khấu hao hết (Còn lại 0 đ)"
+                                  >
+                                    Đã KH hết
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingRecord({
+                                      kind: 'TSCD',
+                                      id: a.id,
+                                      code: a.asset_code,
+                                      name: a.asset_name,
+                                      original_cost: cost,
+                                      accumulated: accum,
+                                      months: Number(a.useful_months || a.useful_life_months || 36),
+                                    })
+                                  }
+                                  className="px-2 py-1 rounded border border-slate-200 text-[11px] font-semibold text-teal-700 hover:bg-teal-50 cursor-pointer"
+                                >
+                                  Sửa
+                                </button>
+                              </div>
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
@@ -751,14 +1032,32 @@ export default function AssetsAndBarem() {
                         {formatVND(fixedAssets.reduce((s, a) => s + Number(a.original_cost || 0), 0))} ₫
                       </td>
                       <td className="p-3 text-right tabular-nums font-bold text-teal-900">
-                        {formatVND(fixedAssets.reduce((s, a) => s + Math.round(Number(a.original_cost || 0) / Math.max(1, Number(a.useful_months || 1))), 0))} ₫/tháng
+                        {formatVND(
+                          fixedAssets.reduce((s, a) => {
+                            const cost = Number(a.original_cost || 0);
+                            const accum = Math.min(cost, Math.max(0, Number(a.accumulated_depreciation || 0)));
+                            const net = a.status === 'FULLY_DEPRECIATED' ? 0 : Math.max(0, cost - accum);
+                            if (net <= 0) return s;
+                            return s + Math.min(net, Math.round(cost / Math.max(1, Number(a.useful_months || a.useful_life_months || 1))));
+                          }, 0)
+                        )} ₫/tháng
                       </td>
                       <td className="p-3 text-right tabular-nums font-bold text-slate-700">
                         {formatVND(fixedAssets.reduce((s, a) => s + Number(a.accumulated_depreciation || 0), 0))} ₫
                       </td>
                       <td className="p-3 text-right tabular-nums font-bold text-slate-900 text-sm">
-                        {formatVND(fixedAssets.reduce((s, a) => s + Math.max(0, Number(a.original_cost || 0) - Number(a.accumulated_depreciation || 0)), 0))} ₫
+                        {formatVND(
+                          fixedAssets.reduce(
+                            (s, a) =>
+                              s +
+                              (a.status === 'FULLY_DEPRECIATED'
+                                ? 0
+                                : Math.max(0, Number(a.original_cost || 0) - Number(a.accumulated_depreciation || 0))),
+                            0
+                          )
+                        )} ₫
                       </td>
+                      {canManageAssets && <td className="p-3" />}
                     </tr>
                   </>
                 )}
@@ -772,7 +1071,52 @@ export default function AssetsAndBarem() {
           TAB 3: CÔNG CỤ DỤNG CỤ & CHI PHÍ TRẢ TRƯỚC (TK 242)
          ===================================================================== */}
       {activeSubTab === 'CCDC' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
+          {/* Thanh đối chiếu tự động Sổ CCDC (TK 242) vs Số dư Đầu kỳ TK 242 */}
+          <div
+            className={`p-4 rounded-[var(--radius-md)] border text-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+              !openingReconciliation.hasOpeningData
+                ? 'bg-slate-50 border-slate-200 text-slate-700'
+                : openingReconciliation.ccdcDiff === 0
+                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                : 'bg-amber-50/80 border-amber-200 text-amber-950'
+            }`}
+          >
+            <div className="space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <i
+                  className={`ph text-base ${
+                    !openingReconciliation.hasOpeningData
+                      ? 'ph-info text-slate-500'
+                      : openingReconciliation.ccdcDiff === 0
+                      ? 'ph-check-circle text-emerald-600'
+                      : 'ph-warning-circle text-amber-600'
+                  }`}
+                />
+                <span>
+                  {!openingReconciliation.hasOpeningData
+                    ? 'Đối chiếu Số dư Đầu kỳ TK 242 (Chưa nạp Số dư ĐK)'
+                    : openingReconciliation.ccdcDiff === 0
+                    ? '✓ Sổ CCDC & Chi phí trả trước KHỚP 100% với Số dư Đầu kỳ TK 242'
+                    : '⚠ Sổ CCDC đang LỆCH với Số dư Đầu kỳ TK 242 (nếu CCDC đã phân bổ hết, bấm "Đã PB hết" bên dưới)'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px]">
+                <span>
+                  Giá trị còn lại Sổ CCDC: <b>{formatVND(openingReconciliation.bookCcdcRemaining)} ₫</b>
+                </span>
+                <span>
+                  Dư Nợ Đầu kỳ TK 242: <b>{formatVND(openingReconciliation.ob242)} ₫</b>
+                </span>
+                {openingReconciliation.ccdcDiff !== 0 && (
+                  <span className="text-rose-700 font-bold">
+                    Chênh lệch: {openingReconciliation.ccdcDiff > 0 ? '+' : ''}{formatVND(openingReconciliation.ccdcDiff)} ₫
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
           {canManageAssets && (
             <form
               onSubmit={handleCreateTool}
@@ -891,12 +1235,13 @@ export default function AssetsAndBarem() {
                   <th className="p-3 text-center">Tiến Độ Phân Bổ</th>
                   <th className="p-3 text-right">Mức Phân Bổ / Tháng</th>
                   <th className="p-3 text-right">Giá Trị Còn Lại (TK 242)</th>
+                  {canManageAssets && <th className="p-3 text-right">Thao Tác</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {ccdcTools.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-400">
+                    <td colSpan={canManageAssets ? 7 : 6} className="py-10 text-center text-slate-400">
                       <div className="flex flex-col items-center justify-center gap-2">
                         <i className="ph ph-wrench text-2xl text-slate-300"></i>
                         <span className="font-semibold text-slate-600">Chưa có công cụ dụng cụ nào trong danh mục</span>
@@ -906,29 +1251,76 @@ export default function AssetsAndBarem() {
                 ) : (
                   <>
                     {ccdcTools.map((c) => {
-                      const monthlyAlloc = Math.round(
-                        Number(c.total_value) / Math.max(1, Number(c.total_months))
+                      const totalVal = Number(c.total_value ?? c.original_cost ?? 0);
+                      const totalMonths = Math.max(1, Number(c.total_months ?? c.useful_months ?? c.allocation_months ?? 12));
+                      const allocatedVal = Math.min(
+                        totalVal,
+                        Math.max(0, Number(c.allocated_amount ?? c.allocated_value ?? c.opening_accumulated ?? 0))
                       );
-                      const remainingVal = Math.max(
-                        0,
-                        Number(c.total_value) - monthlyAlloc * Number(c.allocated_months)
-                      );
+                      const remainingVal = c.status === 'FULLY_ALLOCATED' ? 0 : Math.max(0, totalVal - allocatedVal);
+                      const isFullyAllocated = (totalVal > 0 && remainingVal <= 0) || c.status === 'FULLY_ALLOCATED';
+                      const baseMonthly = Math.round(totalVal / totalMonths);
+                      const monthlyAlloc = isFullyAllocated ? 0 : Math.min(remainingVal, baseMonthly);
+                      const allocMonths = isFullyAllocated
+                        ? totalMonths
+                        : Math.min(totalMonths, Math.round(allocatedVal / Math.max(1, baseMonthly)));
+
                       return (
                         <tr key={c.id} className="hover:bg-slate-50/70 transition-colors">
                           <td className="p-3 font-bold text-slate-900">
-                            {c.tool_code} • {c.tool_name}
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span>{c.tool_code} • {c.tool_name}</span>
+                              {isFullyAllocated && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-200 text-slate-700">
+                                  Đã phân bổ hết
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="p-3 font-semibold text-slate-700">{c.station_code}</td>
-                          <td className="p-3 text-right tabular-nums font-bold text-slate-900">{formatVND(c.total_value)} ₫</td>
+                          <td className="p-3 text-right tabular-nums font-bold text-slate-900">{formatVND(totalVal)} ₫</td>
                           <td className="p-3 text-center tabular-nums font-mono">
-                            {c.allocated_months} / {c.total_months} kỳ
+                            {allocMonths} / {totalMonths} kỳ
                           </td>
-                          <td className="p-3 text-right tabular-nums font-semibold text-teal-700">
+                          <td className={`p-3 text-right tabular-nums font-semibold ${isFullyAllocated ? 'text-slate-400' : 'text-teal-700'}`}>
                             {formatVND(monthlyAlloc)} ₫/tháng
                           </td>
-                          <td className="p-3 text-right tabular-nums font-bold text-emerald-700">
+                          <td className={`p-3 text-right tabular-nums font-bold ${isFullyAllocated ? 'text-slate-400' : 'text-emerald-700'}`}>
                             {formatVND(remainingVal)} ₫
                           </td>
+                          {canManageAssets && (
+                            <td className="p-3 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                {!isFullyAllocated && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMarkCcdcFullyAllocated(c)}
+                                    className="px-2 py-1 rounded border border-amber-300 bg-amber-50 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+                                    title="Chốt đã phân bổ hết (Còn lại = 0 đ, ngừng trích tháng)"
+                                  >
+                                    Đã PB hết
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingRecord({
+                                      kind: 'CCDC',
+                                      id: c.id,
+                                      code: c.tool_code,
+                                      name: c.tool_name,
+                                      original_cost: totalVal,
+                                      accumulated: isFullyAllocated ? totalVal : allocatedVal,
+                                      months: totalMonths,
+                                    })
+                                  }
+                                  className="px-2 py-1 rounded border border-slate-200 text-[11px] font-semibold text-teal-700 hover:bg-teal-50 cursor-pointer"
+                                >
+                                  Sửa
+                                </button>
+                              </div>
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
@@ -937,25 +1329,137 @@ export default function AssetsAndBarem() {
                         TỔNG CỘNG CCDC & CHI PHÍ TRẢ TRƯỚC ({ccdcTools.length} MỤC)
                       </td>
                       <td className="p-3 text-right tabular-nums font-bold text-teal-900 text-sm">
-                        {formatVND(ccdcTools.reduce((s, c) => s + Number(c.total_value || 0), 0))} ₫
+                        {formatVND(ccdcTools.reduce((s, c) => s + Number(c.total_value ?? c.original_cost ?? 0), 0))} ₫
                       </td>
                       <td className="p-3 text-center tabular-nums text-xs text-slate-500 font-normal">
                         Theo dõi phân bổ
                       </td>
                       <td className="p-3 text-right tabular-nums font-bold text-teal-900">
-                        {formatVND(ccdcTools.reduce((s, c) => s + Math.round(Number(c.total_value || 0) / Math.max(1, Number(c.total_months || 1))), 0))} ₫/tháng
+                        {formatVND(
+                          ccdcTools.reduce((s, c) => {
+                            const totalVal = Number(c.total_value ?? c.original_cost ?? 0);
+                            const totalMonths = Math.max(1, Number(c.total_months ?? c.useful_months ?? c.allocation_months ?? 12));
+                            const alloc = Math.min(totalVal, Math.max(0, Number(c.allocated_amount ?? c.allocated_value ?? c.opening_accumulated ?? 0)));
+                            const rem = c.status === 'FULLY_ALLOCATED' ? 0 : Math.max(0, totalVal - alloc);
+                            if (rem <= 0) return s;
+                            return s + Math.min(rem, Math.round(totalVal / totalMonths));
+                          }, 0)
+                        )} ₫/tháng
                       </td>
                       <td className="p-3 text-right tabular-nums font-bold text-emerald-800 text-sm">
-                        {formatVND(ccdcTools.reduce((s, c) => {
-                          const m = Math.round(Number(c.total_value || 0) / Math.max(1, Number(c.total_months || 1)));
-                          return s + Math.max(0, Number(c.total_value || 0) - m * Number(c.allocated_months || 0));
-                        }, 0))} ₫
+                        {formatVND(openingReconciliation.bookCcdcRemaining)} ₫
                       </td>
+                      {canManageAssets && <td className="p-3" />}
                     </tr>
                   </>
                 )}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Modal chỉnh sửa nhanh TSCĐ / CCDC (cập nhật Supabase) */}
+      {editingRecord && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-[var(--radius-md)] border border-slate-200 max-w-md w-full overflow-hidden shadow-lg">
+            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">
+                Chỉnh sửa {editingRecord.kind === 'CCDC' ? 'CCDC (TK 242)' : 'TSCĐ (TK 211/213)'}: {editingRecord.code}
+              </h3>
+              <button
+                type="button"
+                disabled={isSavingRecord}
+                onClick={() => setEditingRecord(null)}
+                className="w-7 h-7 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <i className="ph ph-x text-base" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditRecord} className="p-4 space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Tên tài sản / CCDC</label>
+                <input
+                  type="text"
+                  required
+                  value={editingRecord.name}
+                  onChange={(e) => setEditingRecord({ ...editingRecord, name: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg font-semibold"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">
+                    {editingRecord.kind === 'CCDC' ? 'Tổng giá trị (VNĐ)' : 'Nguyên giá (VNĐ)'}
+                  </label>
+                  <CurrencyInput
+                    value={editingRecord.original_cost}
+                    onChange={(val) => setEditingRecord({ ...editingRecord, original_cost: val })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">
+                    {editingRecord.kind === 'CCDC' ? 'Số kỳ phân bổ (tháng)' : 'Thời gian KH (tháng)'}
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={editingRecord.months}
+                    onChange={(e) => setEditingRecord({ ...editingRecord, months: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-bold text-center"
+                  />
+                </div>
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-semibold text-slate-600">
+                    {editingRecord.kind === 'CCDC' ? 'Giá trị đã phân bổ lũy kế (VNĐ)' : 'Hao mòn lũy kế (VNĐ)'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingRecord((prev) => ({ ...prev, accumulated: prev.original_cost }))
+                    }
+                    className="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer"
+                  >
+                    Đặt bằng 100% (Đã KH/PB hết)
+                  </button>
+                </div>
+                <CurrencyInput
+                  value={editingRecord.accumulated}
+                  onChange={(val) => setEditingRecord({ ...editingRecord, accumulated: val })}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg font-bold"
+                />
+                <p className="mt-1 text-[11px] text-slate-500 font-mono">
+                  Giá trị còn lại sau lưu:{' '}
+                  <b>
+                    {formatVND(
+                      Math.max(0, Number(editingRecord.original_cost || 0) - Number(editingRecord.accumulated || 0))
+                    )}{' '}
+                    ₫
+                  </b>
+                </p>
+              </div>
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingRecord}
+                  onClick={() => setEditingRecord(null)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-200 font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingRecord}
+                  className="px-4 py-2 rounded-lg bg-[var(--teal)] text-white font-semibold hover:opacity-95 cursor-pointer"
+                >
+                  {isSavingRecord ? 'Đang lưu...' : 'Lưu Supabase'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -268,25 +268,31 @@ export const fetchFixedAssets = async ({ companyId, stationsById = [] } = {}) =>
 export const createFixedAssetRemote = async (payload, stationsById = []) => {
   const stationMap = new Map((stationsById || []).map((s) => [String(s.id), s]));
   const cost = Math.round(Number(payload.original_cost ?? payload.total_value ?? 0));
-  const accum = Math.round(Number(payload.accumulated_depreciation ?? payload.opening_accumulated ?? 0));
+  const rawAccum = Math.round(Number(payload.accumulated_depreciation ?? payload.opening_accumulated ?? 0));
+  const accum = Math.min(cost, Math.max(0, rawAccum));
+  const residual = Math.max(0, cost - accum);
   const months = Math.max(1, Number(payload.useful_life_months ?? payload.useful_months ?? 60));
+  const assetName = String(payload.asset_name || payload.name || 'Tài sản cố định').trim();
+  const isIntangible =
+    String(payload.account_code || '').startsWith('213') ||
+    /vô hình|vo hinh|213|phần mềm|phan mem/i.test(assetName);
 
   const insertRow = {
     company_id: payload.company_id,
     station_id: payload.station_id || null,
     asset_code: String(payload.asset_code || payload.code || `TSCD-${Date.now().toString().slice(-5)}`).trim(),
-    asset_name: String(payload.asset_name || payload.name || 'Tài sản cố định').trim(),
-    asset_group: payload.asset_group || 'MACHINERY',
-    account_code: payload.account_code || '211',
-    accum_depr_account: payload.accum_depr_account || '2141',
+    asset_name: assetName,
+    asset_group: payload.asset_group || (isIntangible ? 'INTANGIBLE' : 'MACHINERY'),
+    account_code: payload.account_code || (isIntangible ? '213' : '211'),
+    accum_depr_account: payload.accum_depr_account || (isIntangible ? '2143' : '2141'),
     expense_account: payload.expense_account || (payload.station_id ? '6414' : '6424'),
     original_cost: cost,
     accumulated_depreciation: accum,
-    residual_value: Math.max(0, cost - accum),
+    residual_value: residual,
     useful_life_months: months,
     start_date: payload.start_date || payload.put_in_use_date,
     purchase_invoice_id: payload.purchase_invoice_id || null,
-    status: payload.status || 'ACTIVE',
+    status: payload.status || (residual <= 0 && cost > 0 ? 'FULLY_DEPRECIATED' : 'ACTIVE'),
     note: payload.note || null,
     created_by: payload.created_by || null,
   };
@@ -306,12 +312,21 @@ export const updateFixedAssetRemote = async (id, updates, stationsById = []) => 
   if (updates.asset_code !== undefined || updates.code !== undefined) patch.asset_code = updates.asset_code ?? updates.code;
   if (updates.asset_name !== undefined || updates.name !== undefined) patch.asset_name = updates.asset_name ?? updates.name;
   if (updates.station_id !== undefined) patch.station_id = updates.station_id || null;
+  if (updates.account_code !== undefined) patch.account_code = updates.account_code;
+  if (updates.accum_depr_account !== undefined) patch.accum_depr_account = updates.accum_depr_account;
   if (updates.expense_account !== undefined) patch.expense_account = updates.expense_account;
   if (updates.original_cost !== undefined) patch.original_cost = Math.round(Number(updates.original_cost));
-  if (updates.accumulated_depreciation !== undefined) {
-    patch.accumulated_depreciation = Math.round(Number(updates.accumulated_depreciation));
+  if (updates.accumulated_depreciation !== undefined || updates.opening_accumulated !== undefined) {
+    patch.accumulated_depreciation = Math.max(
+      0,
+      Math.round(Number(updates.accumulated_depreciation ?? updates.opening_accumulated))
+    );
   }
-  if (updates.residual_value !== undefined) patch.residual_value = Math.round(Number(updates.residual_value));
+  if (updates.residual_value !== undefined) {
+    patch.residual_value = Math.max(0, Math.round(Number(updates.residual_value)));
+  } else if (patch.original_cost !== undefined && patch.accumulated_depreciation !== undefined) {
+    patch.residual_value = Math.max(0, patch.original_cost - patch.accumulated_depreciation);
+  }
   if (updates.useful_life_months !== undefined || updates.useful_months !== undefined) {
     patch.useful_life_months = Math.max(1, Number(updates.useful_life_months ?? updates.useful_months));
   }
@@ -336,8 +351,15 @@ const normalizePrepaidToolRow = (row, stationMap = new Map()) => {
   const st = row.station_id ? stationMap.get(String(row.station_id)) : null;
   const cost = Number(row.original_cost || 0);
   const months = Math.max(1, Number(row.allocation_months || 12));
-  const allocated = Number(row.allocated_amount || 0);
-  const monthly = Math.round(cost / months);
+  const allocated = Math.min(cost, Math.max(0, Number(row.allocated_amount || 0)));
+  const remaining = Math.max(0, cost - allocated);
+  const isFullyAllocated = cost > 0 && remaining <= 0;
+  const baseMonthly = Math.round(cost / months);
+  const effectiveMonthly = isFullyAllocated ? 0 : Math.min(remaining, baseMonthly);
+  const allocatedMonths = isFullyAllocated
+    ? months
+    : Math.min(months, Math.round(allocated / Math.max(1, baseMonthly)));
+
   return {
     ...row,
     code: row.tool_code,
@@ -348,10 +370,13 @@ const normalizePrepaidToolRow = (row, stationMap = new Map()) => {
     total_value: cost,
     useful_months: months,
     total_months: months,
-    monthly_amount: monthly,
+    monthly_amount: effectiveMonthly,
+    allocated_amount: allocated,
+    allocated_value: allocated,
     opening_accumulated: allocated,
-    allocated_months: Math.round(allocated / Math.max(1, monthly)),
-    remaining_amount: Number(row.remaining_amount ?? Math.max(0, cost - allocated)),
+    allocated_months: allocatedMonths,
+    remaining_amount: remaining,
+    is_fully_allocated: isFullyAllocated,
   };
 };
 
@@ -373,7 +398,11 @@ export const fetchPrepaidTools = async ({ companyId, stationsById = [] } = {}) =
 export const createPrepaidToolRemote = async (payload, stationsById = []) => {
   const stationMap = new Map((stationsById || []).map((s) => [String(s.id), s]));
   const cost = Math.round(Number(payload.original_cost ?? payload.total_value ?? 0));
-  const allocated = Math.round(Number(payload.allocated_amount ?? payload.opening_accumulated ?? 0));
+  const rawAllocated = Math.round(
+    Number(payload.allocated_amount ?? payload.allocated_value ?? payload.opening_accumulated ?? 0)
+  );
+  const allocated = Math.min(cost, Math.max(0, rawAllocated));
+  const remaining = Math.max(0, cost - allocated);
   const months = Math.max(1, Number(payload.allocation_months ?? payload.useful_months ?? payload.total_months ?? 12));
 
   const insertRow = {
@@ -385,11 +414,11 @@ export const createPrepaidToolRemote = async (payload, stationsById = []) => {
     expense_account: payload.expense_account || (payload.station_id ? '6413' : '6423'),
     original_cost: cost,
     allocated_amount: allocated,
-    remaining_amount: Math.max(0, cost - allocated),
+    remaining_amount: remaining,
     allocation_months: months,
     start_date: payload.start_date || payload.issue_date,
     purchase_invoice_id: payload.purchase_invoice_id || null,
-    status: payload.status || 'ACTIVE',
+    status: payload.status || (remaining <= 0 && cost > 0 ? 'FULLY_ALLOCATED' : 'ACTIVE'),
     note: payload.note || null,
     created_by: payload.created_by || null,
   };
@@ -410,11 +439,29 @@ export const updatePrepaidToolRemote = async (id, updates, stationsById = []) =>
   if (updates.tool_name !== undefined || updates.name !== undefined) patch.tool_name = updates.tool_name ?? updates.name;
   if (updates.station_id !== undefined) patch.station_id = updates.station_id || null;
   if (updates.expense_account !== undefined) patch.expense_account = updates.expense_account;
-  if (updates.original_cost !== undefined) patch.original_cost = Math.round(Number(updates.original_cost));
-  if (updates.allocated_amount !== undefined) patch.allocated_amount = Math.round(Number(updates.allocated_amount));
-  if (updates.remaining_amount !== undefined) patch.remaining_amount = Math.round(Number(updates.remaining_amount));
-  if (updates.allocation_months !== undefined || updates.useful_months !== undefined) {
-    patch.allocation_months = Math.max(1, Number(updates.allocation_months ?? updates.useful_months));
+  if (updates.original_cost !== undefined || updates.total_value !== undefined) {
+    patch.original_cost = Math.max(0, Math.round(Number(updates.original_cost ?? updates.total_value)));
+  }
+  if (
+    updates.allocated_amount !== undefined ||
+    updates.allocated_value !== undefined ||
+    updates.opening_accumulated !== undefined
+  ) {
+    patch.allocated_amount = Math.max(
+      0,
+      Math.round(Number(updates.allocated_amount ?? updates.allocated_value ?? updates.opening_accumulated))
+    );
+  }
+  if (updates.remaining_amount !== undefined) {
+    patch.remaining_amount = Math.max(0, Math.round(Number(updates.remaining_amount)));
+  } else if (patch.original_cost !== undefined && patch.allocated_amount !== undefined) {
+    patch.remaining_amount = Math.max(0, patch.original_cost - patch.allocated_amount);
+  }
+  if (updates.allocation_months !== undefined || updates.useful_months !== undefined || updates.total_months !== undefined) {
+    patch.allocation_months = Math.max(
+      1,
+      Number(updates.allocation_months ?? updates.useful_months ?? updates.total_months)
+    );
   }
   if (updates.status !== undefined) patch.status = updates.status;
   if (updates.note !== undefined) patch.note = updates.note;
