@@ -318,7 +318,7 @@ export default function GdtBatchAutoPostModal({
           ? String(p.credit_account || '').startsWith('331')
           : String(p.debit_account || '').startsWith('131');
 
-        if (needsPartner && !resolvedPartnerId) {
+        if (needsPartner && !resolvedPartnerId && !(p.is_retail_summary && !isInbound)) {
           const taxCode = String(isInbound ? inv.seller_tax_code : inv.buyer_tax_code || '').trim();
           const partnerName = String(isInbound ? inv.seller_name : inv.buyer_name || '').trim();
           const cacheKey = `${isInbound ? 'SUP' : 'CUS'}:${taxCode || partnerName}`;
@@ -326,13 +326,14 @@ export default function GdtBatchAutoPostModal({
             resolvedPartnerId = createdPartnerCache.get(cacheKey);
           } else if (typeof quickCreatePartner === 'function' && partnerName) {
             const created = await quickCreatePartner({
+              partner_code: taxCode || undefined,
               partner_name: partnerName,
               tax_code: taxCode || null,
               partner_type: isInbound ? 'SUPPLIER' : 'CUSTOMER',
               is_supplier: isInbound,
               is_customer: !isInbound,
             });
-            resolvedPartnerId = created?.partner?.id || created?.id || '';
+            resolvedPartnerId = created?.data?.id || created?.partner?.id || created?.id || '';
             if (resolvedPartnerId) createdPartnerCache.set(cacheKey, resolvedPartnerId);
           }
         }
@@ -369,7 +370,7 @@ export default function GdtBatchAutoPostModal({
             asset_kind: p.posting_mode === 'ASSET_OR_TOOL' ? p.asset_kind : undefined,
             useful_life_months: p.posting_mode === 'ASSET_OR_TOOL' && p.asset_kind === 'ASSET' ? Number(p.useful_months || 60) : undefined,
             allocation_months: p.posting_mode === 'ASSET_OR_TOOL' && p.asset_kind === 'TOOL' ? Number(p.useful_months || 12) : undefined,
-            idempotency_key: `gdt-pi:${inv.id}`,
+            idempotency_key: `gdt-pi:${inv.id}:v${inv.version || 1}`,
           });
           okCount += 1;
           setPlans((prev) =>
@@ -383,20 +384,25 @@ export default function GdtBatchAutoPostModal({
           if (!p.station_id) {
             throw new Error('Hạch toán doanh thu 5111 bắt buộc chọn Trạm xăng dầu.');
           }
-          if (String(p.debit_account || '').startsWith('131') && !resolvedPartnerId) {
+          if (String(p.debit_account || '').startsWith('131') && !resolvedPartnerId && !p.is_retail_summary) {
             throw new Error('Không có/không tạo được Khách hàng B2B theo MST cho TK 131.');
           }
           const res = await postSalesFromGdt({
             gdt_invoice_id: inv.id,
             station_id: p.station_id,
             customer_id: resolvedPartnerId || null,
+            use_retail_partner: Boolean(p.is_retail_summary && String(p.debit_account || '').startsWith('131')),
             debit_account: p.debit_account,
             revenue_account: p.credit_account || '5111',
             description: p.description,
             post_cogs: false,
             cogs_amount: 0,
-            idempotency_key: `gdt-si:${inv.id}`,
+            idempotency_key: `gdt-si:${inv.id}:v${inv.version || 1}`,
           });
+          if (!resolvedPartnerId && res?.customer_id) {
+            resolvedPartnerId = res.customer_id;
+            createdPartnerCache.set('CUS:KHACH_LE', res.customer_id);
+          }
           okCount += 1;
           setPlans((prev) =>
             prev.map((row) =>
@@ -454,7 +460,7 @@ export default function GdtBatchAutoPostModal({
             <div className="text-[11px] text-slate-500 mt-0.5">
               {isInbound
                 ? 'Áp dụng luật chuẩn Hà Sơn Petro (Xăng dầu 1561 + Bồn, Phí NH 6428, Lãi vay 635, Dịch vụ 6427) + Gemini AI kiểm duyệt.'
-                : 'Dành cho các tháng quá khứ chưa có Chốt ca M16 (Bán lẻ gộp ngày → 1111/5111+33311; B2B có MST → 131/5111+33311).'}
+                : 'Dành cho các tháng quá khứ chưa có Chốt ca M16 (Cả Khách lẻ KHACH_LE & B2B đều treo Nợ 131 / Có 5111+33311; cấn trừ Tiền mặt 1111 & Sao kê QR 1121 sau).'}
             </div>
           </div>
           <button
@@ -701,9 +707,9 @@ export default function GdtBatchAutoPostModal({
                               onChange={(e) => updatePlan(p.id, { debit_account: e.target.value })}
                               className="px-2 py-1 rounded border border-[var(--line)] bg-white font-mono text-[11px]"
                             >
-                              <option value="1111">1111 — Tiền mặt</option>
-                              <option value="1121">1121 — Ngân hàng</option>
-                              <option value="131">131 — Công nợ B2B</option>
+                              <option value="131">131 — Công nợ (B2B / KHACH_LE)</option>
+                              <option value="1111">1111 — Tiền mặt (thu ngay)</option>
+                              <option value="1121">1121 — Ngân hàng (CK ngay)</option>
                             </select>
                           )}
                         </td>

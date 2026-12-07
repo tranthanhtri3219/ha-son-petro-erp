@@ -9,10 +9,14 @@
  * - Phần mềm / điện nước / viễn thông / dịch vụ VP: 6427 (hoặc 641 theo trạm)
  * - Nhà hàng / tiếp khách: 6428 (gắn cờ REVIEW nhắc kiểm tra TNDN B4)
  * - TSCĐ >= 30 triệu (không phải xăng dầu): 211 (REVIEW) | CCDC 3–30 triệu: 242 (REVIEW)
- * - Bán ra quá khứ (chưa có Chốt ca M16): Bán lẻ gộp ngày -> Nợ 1111 / Có 5111+33311; B2B có MST -> Nợ 131 / Có 5111+33311.
+ * - Bán ra quá khứ (chưa có Chốt ca M16): Cả bán lẻ (không lấy HĐ → KHACH_LE) lẫn B2B đều treo Nợ 131 / Có 5111+33311
+ *   để tránh lệch sổ quỹ tiền mặt khi khách quét VietQR / POS; sau đó cấn trừ Tiền mặt (1111) & Sao kê NH (1121) vào Có 131.
  */
 
 import { matchFuelItem } from './fuelMatcher.js';
+
+export const RETAIL_PARTNER_CODE = 'KHACH_LE';
+export const RETAIL_PARTNER_NAME = 'Khách lẻ tại trạm (Tiền mặt / QR / POS)';
 
 const BANK_SELLER_RE =
   /NGÂN HÀNG|NGAN HANG|\bBANK\b|SHINHAN|VIETCOMBANK|VIETINBANK|TECHCOMBANK|\bBIDV\b|\bACB\b|Á CHÂU|MBBANK|QUÂN ĐỘI|VPBANK|SACOMBANK|TPBANK|HDBANK|AGRIBANK|OCB|VIB|EXIMBANK|SEABANK|MSB/i;
@@ -372,9 +376,11 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
     invoice?.raw_payload?.ingest_channel === 'TCT_EXCEL_RETAIL_DAILY' ||
     !buyerTax;
 
-  const matchedPartner = (Array.isArray(partners) ? partners : []).find(
-    (p) => buyerTax && String(p?.tax_code || '').trim() === buyerTax
-  );
+  const matchedPartner = (Array.isArray(partners) ? partners : []).find((p) => {
+    if (buyerTax && String(p?.tax_code || '').trim() === buyerTax) return true;
+    if (isRetailSummary && String(p?.partner_code || '').trim().toUpperCase() === RETAIL_PARTNER_CODE) return true;
+    return false;
+  });
   const stationId = invoice?.station_id || defaultStationId || stations?.[0]?.id || '';
 
   if (blocked) {
@@ -387,7 +393,7 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
       partner_id: matchedPartner?.id || '',
       partner_missing: false,
       station_id: stationId,
-      debit_account: isRetailSummary ? '1111' : '131',
+      debit_account: '131',
       credit_account: '5111',
       description: `Hạch toán HĐ bán ra ${invoice.invoice_series}/${invoice.invoice_no}`,
       confidence: 'BLOCKED',
@@ -406,10 +412,10 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
       direction: 'OUTBOUND',
       blocked: false,
       is_retail_summary: true,
-      partner_id: '',
+      partner_id: matchedPartner?.id || '',
       partner_missing: false,
       station_id: stationId,
-      debit_account: '1111',
+      debit_account: '131',
       credit_account: '5111',
       description:
         invoice?.buyer_name && String(invoice.buyer_name).startsWith('Tổng hợp')
@@ -422,7 +428,7 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
       sourceRule: overlapWarning ? 'RETAIL_M16_OVERLAP' : 'RETAIL_NO_M16',
       reason: overlapWarning
         ? 'CẢNH BÁO: Kỳ này đã có Chốt ca M16 — bỏ chọn để tránh trùng doanh thu (dùng Ghép M16).'
-        : 'Doanh thu bán lẻ (chưa có M16) → Nợ 1111 / Có 5111 + 33311.',
+        : 'Khách lẻ không lấy HĐ (chưa có M16) → Treo Nợ 131 (KHACH_LE) / Có 5111 + 33311 để đối chiếu Tiền mặt & QR/POS.',
     };
   }
 

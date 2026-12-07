@@ -862,44 +862,82 @@ export async function toggleStationActiveRemote(stationId, isActive, version = n
   });
 }
 
-export async function quickCreatePartnerRemote({
-  companyId,
-  partnerCode,
-  partnerName,
-  taxCode = '',
-  phone = '',
-  address = '',
-  partnerType = 'BOTH',
-}) {
+export async function quickCreatePartnerRemote(payload = {}) {
+  const {
+    companyId,
+    partnerCode,
+    partner_code,
+    partnerName,
+    partner_name,
+    taxCode = '',
+    tax_code = '',
+    phone = '',
+    address = '',
+    partnerType,
+    partner_type,
+    is_customer,
+    is_supplier,
+  } = payload || {};
+
   if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
     return { ok: false, error: 'Chế độ hiện tại chưa kết nối Supabase.' };
   }
-  const cleanName = String(partnerName || '').trim();
+  const cleanName = String(partnerName || partner_name || '').trim();
+  const cleanTax = String(taxCode || tax_code || '').trim();
   const cleanCode =
-    String(partnerCode || '').trim().toUpperCase() ||
-    `DT-BCC-${Date.now().toString().slice(-6)}`;
+    String(partnerCode || partner_code || '').trim().toUpperCase() ||
+    (cleanTax ? cleanTax.toUpperCase() : `DT-${Date.now().toString().slice(-6)}`);
+  const resolvedType = String(partnerType || partner_type || 'BOTH').trim().toUpperCase();
+  const validType = ['CUSTOMER', 'SUPPLIER', 'BOTH'].includes(resolvedType) ? resolvedType : 'BOTH';
+
   if (!companyId || !cleanName) {
     return { ok: false, error: 'Thiếu company_id hoặc tên đối tác.' };
   }
+
+  // Tìm trước đối tác trùng partner_code hoặc tax_code để tránh lỗi trùng khóa khi tạo nhanh hàng loạt
+  if (cleanCode) {
+    const { data: byCode } = await supabase
+      .from('partners')
+      .select('*')
+      .eq('company_id', companyId)
+      .eq('partner_code', cleanCode)
+      .maybeSingle();
+    if (byCode?.id) {
+      return { ok: true, data: byCode, partner: byCode, id: byCode.id };
+    }
+  }
+  if (cleanTax) {
+    const { data: byTax } = await supabase
+      .from('partners')
+      .select('*')
+      .eq('company_id', companyId)
+      .eq('tax_code', cleanTax)
+      .limit(1)
+      .maybeSingle();
+    if (byTax?.id) {
+      return { ok: true, data: byTax, partner: byTax, id: byTax.id };
+    }
+  }
+
   const { data, error } = await supabase
     .from('partners')
     .insert({
       company_id: companyId,
       partner_code: cleanCode,
       partner_name: cleanName,
-      tax_code: String(taxCode || '').trim() || null,
+      tax_code: cleanTax || null,
       phone: String(phone || '').trim() || null,
       address: String(address || '').trim() || null,
-      partner_type: ['CUSTOMER', 'SUPPLIER', 'BOTH'].includes(partnerType) ? partnerType : 'BOTH',
-      is_customer: partnerType !== 'SUPPLIER',
-      is_supplier: partnerType !== 'CUSTOMER',
+      partner_type: validType,
+      is_customer: typeof is_customer === 'boolean' ? is_customer : validType !== 'SUPPLIER',
+      is_supplier: typeof is_supplier === 'boolean' ? is_supplier : validType !== 'CUSTOMER',
       is_active: true,
     })
     .select('*')
     .single();
 
   if (error) return { ok: false, error: error.message };
-  return { ok: true, data };
+  return { ok: true, data, partner: data, id: data?.id };
 }
 
 export function normalizeFuelCategoryToCatalogItem(row) {

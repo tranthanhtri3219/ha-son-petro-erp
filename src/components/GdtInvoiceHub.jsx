@@ -19,6 +19,7 @@ import {
   getTctStatusMeta,
   isTctStatusBlocked,
 } from '../services/gdtInvoiceService';
+import { reverseVoucherRpc } from '../services/voucherService';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import GdtOneTouchPostDrawer from './GdtOneTouchPostDrawer';
 import GdtBatchAutoPostModal from './GdtBatchAutoPostModal';
@@ -54,6 +55,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
     systemConfig = {},
     selectedAccountingMonth,
     refreshAccountingPeriod,
+    refreshStationInfrastructure,
   } = useData();
 
   const activeMonth = selectedAccountingMonth || getCurrentMonthVN();
@@ -83,6 +85,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const [matchStationId, setMatchStationId] = useState(() => stations?.[0]?.id || '');
   const [matchReconDate, setMatchReconDate] = useState(() => getTodayVN());
   const [matchingBusy, setMatchingBusy] = useState(false);
+  const [reversingId, setReversingId] = useState(null);
 
   // Modal Đồng bộ Cổng thuế (RAM-only — tự xóa khi đóng, trừ khi người dùng bật giữ tạm trên RAM tab hiện tại)
   const [showSyncModal, setShowSyncModal] = useState(false);
@@ -650,6 +653,52 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
       await loadRows();
     } catch (err) {
       setBanner({ type: 'error', text: err?.message || 'Không thể bỏ qua hóa đơn.' });
+    }
+  };
+
+  const handleReverseRow = async (row) => {
+    if (!row?.linked_voucher_id) {
+      setBanner({
+        type: 'error',
+        text: `Hóa đơn ${row?.invoice_series}/${row?.invoice_no} không có mã chứng từ liên kết để ghi đảo.`,
+      });
+      return;
+    }
+    const ok = window.confirm(
+      `Ghi đảo bút toán của hóa đơn ${row.invoice_series}/${row.invoice_no}?\n\n` +
+        `Hệ thống sẽ lập bút toán đảo NVK theo chuẩn TT99, tự động trừ ngược tồn bồn/công nợ liên quan và đưa hóa đơn về trạng thái "Chưa hạch toán" để bạn hạch toán lại.`
+    );
+    if (!ok) return;
+
+    setReversingId(row.id);
+    setBanner({ type: '', text: '' });
+    try {
+      const res = await reverseVoucherRpc(
+        row.linked_voucher_id,
+        `Ghi đảo để hạch toán lại HĐ ${row.invoice_series}/${row.invoice_no}`,
+        null,
+        `rev-gdt:${row.linked_voucher_id}`
+      );
+      if (res?.error) {
+        setBanner({ type: 'error', text: res.error });
+        return;
+      }
+      const revNo = res?.data?.voucher_no || res?.data?.reversed_by || 'NVK';
+      const litersBack = Number(res?.data?.rolled_back_tank_liters || 0);
+      setBanner({
+        type: 'success',
+        text:
+          `Đã ghi đảo chứng từ (${revNo}) cho HĐ ${row.invoice_series}/${row.invoice_no}` +
+          (litersBack > 0 ? ` và hoàn trừ ${litersBack.toLocaleString('vi-VN')} L tồn bồn` : '') +
+          `. Hóa đơn đã mở lại trạng thái "Chưa hạch toán" để bạn hạch toán lại.`,
+      });
+      await loadRows();
+      await refreshAccountingPeriod?.({ silent: true });
+      await refreshStationInfrastructure?.();
+    } catch (err) {
+      setBanner({ type: 'error', text: err?.message || 'Không thể ghi đảo hóa đơn.' });
+    } finally {
+      setReversingId(null);
     }
   };
 
@@ -1271,6 +1320,17 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                                 Bỏ qua
                               </button>
                             </>
+                          )}
+                          {row.accounting_status === 'POSTED' && row.linked_voucher_id && (
+                            <button
+                              type="button"
+                              onClick={() => handleReverseRow(row)}
+                              disabled={reversingId === row.id}
+                              title="Lập bút toán đảo NVK chuẩn TT99 và mở lại hóa đơn về Chưa hạch toán để hạch toán lại"
+                              className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 disabled:opacity-50 cursor-pointer"
+                            >
+                              {reversingId === row.id ? 'Đang đảo...' : 'Ghi đảo'}
+                            </button>
                           )}
                           {row.accounting_status === 'MATCHED_M16' && (
                             <button

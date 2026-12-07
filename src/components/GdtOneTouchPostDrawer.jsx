@@ -66,6 +66,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
   } = useData();
 
   const isInbound = invoice?.direction !== 'OUTBOUND';
+  const isRetailOutbound = !isInbound && !String(invoice?.buyer_tax_code || '').trim();
   const tctMeta = getTctStatusMeta(invoice?.tct_status);
   const blockedByTct = isTctStatusBlocked(invoice?.tct_status);
 
@@ -152,20 +153,22 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Tự khớp đối tác theo MST khi mở Drawer
+  // Tự khớp đối tác theo MST (hoặc KHACH_LE cho khách lẻ không lấy hóa đơn) khi mở Drawer
   useEffect(() => {
     if (!invoice) return;
     const targetTax = String(isInbound ? invoice.seller_tax_code : invoice.buyer_tax_code || '').trim();
-    const matched = (partners || []).find(
-      (p) => targetTax && String(p.tax_code || '').trim() === targetTax
-    );
+    const matched = (partners || []).find((p) => {
+      if (targetTax && String(p.tax_code || '').trim() === targetTax) return true;
+      if (isRetailOutbound && String(p.partner_code || '').trim().toUpperCase() === 'KHACH_LE') return true;
+      return false;
+    });
     setPartnerId(matched?.id || '');
     setDescription(
       isInbound
         ? `Hạch toán HĐ mua vào ${invoice.invoice_series}/${invoice.invoice_no} — ${invoice.seller_name || ''}`
-        : `Hạch toán HĐ bán ra ${invoice.invoice_series}/${invoice.invoice_no} — ${invoice.buyer_name || ''}`
+        : `Hạch toán HĐ bán ra ${invoice.invoice_series}/${invoice.invoice_no} — ${invoice.buyer_name || 'Khách lẻ tại trạm'}`
     );
-  }, [invoice, partners, isInbound]);
+  }, [invoice, partners, isInbound, isRetailOutbound]);
 
   // Đồng bộ TK mặc định khi đổi chế độ hạch toán mua vào (ưu tiên giữ 635 cho hóa đơn lãi vay NH)
   useEffect(() => {
@@ -262,16 +265,21 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
     setErrorMsg('');
     try {
       const taxCode = String(isInbound ? invoice.seller_tax_code : invoice.buyer_tax_code || '').trim();
-      const name = String(isInbound ? invoice.seller_name : invoice.buyer_name || '').trim();
+      const rawName = String(isInbound ? invoice.seller_name : invoice.buyer_name || '').trim();
+      const name = rawName || (isRetailOutbound ? 'Khách lẻ tại trạm (Tiền mặt / QR / POS)' : '');
       if (!name) throw new Error('Hóa đơn thiếu tên đối tác để tạo nhanh.');
       const res = await quickCreatePartner({
+        partner_code: isRetailOutbound ? 'KHACH_LE' : taxCode || undefined,
         partner_name: name,
         tax_code: taxCode || null,
         partner_type: isInbound ? 'SUPPLIER' : 'CUSTOMER',
         is_supplier: isInbound,
         is_customer: !isInbound,
       });
-      const createdId = res?.partner?.id || res?.id || '';
+      if (res && res.ok === false) {
+        throw new Error(res.error || 'Không tạo nhanh được đối tác.');
+      }
+      const createdId = res?.data?.id || res?.partner?.id || res?.id || '';
       if (createdId) setPartnerId(createdId);
       await refreshStationInfrastructure?.();
     } catch (err) {
@@ -306,7 +314,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
       setErrorMsg('Hạch toán công nợ 331 bắt buộc chọn Nhà cung cấp (hoặc bấm "Tạo nhanh đối tác")!');
       return;
     }
-    if (!isInbound && debitAccount.startsWith('131') && !partnerId) {
+    if (!isInbound && debitAccount.startsWith('131') && !partnerId && !isRetailOutbound) {
       setErrorMsg('Hạch toán công nợ 131 bắt buộc chọn Khách hàng B2B (hoặc bấm "Tạo nhanh đối tác")!');
       return;
     }
@@ -347,24 +355,25 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
           asset_kind: postingMode === 'ASSET_OR_TOOL' ? (assetKind === 'TOOL' ? 'TOOL' : 'ASSET') : undefined,
           useful_life_months: postingMode === 'ASSET_OR_TOOL' && assetKind !== 'TOOL' ? Number(usefulMonths || 60) : undefined,
           allocation_months: postingMode === 'ASSET_OR_TOOL' && assetKind === 'TOOL' ? Number(usefulMonths || 12) : undefined,
-          idempotency_key: `gdt-pi:${invoice.id}`,
+          idempotency_key: `gdt-pi:${invoice.id}:v${invoice.version || 1}`,
         });
       } else {
         result = await postSalesFromGdt({
           gdt_invoice_id: invoice.id,
           station_id: stationId,
           customer_id: partnerId || null,
+          use_retail_partner: Boolean(isRetailOutbound && debitAccount.startsWith('131')),
           debit_account: debitAccount,
           revenue_account: creditAccount,
           description: description.trim(),
           post_cogs: Boolean(postCogs && Number(cogsAmount) > 0),
           cogs_amount: Number(cogsAmount || 0),
-          idempotency_key: `gdt-si:${invoice.id}`,
+          idempotency_key: `gdt-si:${invoice.id}:v${invoice.version || 1}`,
         });
       }
 
       await refreshAccountingPeriod?.({ silent: true });
-      if (postingMode === 'INVENTORY_STOCK' && tankAllocations.length > 0) {
+      if ((postingMode === 'INVENTORY_STOCK' && tankAllocations.length > 0) || (isRetailOutbound && !partnerId)) {
         await refreshStationInfrastructure?.();
       }
       onSuccess?.(result);
@@ -545,7 +554,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-xs font-semibold text-slate-700">
-                      {isInbound ? 'Nhà cung cấp (331)' : 'Khách hàng B2B (131)'}
+                      {isInbound ? 'Nhà cung cấp (331)' : isRetailOutbound ? 'Khách hàng (131 — Khách lẻ)' : 'Khách hàng B2B (131)'}
                     </label>
                     {!partnerId && (
                       <button
@@ -554,7 +563,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                         disabled={creatingPartner}
                         className="text-[11px] font-bold text-teal-700 hover:underline cursor-pointer"
                       >
-                        {creatingPartner ? 'Đang tạo...' : '+ Tạo nhanh từ MST'}
+                        {creatingPartner ? 'Đang tạo...' : isRetailOutbound ? '+ Tạo KHACH_LE' : '+ Tạo nhanh từ MST'}
                       </button>
                     )}
                   </div>
@@ -563,7 +572,9 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                     onChange={(e) => setPartnerId(e.target.value)}
                     className="w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--line)] bg-white"
                   >
-                    <option value="">-- Chọn đối tác --</option>
+                    <option value="">
+                      {isRetailOutbound ? '-- Tự động gắn KHACH_LE (Khách lẻ tại trạm) --' : '-- Chọn đối tác --'}
+                    </option>
                     {(partners || []).map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.partner_code ? `[${p.partner_code}] ` : ''}
@@ -571,6 +582,11 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                       </option>
                     ))}
                   </select>
+                  {isRetailOutbound && !partnerId && debitAccount.startsWith('131') && (
+                    <p className="text-[11px] text-teal-700 mt-1">
+                      Khi ghi sổ, hệ thống tự tạo/gắn đối tượng <strong>KHACH_LE</strong> để đối chiếu Tiền mặt (1111) &amp; Sao kê QR/POS (1121).
+                    </p>
+                  )}
                 </div>
 
                 <div>
