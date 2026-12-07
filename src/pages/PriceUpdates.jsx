@@ -153,6 +153,7 @@ export default function PriceUpdates() {
 
   const [activeTab, setActiveTab] = useState('PREVIEW'); // 'PREVIEW' | 'CREATE' | 'HISTORY'
   const [previewSubTab, setPreviewSubTab] = useState('ZALO_PNG'); // 'ZALO_PNG' | 'A4_DECISION'
+  const [pngZoneMode, setPngZoneMode] = useState('ZONE1'); // 'ZONE1' | 'ZONE2' | 'BOTH'
   const [selectedAdjustmentId, setSelectedAdjustmentId] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
   const [errorBanner, setErrorBanner] = useState('');
@@ -917,12 +918,14 @@ export default function PriceUpdates() {
     if (!zaloCardRef.current) return;
     try {
       const dataUrl = await toPng(zaloCardRef.current, {
-        pixelRatio: 2,
+        pixelRatio: 3,
         cacheBust: true,
         backgroundColor: '#ffffff',
       });
+      const zoneSuffix =
+        pngZoneMode === 'ZONE1' ? 'Vung1' : pngZoneMode === 'ZONE2' ? 'Vung2' : 'Vung1_Vung2';
       const link = document.createElement('a');
-      link.download = `ThongBaoGia_HaSonPetro_${activeAdjustment.effective_date?.replace(/-/g, '') || '20261119'}.png`;
+      link.download = `ThongBaoGia_HaSonPetro_${zoneSuffix}_${activeAdjustment.effective_date?.replace(/-/g, '') || '20261119'}.png`;
       link.href = dataUrl;
       link.click();
       showToast('Đã tải ảnh thông báo giá PNG độ nét cao gửi Zalo thành công.');
@@ -1397,207 +1400,199 @@ Trân trọng thông báo.`;
 
           {/* -------------------------------------------------------------
               TAB A: THÔNG BÁO ĐIỀU CHỈNH GIÁ BÁN LẺ (PNG GỬI ZALO & IN QUẦY)
+              MẪU BẢNG TỐI GIẢN DỄ NHÌN: NỀN TRẮNG + XANH DƯƠNG #4472C4 + SỐ ĐỎ #C00000
               TUYỆT ĐỐI KHÔNG DÙNG NỀN CHỮ CHÌM WATERMARK
              ------------------------------------------------------------- */}
           {previewSubTab === 'ZALO_PNG' && (
-            <div className="bg-[var(--surface-muted)] p-4 sm:p-6 rounded-[var(--radius-md)] border border-[var(--line)] overflow-x-auto flex justify-center">
-              <div
-                ref={zaloCardRef}
-                id="zalo-price-card"
-                className="w-full max-w-[860px] bg-white border border-[var(--line)] rounded-[var(--radius-md)] overflow-hidden text-slate-900"
-                style={{ fontFamily: "'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" }}
-              >
-                {/* Dải nhận diện màu thương hiệu Hà Sơn Petro (Xanh Navy + Cam Năng Lượng) */}
-                <div className="h-1.5 w-full bg-gradient-to-r from-[#0C3B6E] via-[#134E8E] to-[#F26522]" />
+            <div className="space-y-3">
+              {/* Chọn vùng hiển thị trên bảng giá PNG (không xuất vào ảnh & không in) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[var(--surface)] rounded-[var(--radius-md)] border border-[var(--line)] print:hidden">
+                <span className="text-[12px] font-semibold text-[var(--mute)]">
+                  Hiển thị vùng giá trên ảnh PNG:
+                </span>
+                <div className="inline-flex items-center rounded-lg border border-[var(--line)] bg-[var(--surface-muted)] p-0.5 text-[12px] font-semibold">
+                  {[
+                    { id: 'ZONE1', label: 'Vùng I' },
+                    { id: 'ZONE2', label: 'Vùng II (+2%)' },
+                    { id: 'BOTH', label: 'Cả 2 Vùng' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPngZoneMode(opt.id)}
+                      className={`px-3 py-1 rounded-md transition-colors cursor-pointer ${
+                        pngZoneMode === opt.id
+                          ? 'bg-[#4472C4] text-white shadow-2xs'
+                          : 'text-[var(--ink-2)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                {/* Header thương hiệu đồng bộ 100% Logo & Pháp nhân */}
-                <div className="px-6 pt-5 pb-4 border-b border-slate-100 bg-gradient-to-b from-[#F8FBFF] to-white">
-                  <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E2ECF7]">
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="bg-white px-2.5 py-1.5 rounded-xl border border-[#D8E5F3] shadow-2xs shrink-0 flex items-center justify-center">
-                        <BrandLogo size="md" className="max-w-[140px]" />
-                      </div>
-                      <div className="min-w-0">
-                        <h2 className="text-[15px] sm:text-base font-extrabold text-[#0C3B6E] tracking-tight uppercase leading-snug">
-                          {systemConfig?.companyLegal?.companyName || 'Chưa cấu hình pháp nhân'}
-                        </h2>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium text-slate-500 mt-0.5">
-                          <span>Hệ thống Cửa hàng Bán lẻ Xăng dầu &amp; Vận tải Chuyên dụng</span>
-                          {systemConfig?.companyLegal?.taxCode && (
-                            <>
-                              <span className="text-slate-300">•</span>
-                              <span className="font-mono text-slate-600">MST: {systemConfig.companyLegal.taxCode}</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
+              <div className="bg-[var(--surface-muted)] p-4 sm:p-6 rounded-[var(--radius-md)] border border-[var(--line)] overflow-x-auto flex justify-center print:bg-white print:p-0 print:border-none">
+                <div
+                  ref={zaloCardRef}
+                  id="zalo-price-card"
+                  className={`w-full ${
+                    pngZoneMode === 'BOTH' ? 'max-w-[960px]' : 'max-w-[820px]'
+                  } bg-white px-6 sm:px-8 py-6 text-black border border-slate-200 print:border-none`}
+                  style={{ fontFamily: "'Times New Roman', Times, Georgia, serif" }}
+                >
+                  {/* HEADER: LOGO TRÁI + TIÊU ĐỀ CĂN GIỮA PHẢI */}
+                  <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-6 mb-5">
+                    <div className="shrink-0 flex items-center justify-center sm:w-[220px]">
+                      <BrandLogo size="xl" className="h-14 sm:h-[68px] max-w-[210px] w-auto object-contain" />
                     </div>
-
-                    <div className="px-3 py-1.5 rounded-lg bg-[#F0F6FC] border border-[#CFE0F2] text-right shrink-0">
-                      <span className="text-[10px] font-bold text-[#134E8E]/80 block uppercase tracking-wider">
-                        Số Quyết Định
-                      </span>
-                      <span className="text-xs font-extrabold font-mono text-[#0C3B6E]">
-                        {activeAdjustment.decision_no || 'QĐDG-2611-01'}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Tiêu đề chính căn giữa theo màu chủ đạo Navy + điểm nhấn Cam */}
-                  <div className="text-center pt-4 space-y-2">
-                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FFF4ED] border border-[#FBD5BD] text-[#C2410C] text-[11px] font-bold">
-                      <i className="ph ph-clock text-xs" />
-                      <span>
-                        Áp dụng từ {activeAdjustment.effective_time || '15:00'} — Ngày{' '}
+                    <div className="flex-1 text-center space-y-0.5">
+                      <h2 className="text-[18px] sm:text-[22px] font-bold uppercase tracking-wide text-black leading-snug">
+                        {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
+                      </h2>
+                      <h1 className="text-[18px] sm:text-[22px] font-bold uppercase tracking-wide text-black leading-snug">
+                        KỲ ĐIỀU CHỈNH GIÁ XĂNG DẦU
+                      </h1>
+                      <p className="text-[14px] sm:text-[16px] font-bold uppercase text-black leading-snug pt-0.5">
+                        CHI TIẾT THAY ĐỔI GIÁ TỪ {activeAdjustment.effective_time || '15:00'} NGÀY{' '}
                         {activeAdjustment.effective_date
                           ? activeAdjustment.effective_date.split('-').reverse().join('/')
                           : '19/11/2026'}
-                      </span>
+                      </p>
                     </div>
-
-                    <div>
-                      <h1 className="text-xl sm:text-[22px] font-black text-[#0C3B6E] uppercase tracking-wide">
-                        THÔNG BÁO ĐIỀU CHỈNH GIÁ BÁN LẺ
-                      </h1>
-                      <div className="w-16 h-[3px] bg-[#F26522] rounded-full mx-auto mt-1.5" />
-                    </div>
-
-                    <p className="text-xs font-medium text-slate-600">
-                      Theo Công văn số:{' '}
-                      <b className="text-[#0C3B6E] font-mono">
-                        {String(activeAdjustment.bct_dispatch_no || '9846/BCT-TTTN')
-                          .replace(/^(công\s*văn|cv)\s*(số\s*:?\s*)?/i, '')
-                          .trim()}
-                      </b>
-                    </p>
                   </div>
 
-                  {/* Dòng kính gửi & Đơn vị tính */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3.5 text-xs">
-                    <span className="italic text-slate-600">
-                      Kính gửi:{' '}
-                      <b className="text-slate-800 not-italic">
-                        {activeAdjustment.recipient_text || 'Quý Khách Hàng; Quý Đối Tác & Các Cửa Hàng Trực Thuộc'}
-                      </b>
-                    </span>
-                    <span className="font-semibold text-[#0C3B6E] bg-[#F0F6FC] px-2 py-0.5 rounded text-[11px]">
-                      Đvt: đồng/lít
-                    </span>
-                  </div>
-                </div>
-
-                {/* BẢNG GIÁ 2 TẦNG ĐỒNG BỘ MÀU LOGO (VÙNG 1: XANH NAVY | VÙNG 2: CAM NĂNG LƯỢNG) */}
-                <div className="p-6">
-                  <div className="rounded-lg overflow-hidden border border-[#C9DCF0]">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="text-white font-bold text-center">
-                          <th
-                            rowSpan={2}
-                            className="bg-[#0C3B6E] border-r border-white/15 px-3.5 py-2.5 text-left w-60 uppercase tracking-wide"
-                          >
-                            MẶT HÀNG
-                          </th>
+                  {/* BẢNG GIÁ BÁN LẺ CHUẨN MÀU XANH #4472C4 + CHỮ ĐEN + SỐ ĐỎ DỄ NHÌN */}
+                  <table className="w-full border-collapse text-black">
+                    <thead>
+                      <tr>
+                        <th
+                          colSpan={pngZoneMode === 'BOTH' ? 8 : 5}
+                          className="bg-[#4472C4] text-white font-bold uppercase text-center text-[15px] sm:text-[17px] py-2 px-3 border border-[#2F5597] tracking-wide"
+                        >
+                          GIÁ BÁN LẺ (VNĐ/LÍT)
+                        </th>
+                      </tr>
+                      <tr className="bg-white text-black font-bold text-center text-[14px] sm:text-[15px]">
+                        <th
+                          rowSpan={2}
+                          className="border border-slate-800 px-2 py-2 w-[52px] align-middle uppercase"
+                        >
+                          STT
+                        </th>
+                        <th
+                          rowSpan={2}
+                          className={`border border-slate-800 px-3 py-2 align-middle uppercase ${
+                            pngZoneMode === 'BOTH' ? 'min-w-[200px]' : 'min-w-[220px]'
+                          }`}
+                        >
+                          SẢN PHẨM
+                        </th>
+                        {(pngZoneMode === 'ZONE1' || pngZoneMode === 'BOTH') && (
                           <th
                             colSpan={3}
-                            className="bg-[#134E8E] border-r border-white/15 border-b border-white/15 px-3 py-2 uppercase tracking-wide"
+                            className="border border-slate-800 px-3 py-1.5 uppercase"
                           >
-                            VÙNG 1 (TP. HỒ CHÍ MINH)
+                            VÙNG I
                           </th>
+                        )}
+                        {(pngZoneMode === 'ZONE2' || pngZoneMode === 'BOTH') && (
                           <th
                             colSpan={3}
-                            className="bg-[#D9531E] border-b border-white/15 px-3 py-2 uppercase tracking-wide"
+                            className="border border-slate-800 px-3 py-1.5 uppercase"
                           >
-                            VÙNG 2 (ĐỊA BÀN XA +2%)
+                            VÙNG II
                           </th>
+                        )}
+                      </tr>
+                      <tr className="bg-white text-black font-bold text-center text-[13px] sm:text-[15px]">
+                        {(pngZoneMode === 'ZONE1' || pngZoneMode === 'BOTH') && (
+                          <>
+                            <th className="border border-slate-800 px-2.5 py-2 uppercase w-[120px]">
+                              GIÁ CŨ
+                            </th>
+                            <th className="border border-slate-800 px-2.5 py-2 uppercase w-[120px]">
+                              GIÁ MỚI
+                            </th>
+                            <th className="border border-slate-800 px-2.5 py-1.5 uppercase leading-tight w-[130px]">
+                              TĂNG (+)
+                              <br />
+                              GIẢM (-)
+                            </th>
+                          </>
+                        )}
+                        {(pngZoneMode === 'ZONE2' || pngZoneMode === 'BOTH') && (
+                          <>
+                            <th className="border border-slate-800 px-2.5 py-2 uppercase w-[120px]">
+                              GIÁ CŨ
+                            </th>
+                            <th className="border border-slate-800 px-2.5 py-2 uppercase w-[120px]">
+                              GIÁ MỚI
+                            </th>
+                            <th className="border border-slate-800 px-2.5 py-1.5 uppercase leading-tight w-[130px]">
+                              TĂNG (+)
+                              <br />
+                              GIẢM (-)
+                            </th>
+                          </>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(activeAdjustment?.items || DEFAULT_FUEL_ITEMS).map((it, idx) => (
+                        <tr key={it.item_code} className="bg-white">
+                          <td className="border border-slate-800 px-2 py-2 text-center font-bold text-[15px] text-black">
+                            {idx + 1}
+                          </td>
+                          <td className="border border-slate-800 px-3 py-2 text-left font-bold text-[15px] text-black">
+                            {it.item_name}
+                          </td>
+                          {(pngZoneMode === 'ZONE1' || pngZoneMode === 'BOTH') && (
+                            <>
+                              <td className="border border-slate-800 px-3 py-2 text-center text-[16px] font-medium tabular-nums text-[#C00000]">
+                                {formatVND(it.zone1_old)}
+                              </td>
+                              <td className="border border-slate-800 px-3 py-2 text-center text-[16px] font-medium tabular-nums text-[#C00000]">
+                                {formatVND(it.zone1_new)}
+                              </td>
+                              <td
+                                className={`border border-slate-800 px-3 py-2 text-center text-[16px] font-medium tabular-nums ${
+                                  it.zone1_diff > 0
+                                    ? 'text-[#15803D]'
+                                    : it.zone1_diff < 0
+                                    ? 'text-[#C00000]'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                {formatDiff(it.zone1_diff)}
+                              </td>
+                            </>
+                          )}
+                          {(pngZoneMode === 'ZONE2' || pngZoneMode === 'BOTH') && (
+                            <>
+                              <td className="border border-slate-800 px-3 py-2 text-center text-[16px] font-medium tabular-nums text-[#C00000]">
+                                {formatVND(it.zone2_old)}
+                              </td>
+                              <td className="border border-slate-800 px-3 py-2 text-center text-[16px] font-medium tabular-nums text-[#C00000]">
+                                {formatVND(it.zone2_new)}
+                              </td>
+                              <td
+                                className={`border border-slate-800 px-3 py-2 text-center text-[16px] font-medium tabular-nums ${
+                                  it.zone2_diff > 0
+                                    ? 'text-[#15803D]'
+                                    : it.zone2_diff < 0
+                                    ? 'text-[#C00000]'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                {formatDiff(it.zone2_diff)}
+                              </td>
+                            </>
+                          )}
                         </tr>
-                        <tr className="text-white font-semibold text-center text-[11px]">
-                          <th className="bg-[#1B5DA4] border-r border-white/15 px-2 py-1.5 w-24">Giá cũ</th>
-                          <th className="bg-[#0C3B6E] border-r border-white/15 px-2 py-1.5 w-24 font-bold">Giá mới</th>
-                          <th className="bg-[#1B5DA4] border-r border-white/15 px-2 py-1.5 w-24">Tăng/Giảm</th>
-                          <th className="bg-[#E8632B] border-r border-white/15 px-2 py-1.5 w-24">Giá cũ</th>
-                          <th className="bg-[#C2410C] border-r border-white/15 px-2 py-1.5 w-24 font-bold">Giá mới</th>
-                          <th className="bg-[#E8632B] px-2 py-1.5 w-24">Tăng/Giảm</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#E2ECF7]">
-                        {(activeAdjustment?.items || DEFAULT_FUEL_ITEMS).map((it, idx) => (
-                          <tr
-                            key={it.item_code}
-                            className={idx % 2 === 0 ? 'bg-white' : 'bg-[#F8FBFF]'}
-                          >
-                            <td className="border-r border-[#E2ECF7] px-3.5 py-2.5 font-bold text-[#0C3B6E]">
-                              {it.item_name}
-                            </td>
-                            <td className="border-r border-[#E2ECF7] px-2.5 py-2.5 text-right font-mono tabular-nums text-slate-400">
-                              {formatVND(it.zone1_old)}
-                            </td>
-                            <td className="border-r border-[#E2ECF7] px-2.5 py-2.5 text-right font-mono tabular-nums font-extrabold text-[#0C3B6E] bg-[#F0F6FC]/75 text-sm">
-                              {formatVND(it.zone1_new)}
-                            </td>
-                            <td
-                              className={`border-r border-[#E2ECF7] px-2.5 py-2.5 text-right font-mono tabular-nums font-bold ${
-                                it.zone1_diff < 0 ? 'text-rose-600' : it.zone1_diff > 0 ? 'text-emerald-600' : 'text-slate-400'
-                              }`}
-                            >
-                              {formatDiff(it.zone1_diff)}
-                            </td>
-                            <td className="border-r border-[#E2ECF7] px-2.5 py-2.5 text-right font-mono tabular-nums text-slate-400">
-                              {formatVND(it.zone2_old)}
-                            </td>
-                            <td className="border-r border-[#E2ECF7] px-2.5 py-2.5 text-right font-mono tabular-nums font-extrabold text-[#C2410C] bg-[#FFF7F2] text-sm">
-                              {formatVND(it.zone2_new)}
-                            </td>
-                            <td
-                              className={`px-2.5 py-2.5 text-right font-mono tabular-nums font-bold ${
-                                it.zone2_diff < 0 ? 'text-rose-600' : it.zone2_diff > 0 ? 'text-emerald-600' : 'text-slate-400'
-                              }`}
-                            >
-                              {formatDiff(it.zone2_diff)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Lời nhắc cửa hàng */}
-                  <div className="mt-4 p-3.5 bg-[#F8FBFF] rounded-lg border border-[#D8E5F3] text-xs text-slate-700 leading-relaxed flex items-start gap-2.5">
-                    <i className="ph ph-info text-[#134E8E] text-base shrink-0 mt-0.5" />
-                    <div>
-                      <b className="text-[#0C3B6E]">Lưu ý nghiệp vụ:</b> Giá bán lẻ trên đã bao gồm Thuế bảo vệ môi trường và Thuế GTGT (áp dụng xuất hóa đơn điện tử từng lần bán theo Nghị định 70/2025/NĐ-CP). Các Cửa hàng trưởng thực hiện chốt công tơ cơ/điện tử trước thời điểm áp dụng và cài đặt giá mới đúng quy định.
-                    </div>
-                  </div>
-                </div>
-
-                {/* Footer liên hệ động 100% từ cấu hình Pháp nhân Công ty */}
-                <div className="px-6 py-3.5 bg-[#0C3B6E] text-white/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                    {(systemConfig?.companyLegal?.hotline || systemConfig?.companyLegal?.phone) && (
-                      <span>
-                        Hotline:{' '}
-                        <b className="text-white">
-                          {systemConfig.companyLegal.hotline || systemConfig.companyLegal.phone}
-                        </b>
-                      </span>
-                    )}
-                    {(systemConfig?.companyLegal?.hotline || systemConfig?.companyLegal?.phone) &&
-                      systemConfig?.companyLegal?.email && <span className="text-white/40">•</span>}
-                    {systemConfig?.companyLegal?.email && (
-                      <span>
-                        Email: <b className="text-white">{systemConfig.companyLegal.email}</b>
-                      </span>
-                    )}
-                    {!(systemConfig?.companyLegal?.hotline || systemConfig?.companyLegal?.phone) &&
-                      !systemConfig?.companyLegal?.email && (
-                        <b className="text-white">
-                          {systemConfig?.companyLegal?.companyName || 'Thông báo điều hành giá bán lẻ'}
-                        </b>
-                      )}
-                  </div>
-                  {systemConfig?.companyLegal?.address && (
-                    <div className="text-white/75 italic">{systemConfig.companyLegal.address}</div>
-                  )}
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
