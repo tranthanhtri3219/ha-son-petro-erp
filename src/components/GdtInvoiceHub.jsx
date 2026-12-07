@@ -86,6 +86,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const [matchReconDate, setMatchReconDate] = useState(() => getTodayVN());
   const [matchingBusy, setMatchingBusy] = useState(false);
   const [reversingId, setReversingId] = useState(null);
+  const [batchReversing, setBatchReversing] = useState(false);
 
   // Modal Đồng bộ Cổng thuế (RAM-only — tự xóa khi đóng, trừ khi người dùng bật giữ tạm trên RAM tab hiện tại)
   const [showSyncModal, setShowSyncModal] = useState(false);
@@ -656,6 +657,17 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
     }
   };
 
+  const reverseSingleInvoiceSafe = async (row, reasonPrefix = 'Ghi đảo để hạch toán lại HĐ') => {
+    const reason = `${reasonPrefix} ${row.invoice_series}/${row.invoice_no}`;
+    const idem = `rev-gdt:${row.linked_voucher_id}`;
+    const preferredDate = row.invoice_date || null;
+    let res = await reverseVoucherRpc(row.linked_voucher_id, reason, preferredDate, idem);
+    if (res?.error && String(res.error).includes('PERIOD_LOCKED') && preferredDate) {
+      res = await reverseVoucherRpc(row.linked_voucher_id, reason, null, `${idem}:today`);
+    }
+    return res;
+  };
+
   const handleReverseRow = async (row) => {
     if (!row?.linked_voucher_id) {
       setBanner({
@@ -665,20 +677,15 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
       return;
     }
     const ok = window.confirm(
-      `Ghi đảo bút toán của hóa đơn ${row.invoice_series}/${row.invoice_no}?\n\n` +
-        `Hệ thống sẽ lập bút toán đảo NVK theo chuẩn TT99, tự động trừ ngược tồn bồn/công nợ liên quan và đưa hóa đơn về trạng thái "Chưa hạch toán" để bạn hạch toán lại.`
+      `Ghi đảo bút toán của hóa đơn ${row.invoice_series}/${row.invoice_no} (ngày ${row.invoice_date || '—'})?\n\n` +
+        `Hệ thống sẽ lập bút toán đảo NVK theo chuẩn TT99 (ưu tiên cùng ngày hóa đơn nếu kỳ chưa khóa sổ), tự động trừ ngược tồn bồn/công nợ liên quan và đưa hóa đơn về trạng thái "Chưa hạch toán" để bạn hạch toán lại.`
     );
     if (!ok) return;
 
     setReversingId(row.id);
     setBanner({ type: '', text: '' });
     try {
-      const res = await reverseVoucherRpc(
-        row.linked_voucher_id,
-        `Ghi đảo để hạch toán lại HĐ ${row.invoice_series}/${row.invoice_no}`,
-        null,
-        `rev-gdt:${row.linked_voucher_id}`
-      );
+      const res = await reverseSingleInvoiceSafe(row);
       if (res?.error) {
         setBanner({ type: 'error', text: res.error });
         return;
@@ -702,6 +709,90 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
     }
   };
 
+  const handleBatchReverseRows = async (targetRows, modeLabel = 'đã chọn') => {
+    const eligible = (Array.isArray(targetRows) ? targetRows : []).filter(
+      (r) => r?.accounting_status === 'POSTED' && r?.linked_voucher_id
+    );
+    if (eligible.length === 0) {
+      setBanner({ type: 'warn', text: `Không có hóa đơn "Đã hạch toán" nào trong danh sách ${modeLabel}.` });
+      return;
+    }
+    const ok = window.confirm(
+      `Ghi đảo hàng loạt ${eligible.length} hóa đơn ${modeLabel}?\n\n` +
+        `• Bút toán đảo NVK ưu tiên lập đúng ngày hóa đơn (nếu kỳ chưa khóa sổ) để số dư kỳ trước cân sạch về 0.\n` +
+        `• Toàn bộ ${eligible.length} hóa đơn sẽ mở lại trạng thái "Chưa hạch toán" để bạn bấm "AI Hạch toán hàng loạt" lại sang đúng tài khoản (VD: 131 KHACH_LE).`
+    );
+    if (!ok) return;
+
+    setBatchReversing(true);
+    setBanner({ type: '', text: '' });
+    let okCount = 0;
+    let errCount = 0;
+    let lastErr = '';
+    try {
+      for (const row of eligible) {
+        const res = await reverseSingleInvoiceSafe(row, 'Ghi đảo hàng loạt để hạch toán lại HĐ');
+        if (res?.error) {
+          errCount += 1;
+          lastErr = `${row.invoice_series}/${row.invoice_no}: ${res.error}`;
+        } else {
+          okCount += 1;
+        }
+      }
+      setSelectedIds([]);
+      setBanner({
+        type: errCount > 0 ? 'warn' : 'success',
+        text:
+          `Ghi đảo hàng loạt hoàn tất: thành công ${okCount}/${eligible.length} hóa đơn` +
+          (errCount > 0 ? `, lỗi ${errCount} (${lastErr})` : '') +
+          `. Bạn có thể bấm "AI Hạch toán hàng loạt" ngay bây giờ để ghi sổ lại.`,
+      });
+      await loadRows();
+      await refreshAccountingPeriod?.({ silent: true });
+      await refreshStationInfrastructure?.();
+    } catch (err) {
+      setBanner({ type: 'error', text: err?.message || 'Lỗi khi ghi đảo hàng loạt.' });
+    } finally {
+      setBatchReversing(false);
+    }
+  };
+
+  const handleBatchReverseRetailInPeriod = async () => {
+    setBatchReversing(true);
+    setBanner({ type: '', text: '' });
+    try {
+      const res = await fetchGdtInvoices({
+        companyId: userProfile?.company_id,
+        direction: 'OUTBOUND',
+        periodFrom,
+        periodTo,
+        accountingStatus: 'POSTED',
+        page: 1,
+        pageSize: 100,
+      });
+      if (res?.error) {
+        setBanner({ type: 'error', text: res.error });
+        setBatchReversing(false);
+        return;
+      }
+      const retailPosted = (res?.data || []).filter(
+        (r) =>
+          r.accounting_status === 'POSTED' &&
+          r.linked_voucher_id &&
+          (!String(r.buyer_tax_code || '').trim() ||
+            r?.items?.[0]?.code === 'RETAIL_DAILY_SUMMARY')
+      );
+      setBatchReversing(false);
+      await handleBatchReverseRows(
+        retailPosted,
+        `bán lẻ (không lấy HĐ) kỳ ${periodFrom} → ${periodTo}`
+      );
+    } catch (err) {
+      setBatchReversing(false);
+      setBanner({ type: 'error', text: err?.message || 'Không tải được danh sách hóa đơn bán lẻ đã hạch toán.' });
+    }
+  };
+
   const toggleSelect = (id) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
@@ -714,6 +805,9 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   };
 
   const selectedInvoices = rows.filter((r) => selectedIds.includes(r.id));
+  const selectedPostedInvoices = selectedInvoices.filter(
+    (r) => r.accounting_status === 'POSTED' && r.linked_voucher_id
+  );
   const missingOriginalOnPage = rows.filter((r) => !r.xml_storage_path && !r.pdf_storage_path).length;
 
   const handleImportTctExcel = async (e) => {
@@ -1099,6 +1193,29 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
             ? 'Đang lọc: Thiếu XML/PDF gốc'
             : `Thiếu file gốc (${missingOriginalOnPage})`}
         </button>
+
+        {selectedPostedInvoices.length > 0 && (
+          <button
+            type="button"
+            disabled={batchReversing}
+            onClick={() => handleBatchReverseRows(selectedPostedInvoices, 'đã tích chọn')}
+            className="px-3 py-1.5 rounded-lg text-xs font-bold border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-900 disabled:opacity-50 cursor-pointer"
+          >
+            {batchReversing ? 'Đang ghi đảo...' : `Ghi đảo đã chọn (${selectedPostedInvoices.length})`}
+          </button>
+        )}
+
+        {direction === 'OUTBOUND' && (
+          <button
+            type="button"
+            disabled={batchReversing}
+            onClick={handleBatchReverseRetailInPeriod}
+            title="Ghi đảo nhanh toàn bộ hóa đơn bán lẻ (không lấy HĐ) đã hạch toán trong kỳ để hạch toán lại sang TK 131 (KHACH_LE)"
+            className="px-3 py-1.5 rounded-lg text-xs font-bold border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 disabled:opacity-50 cursor-pointer"
+          >
+            {batchReversing ? 'Đang ghi đảo bán lẻ...' : 'Đảo HĐ bán lẻ trong kỳ (chuyển 131)'}
+          </button>
+        )}
       </div>
 
       {/* Thanh tác vụ Ghép / Hủy ghép M16 riêng cho chiều OUTBOUND */}
