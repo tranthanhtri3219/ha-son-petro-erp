@@ -672,7 +672,20 @@ export default function LedgersAndTax() {
           return minvoiceFromDate;
         };
 
-        const imported = rows.map((r, idx) => {
+        const validRows = rows.filter((r) => {
+          const rawNo = String(r['Số hóa đơn'] || r['Số HĐ'] || r['InvoiceNo'] || r['Số'] || '').trim();
+          const rawDate = String(r['Ngày hóa đơn'] || r['Ngày HĐ'] || r['InvoiceDate'] || '').trim();
+          const rawRowSummary = Object.values(r || {})
+            .slice(0, 4)
+            .map((v) => String(v || '').trim().toLowerCase())
+            .join(' ');
+          if (!rawNo) return false;
+          if (!rawDate && (rawRowSummary.includes('tổng cộng') || rawRowSummary.includes('tong cong'))) return false;
+          if (/^(tổng\s*cộng|tong\s*cong|cộng|cong|total)$/i.test(rawNo)) return false;
+          return true;
+        });
+
+        const imported = validRows.map((r, idx) => {
           const serial = String(r['Ký hiệu'] || r['Ký hiệu HĐ'] || r['Serial'] || selectedSerials[0] || '1C26THS').trim();
           const invoiceNo = String(r['Số hóa đơn'] || r['Số HĐ'] || r['InvoiceNo'] || r['Số'] || (idx + 1)).padStart(7, '0');
           const invoiceDate = normalizeExcelDate(r['Ngày hóa đơn'] || r['Ngày HĐ'] || r['InvoiceDate'] || minvoiceFromDate);
@@ -682,7 +695,7 @@ export default function LedgersAndTax() {
           const qty = Number(r['Số lượng'] || r['Quantity'] || 0);
           const price = Number(r['Đơn giá'] || r['UnitPrice'] || 0);
           const preTax = Number(r['Tiền hàng chưa thuế'] || r['Tiền chưa thuế'] || r['Thành tiền'] || (qty * price) || 0);
-          const vat = Number(r['Tiền thuế GTGT'] || r['Thuế GTGT'] || (preTax * 0.1) || 0);
+          const vat = Number(r['Tổng tiền thuế'] || r['Tiền thuế GTGT'] || r['Thuế GTGT'] || r['Tiền thuế'] || (preTax * 0.1) || 0);
           const total = Number(r['Tổng tiền thanh toán'] || r['Tổng thanh toán'] || (preTax + vat) || 0);
           const rawStatus = String(r['Trạng thái'] || r['Trạng thái HĐ'] || 'SIGNED').toUpperCase();
           const invoiceStatus = rawStatus.includes('HỦY') || rawStatus.includes('CANCEL') ? 'CANCELLED' : rawStatus.includes('ĐIỀU CHỈNH') ? 'ADJUSTED' : 'SIGNED';

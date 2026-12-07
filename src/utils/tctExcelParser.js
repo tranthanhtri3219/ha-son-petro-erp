@@ -191,10 +191,13 @@ const COLUMN_MATCHERS = {
   ],
   total_before_tax: [
     'tong tien chua thue',
+    'tien hang chua thue',
     'tien chua thue',
     'thanh tien chua thue',
     'doanh thu chua thue',
     'cong tien hang',
+    'tong tien hang',
+    'thanh tien',
     'tgtcthue',
   ],
   total_tax: ['tong tien thue', 'tien thue gtgt', 'tien thue', 'thue gtgt', 'tgtthue'],
@@ -210,7 +213,7 @@ const COLUMN_MATCHERS = {
   lookup_code: ['ma tra cuu', 'ma cqt', 'ma cua co quan thue', 'mccqt'],
 };
 
-function matchHeaderColumn(cellText) {
+function matchHeaderColumn(cellText, direction = 'INBOUND') {
   const norm = stripDiacritics(cellText);
   if (!norm) return null;
 
@@ -219,10 +222,19 @@ function matchHeaderColumn(cellText) {
       return field;
     }
   }
+
+  // Fallback cho file M-Invoice / phần mềm chỉ đặt tên cột chung "Mã số thuế" / "MST" / "Tên đơn vị"
+  if (norm === 'ma so thue' || norm === 'mst' || norm === 'taxcode' || norm === 'tax code') {
+    return direction === 'OUTBOUND' ? 'buyer_tax_code' : 'seller_tax_code';
+  }
+  if (norm === 'ten don vi' || norm === 'don vi' || norm === 'doi tac') {
+    return direction === 'OUTBOUND' ? 'buyer_name' : 'seller_name';
+  }
+
   return null;
 }
 
-function detectHeaderRow(matrix = []) {
+function detectHeaderRow(matrix = [], direction = 'INBOUND') {
   let bestRowIdx = -1;
   let bestScore = 0;
   let bestMap = {};
@@ -234,7 +246,7 @@ function detectHeaderRow(matrix = []) {
     let score = 0;
 
     row.forEach((cell, cIdx) => {
-      const field = matchHeaderColumn(cell);
+      const field = matchHeaderColumn(cell, direction);
       if (field && colMap[field] === undefined) {
         colMap[field] = cIdx;
         score += 1;
@@ -450,7 +462,7 @@ export function parseTctExcelBuffer(
   for (const name of sheetNames) {
     const ws = wb.Sheets[name];
     const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true });
-    const detected = detectHeaderRow(rows);
+    const detected = detectHeaderRow(rows, safeDirection);
     if (detected.headerRowIdx >= 0) {
       selectedSheet = name;
       headerRowIdx = detected.headerRowIdx;
@@ -479,14 +491,16 @@ export function parseTctExcelBuffer(
     const rawSeries = normalizeSeries(rawForm, getCell('invoice_series'));
     const invDate = normalizeExcelInvoiceDate(getCell('invoice_date'));
 
-    // Bỏ qua dòng trống hoặc dòng "Tổng cộng"
-    const joinedText = stripDiacritics(row.slice(0, 6).join(' '));
-    if (
+    // Bỏ qua dòng trống hoặc dòng "Tổng cộng" cuối bảng (không bỏ nhầm khách hàng tên "Tổng Công ty...")
+    const normInvNo = stripDiacritics(rawInvNo);
+    const firstThreeText = stripDiacritics(row.slice(0, 3).join(' '));
+    const isFooterSummary =
       !rawInvNo ||
-      joinedText.includes('tong cong') ||
-      joinedText.startsWith('cong:') ||
-      joinedText === 'cong'
-    ) {
+      normInvNo === 'tong cong' ||
+      normInvNo === 'cong' ||
+      normInvNo === 'total' ||
+      (!invDate && (firstThreeText.includes('tong cong') || firstThreeText.startsWith('cong:') || firstThreeText === 'cong'));
+    if (isFooterSummary) {
       continue;
     }
 
@@ -523,12 +537,16 @@ export function parseTctExcelBuffer(
       continue;
     }
 
-    const totalBeforeTax = normalizeExcelAmount(getCell('total_before_tax'));
+    let totalBeforeTax = normalizeExcelAmount(getCell('total_before_tax'));
     const envTaxAmount = normalizeExcelAmount(getCell('env_tax_amount'));
     const totalTax = normalizeExcelAmount(getCell('total_tax'));
     let totalAmount = normalizeExcelAmount(getCell('total_amount'));
     if (totalAmount === 0 && (totalBeforeTax > 0 || totalTax > 0)) {
       totalAmount = Math.round((totalBeforeTax + envTaxAmount + totalTax) * 100) / 100;
+    }
+    // Suy ngược tiền hàng chưa thuế nếu bảng kê chỉ có Tổng thanh toán + Tiền thuế (tránh post_sales_from_gdt ghi 0đ vào TK 5111)
+    if (totalBeforeTax === 0 && totalAmount > 0) {
+      totalBeforeTax = Math.max(0, Math.round((totalAmount - totalTax - envTaxAmount) * 100) / 100);
     }
 
     const { tct_status, tct_status_raw } = mapExcelTctStatus(getCell('tct_status'));
