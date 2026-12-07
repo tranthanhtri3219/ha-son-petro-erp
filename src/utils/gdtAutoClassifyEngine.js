@@ -18,7 +18,7 @@ const BANK_SELLER_RE =
   /NGÂN HÀNG|NGAN HANG|\bBANK\b|SHINHAN|VIETCOMBANK|VIETINBANK|TECHCOMBANK|\bBIDV\b|\bACB\b|Á CHÂU|MBBANK|QUÂN ĐỘI|VPBANK|SACOMBANK|TPBANK|HDBANK|AGRIBANK|OCB|VIB|EXIMBANK|SEABANK|MSB/i;
 
 const LOAN_INTEREST_RE =
-  /LÃI VAY|LAI VAY|LÃI TIỀN VAY|LAI TIEN VAY|LÃI TÍN DỤNG|LAI TIN DUNG|LÃI QUÁ HẠN|LAI QUA HAN|LÃI KHẾ ƯỚC|LAI KHE UOC/i;
+  /LÃI VAY|LAI VAY|LÃI TIỀN VAY|LAI TIEN VAY|TIỀN LÃI NGÂN HÀNG|TIEN LAI NGAN HANG|INTEREST COLLECTION|LOAN INTEREST|LÃI TÍN DỤNG|LAI TIN DUNG|LÃI QUÁ HẠN|LAI QUA HAN|LÃI KHẾ ƯỚC|LAI KHE UOC|LÃI PHẢI TRẢ|LAI PHAI TRA/i;
 
 const UTILITY_SOFTWARE_RE =
   /M-INVOICE|MINVOICE|HÓA ĐƠN ĐIỆN TỬ|HOA DON DIEN TU|CHỮ KÝ SỐ|CHU KY SO|PHẦN MỀM|PHAN MEM|VIETTEL|VNPT|FPT|MISA|ĐIỆN LỰC|DIEN LUC|CẤP NƯỚC|CAP NUOC|VIỄN THÔNG|VIEN THONG|INTERNET|CƯỚC|CUOC|PHÍ BẢO TRÌ|PHI BAO TRI/i;
@@ -47,7 +47,17 @@ export function buildInvoiceItemsSummary(items) {
 }
 
 function normalizeTankFuelType(tank) {
-  const raw = String(tank?.fuel_type || tank?.fuelType || tank?.product_code || tank?.name || '').trim();
+  const raw = String(
+    tank?.fuel_type ||
+      tank?.fuelType ||
+      tank?.product_code ||
+      tank?.item_code ||
+      tank?.fuel_category_code ||
+      tank?.fuel_name ||
+      tank?.tank_name ||
+      tank?.name ||
+      ''
+  ).trim();
   if (!raw) return 'UNKNOWN';
   const upper = raw.toUpperCase().replace(/[\s-]+/g, '_');
   if (upper === 'RON95_III' || upper === 'E5_RON92' || upper === 'DO_005S' || upper === 'DO_0001S') {
@@ -199,15 +209,15 @@ export function classifyInboundInvoiceLocal(invoice, context = {}) {
       credit_account: '331',
       vat_group: 1,
       tank_allocations: tankAllocs,
-      confidence: isAdjusted || !readyTank ? 'REVIEW' : 'HIGH',
-      selected: !isAdjusted && readyTank,
+      confidence: isAdjusted ? 'REVIEW' : readyTank ? 'HIGH' : 'MEDIUM',
+      selected: !isAdjusted,
       needsAi: false,
       sourceRule: 'FUEL_1561',
       reason: isAdjusted
         ? 'HĐ xăng dầu đã bị điều chỉnh — kiểm tra lại số lít & tổng tiền trước khi ghi sổ.'
         : readyTank
           ? `Xăng dầu nhập kho 1561 (${tankAllocs.map((a) => `${a.fuel_name}: ${a.actual_liters.toLocaleString('vi-VN')}L`).join(', ')})`
-          : 'HĐ xăng dầu 1561 nhưng chưa có chi tiết dòng hàng/bồn — bấm "Tải chi tiết & XML" hoặc chọn bồn trước.',
+          : 'Xăng dầu nhập kho 1561 (chưa khớp bồn tự động — vẫn ghi sổ Nợ 1561 / Có 331 bình thường).',
     };
   }
 
@@ -329,11 +339,11 @@ export function classifyInboundInvoiceLocal(invoice, context = {}) {
     posting_mode: 'SERVICE_EXPENSE',
     debit_account: '6427',
     credit_account: '331',
-    confidence: isAdjusted || items.length === 0 ? 'REVIEW' : 'MEDIUM',
-    selected: !isAdjusted && items.length > 0,
+    confidence: isAdjusted ? 'REVIEW' : 'MEDIUM',
+    selected: !isAdjusted,
     needsAi: true,
     sourceRule: 'FALLBACK_AI',
-    reason: items.length === 0 ? 'Chưa có chi tiết mặt hàng — nên tải chi tiết hoặc kiểm tra TK.' : 'Chi phí dịch vụ mua ngoài → TK 6427 (chờ Gemini tinh chỉnh).',
+    reason: items.length === 0 ? 'Chi phí mua ngoài → TK 6427 (chưa có XML chi tiết, kiểm tra lại TK nếu cần).' : 'Chi phí dịch vụ mua ngoài → TK 6427 (chờ Gemini tinh chỉnh).',
   };
 }
 
@@ -455,7 +465,7 @@ export function mergeAiClassifications(localPlans = [], aiSuggestions = []) {
       vat_group: ai.vat_group || plan.vat_group,
       is_cit_deductible: ai.is_cit_deductible !== false,
       confidence: nextConf,
-      selected: nextConf === 'HIGH',
+      selected: !isAdjusted && (nextConf === 'HIGH' || nextConf === 'MEDIUM'),
       sourceRule: 'GEMINI_AI',
       reason: `[Gemini] ${ai.reason || 'Đã phân loại tự động'}`,
     };

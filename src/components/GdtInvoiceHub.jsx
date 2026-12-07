@@ -823,7 +823,11 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
             className="px-3 py-2 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 cursor-pointer shadow-sm"
           >
             <i className="ph ph-sparkle text-sm" />
-            <span>AI Định khoản hàng loạt</span>
+            <span>
+              {selectedInvoices.length > 0
+                ? `AI Định khoản hàng loạt (${selectedInvoices.length} đã chọn)`
+                : 'AI Định khoản hàng loạt'}
+            </span>
           </button>
           {missingOriginalOnPage > 0 && (
             <button
@@ -1792,8 +1796,11 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         direction={direction}
         periodFrom={periodFrom}
         periodTo={periodTo}
+        preselectedIds={selectedIds}
+        preselectedInvoices={selectedInvoices}
         onClose={() => setShowBatchAutoPostModal(false)}
         onCompleted={() => {
+          setSelectedIds([]);
           loadRows();
         }}
       />

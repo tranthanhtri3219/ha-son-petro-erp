@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import {
@@ -44,6 +44,8 @@ export default function GdtBatchAutoPostModal({
   direction = 'INBOUND',
   periodFrom,
   periodTo,
+  preselectedIds = [],
+  preselectedInvoices = [],
   onClose,
   onCompleted,
 }) {
@@ -55,6 +57,7 @@ export default function GdtBatchAutoPostModal({
     shiftLogs = [],
     purchaseInvoices = [],
     allJournalEntries = [],
+    bankAccounts = [],
     quickCreatePartner,
     refreshAccountingPeriod,
     refreshStationInfrastructure,
@@ -62,12 +65,20 @@ export default function GdtBatchAutoPostModal({
 
   const isInbound = direction !== 'OUTBOUND';
   const [defaultStationId, setDefaultStationId] = useState(() => stations?.[0]?.id || '');
+  const [onlyPreselected, setOnlyPreselected] = useState(false);
   const [plans, setPlans] = useState([]);
   const [loading, setLoading] = useState(false);
   const [aiStatus, setAiStatus] = useState('');
   const [posting, setPosting] = useState(false);
   const [postProgress, setPostProgress] = useState({ done: 0, total: 0, ok: 0, failed: 0 });
   const [banner, setBanner] = useState({ type: '', text: '' });
+
+  // Đồng bộ trạm mặc định nếu stations mới tải về sau mount
+  useEffect(() => {
+    if (!defaultStationId && Array.isArray(stations) && stations.length > 0) {
+      setDefaultStationId(stations[0].id);
+    }
+  }, [defaultStationId, stations]);
 
   // Kiểm tra kỳ hiện tại đã có Chốt ca M16 chưa (chống trùng doanh thu bán lẻ)
   const hasM16InPeriod = useMemo(() => {
@@ -78,55 +89,87 @@ export default function GdtBatchAutoPostModal({
     });
   }, [isInbound, shiftLogs, periodFrom, periodTo]);
 
-  const loadAndClassify = useCallback(async () => {
-    if (!isOpen) return;
+  // Ref giữ dữ liệu mới nhất để loadAndClassify KHÔNG bị re-trigger & mất dấu tích khi đổi Trạm mặc định hay refresh sau ghi sổ
+  const latestCtxRef = useRef({});
+  latestCtxRef.current = {
+    companyId: userProfile?.company_id,
+    stations,
+    partners,
+    tankBaremTables,
+    purchaseInvoices,
+    allJournalEntries,
+    defaultStationId,
+    hasM16InPeriod,
+    preselectedIds,
+    preselectedInvoices,
+  };
+
+  const loadAndClassify = useCallback(async ({ usePreselectedOnly = false } = {}) => {
     setLoading(true);
     setBanner({ type: '', text: '' });
     setAiStatus('');
     setPostProgress({ done: 0, total: 0, ok: 0, failed: 0 });
 
-    try {
-      const res = await fetchGdtInvoices({
-        companyId: userProfile?.company_id,
-        direction,
-        periodFrom,
-        periodTo,
-        accountingStatus: 'UNPOSTED',
-        page: 1,
-        pageSize: 100,
-      });
+    const ctx = latestCtxRef.current;
 
-      if (res.error) {
-        setBanner({ type: 'error', text: res.error });
-        setPlans([]);
-        return;
+    try {
+      let unposted = [];
+
+      if (usePreselectedOnly && Array.isArray(ctx.preselectedInvoices) && ctx.preselectedInvoices.length > 0) {
+        unposted = ctx.preselectedInvoices.filter(
+          (inv) => String(inv?.accounting_status || 'UNPOSTED').toUpperCase() === 'UNPOSTED'
+        );
+      } else {
+        const res = await fetchGdtInvoices({
+          companyId: ctx.companyId,
+          direction,
+          periodFrom,
+          periodTo,
+          accountingStatus: 'UNPOSTED',
+          page: 1,
+          pageSize: 100,
+        });
+
+        if (res.error) {
+          setBanner({ type: 'error', text: res.error });
+          setPlans([]);
+          return;
+        }
+        unposted = Array.isArray(res.data) ? res.data : [];
       }
 
-      const unposted = Array.isArray(res.data) ? res.data : [];
       if (unposted.length === 0) {
         setPlans([]);
         return;
       }
 
-      const historyByTax = isInbound ? buildSupplierAccountHistory(purchaseInvoices, allJournalEntries) : new Map();
-      const stationFallback = defaultStationId || stations?.[0]?.id || '';
+      const historyByTax = isInbound
+        ? buildSupplierAccountHistory(ctx.purchaseInvoices, ctx.allJournalEntries)
+        : new Map();
+      const stationFallback = ctx.defaultStationId || ctx.stations?.[0]?.id || '';
+      const preSet = new Set((ctx.preselectedIds || []).map(String));
 
-      const localPlans = unposted.map((inv) =>
-        isInbound
+      const localPlans = unposted.map((inv) => {
+        const plan = isInbound
           ? classifyInboundInvoiceLocal(inv, {
-              stations,
-              partners,
-              tankBaremTables,
+              stations: ctx.stations,
+              partners: ctx.partners,
+              tankBaremTables: ctx.tankBaremTables,
               defaultStationId: stationFallback,
               historyByTax,
             })
           : classifyOutboundInvoiceLocal(inv, {
-              stations,
-              partners,
+              stations: ctx.stations,
+              partners: ctx.partners,
               defaultStationId: stationFallback,
-              hasM16InPeriod,
-            })
-      );
+              hasM16InPeriod: ctx.hasM16InPeriod,
+            });
+        // Nếu người dùng đã chủ động tích chọn hóa đơn này ngoài bảng chính -> luôn giữ trạng thái tích chọn (trừ bị chặn TCT)
+        if (!plan.blocked && preSet.has(String(inv.id))) {
+          return { ...plan, selected: true };
+        }
+        return plan;
+      });
       setPlans(localPlans);
 
       // Gọi Gemini AI phía server cho các hóa đơn mua vào cần AI tinh chỉnh
@@ -150,7 +193,11 @@ export default function GdtBatchAutoPostModal({
           }));
           const aiRes = await classifyGdtInvoicesWithAi(payload);
           if (aiRes?.ok && Array.isArray(aiRes.suggestions) && aiRes.suggestions.length > 0) {
-            setPlans((prev) => mergeAiClassifications(prev, aiRes.suggestions));
+            setPlans((prev) =>
+              mergeAiClassifications(prev, aiRes.suggestions).map((row) =>
+                !row.blocked && preSet.has(String(row.id)) ? { ...row, selected: true } : row
+              )
+            );
             setAiStatus(`Gemini AI (${aiRes.model || 'flash'}) đã phân loại xong ${aiRes.suggestions.length} hóa đơn.`);
           } else {
             setAiStatus('Đã áp dụng bộ luật kế toán chuẩn Hà Sơn Petro (chưa cần hoặc chưa kết nối Gemini).');
@@ -162,26 +209,17 @@ export default function GdtBatchAutoPostModal({
     } finally {
       setLoading(false);
     }
-  }, [
-    isOpen,
-    userProfile?.company_id,
-    direction,
-    periodFrom,
-    periodTo,
-    isInbound,
-    purchaseInvoices,
-    allJournalEntries,
-    defaultStationId,
-    stations,
-    partners,
-    tankBaremTables,
-    hasM16InPeriod,
-  ]);
+  }, [direction, periodFrom, periodTo, isInbound]);
 
   useEffect(() => {
-    if (isOpen) {
-      loadAndClassify();
-    }
+    if (!isOpen) return;
+    const hasPre =
+      Array.isArray(latestCtxRef.current.preselectedInvoices) &&
+      latestCtxRef.current.preselectedInvoices.some(
+        (inv) => String(inv?.accounting_status || 'UNPOSTED').toUpperCase() === 'UNPOSTED'
+      );
+    setOnlyPreselected(hasPre);
+    loadAndClassify({ usePreselectedOnly: hasPre });
   }, [isOpen, loadAndClassify]);
 
   const updatePlan = (id, patch) => {
@@ -468,11 +506,24 @@ export default function GdtBatchAutoPostModal({
                 <option value="">-- Văn phòng / Chung --</option>
                 {(stations || []).map((st) => (
                   <option key={st.id} value={st.id}>
-                    {st.code ? `${st.code} — ` : ''}
-                    {st.name}
+                    {(st.station_code || st.code) ? `${st.station_code || st.code} — ` : ''}
+                    {st.station_name || st.name}
                   </option>
                 ))}
               </select>
+              {onlyPreselected && (
+                <button
+                  type="button"
+                  disabled={posting || loading}
+                  onClick={() => {
+                    setOnlyPreselected(false);
+                    loadAndClassify({ usePreselectedOnly: false });
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 text-indigo-800 font-semibold hover:bg-indigo-100 cursor-pointer"
+                >
+                  Tải toàn bộ kỳ ({periodFrom} → {periodTo})
+                </button>
+              )}
               <button
                 type="button"
                 disabled={posting}
@@ -521,7 +572,27 @@ export default function GdtBatchAutoPostModal({
             <table className="w-full text-xs border-collapse">
               <thead className="bg-slate-100 text-slate-600 border-b border-[var(--line)]">
                 <tr>
-                  <th className="p-2 w-8 text-center">✓</th>
+                  <th className="p-2 w-8 text-center">
+                    <input
+                      type="checkbox"
+                      title="Chọn / Bỏ chọn tất cả hóa đơn hợp lệ"
+                      disabled={posting || plans.filter((p) => !p.blocked && p.postStatus !== 'OK').length === 0}
+                      checked={
+                        plans.filter((p) => !p.blocked && p.postStatus !== 'OK').length > 0 &&
+                        plans
+                          .filter((p) => !p.blocked && p.postStatus !== 'OK')
+                          .every((p) => p.selected)
+                      }
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setPlans((prev) =>
+                          prev.map((p) =>
+                            p.blocked || p.postStatus === 'OK' ? p : { ...p, selected: checked }
+                          )
+                        );
+                      }}
+                    />
+                  </th>
                   <th className="p-2 text-left">Hóa đơn &amp; Mặt hàng</th>
                   <th className="p-2 text-right">Tổng tiền</th>
                   <th className="p-2 text-left">TK Nợ</th>
@@ -638,7 +709,14 @@ export default function GdtBatchAutoPostModal({
                               className="px-2 py-1 rounded border border-[var(--line)] bg-white font-mono text-[11px]"
                             >
                               <option value="331">331 — Phải trả NCC</option>
-                              <option value="1121">1121 — CK ngay</option>
+                              <option value="1121">1121 — CK ngay (Tổng hợp)</option>
+                              {(bankAccounts || [])
+                                .filter((b) => b?.sub_account)
+                                .map((b) => (
+                                  <option key={b.sub_account} value={b.sub_account}>
+                                    {b.sub_account} — {b.bank_name || b.bank_code || 'Ngân hàng'}
+                                  </option>
+                                ))}
                               <option value="1111">1111 — Tiền mặt</option>
                             </select>
                           ) : (
@@ -657,7 +735,7 @@ export default function GdtBatchAutoPostModal({
                             <option value="">-- Văn phòng / Chung --</option>
                             {(stations || []).map((st) => (
                               <option key={st.id} value={st.id}>
-                                {st.code || st.name}
+                                {st.station_code || st.code || st.station_name || st.name}
                               </option>
                             ))}
                           </select>

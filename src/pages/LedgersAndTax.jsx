@@ -2538,7 +2538,7 @@ export default function LedgersAndTax() {
   const pendingGdtPurchaseInPeriod = useMemo(() => {
     return (Array.isArray(gdtInvoices) ? gdtInvoices : []).filter((inv) => {
       const dir = String(inv.direction || '').toUpperCase();
-      if (dir !== 'IN') return false;
+      if (dir !== 'IN' && dir !== 'INBOUND') return false;
       const st = String(inv.accounting_status || '').toUpperCase();
       if (st === 'POSTED' || st === 'MATCHED_M16' || st === 'IGNORED') return false;
       if (pinvMonth && !String(inv.invoice_date || '').startsWith(pinvMonth)) return false;
@@ -2549,7 +2549,7 @@ export default function LedgersAndTax() {
   const pendingGdtSalesInRange = useMemo(() => {
     return (Array.isArray(gdtInvoices) ? gdtInvoices : []).filter((inv) => {
       const dir = String(inv.direction || '').toUpperCase();
-      if (dir !== 'OUT') return false;
+      if (dir !== 'OUT' && dir !== 'OUTBOUND') return false;
       const st = String(inv.accounting_status || '').toUpperCase();
       if (st === 'POSTED' || st === 'MATCHED_M16' || st === 'IGNORED') return false;
       const d = String(inv.invoice_date || '').slice(0, 10);
