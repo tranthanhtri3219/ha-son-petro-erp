@@ -211,6 +211,23 @@ const COLUMN_MATCHERS = {
   ],
   tct_status: ['trang thai hoa don', 'trang thai', 'tthai', 'tinh trang'],
   lookup_code: ['ma tra cuu', 'ma cqt', 'ma cua co quan thue', 'mccqt'],
+  item_code: ['ma hang hoa', 'ma hang', 'ma vat tu', 'ma hh', 'ma vthh', 'item code', 'product code'],
+  item_name: [
+    'ten hang hoa, dich vu',
+    'ten hang hoa dich vu',
+    'ten hang hoa',
+    'ten mat hang',
+    'hang hoa, dich vu',
+    'hang hoa dich vu',
+    'ten hh',
+    'hang hoa',
+    'san pham',
+    'item name',
+  ],
+  unit: ['don vi tinh', 'dvt', 'unit'],
+  quantity: ['so luong', 'san luong', 'quantity', 'qty'],
+  unit_price: ['don gia', 'gia ban', 'unit price', 'price'],
+  vat_rate: ['thue suat', 'ty le thue', 'vat rate'],
 };
 
 function matchHeaderColumn(cellText, direction = 'INBOUND') {
@@ -327,6 +344,7 @@ export function groupOutboundRetailByDay(records = []) {
         env_tax_amount: 0,
         total_tax: 0,
         total_amount: 0,
+        itemsMap: new Map(),
         source_file: rec.raw_payload?.source_file || '',
         sheet_name: rec.raw_payload?.sheet_name || '',
       };
@@ -354,6 +372,34 @@ export function groupOutboundRetailByDay(records = []) {
     bucket.env_tax_amount += Number(rec.env_tax_amount || 0);
     bucket.total_tax += Number(rec.total_tax || 0);
     bucket.total_amount += Number(rec.total_amount || 0);
+
+    // Gộp sản lượng & doanh thu theo từng mặt hàng xăng dầu/nhớt trong ngày (giữ đủ mọi mã hàng)
+    if (Array.isArray(rec.items) && rec.items.length > 0) {
+      for (const it of rec.items) {
+        const displayName = String(it?.name || '').trim();
+        if (!displayName) continue;
+        const unitStr = String(it?.unit || '').trim();
+        const normKey = `${stripDiacritics(displayName)}|${stripDiacritics(unitStr)}`;
+        let agg = bucket.itemsMap.get(normKey);
+        if (!agg) {
+          agg = {
+            code: String(it?.code || '').trim(),
+            name: displayName,
+            unit: unitStr || 'Lít',
+            quantity: 0,
+            pre_tax_amount: 0,
+            vat_amount: 0,
+            vat_rate: String(it?.vat_rate || '').trim(),
+          };
+          bucket.itemsMap.set(normKey, agg);
+        } else if (!agg.code && it?.code) {
+          agg.code = String(it.code).trim();
+        }
+        agg.quantity += Number(it?.quantity || 0);
+        agg.pre_tax_amount += Number(it?.pre_tax_amount || 0);
+        agg.vat_amount += Number(it?.vat_amount || 0);
+      }
+    }
   }
 
   const dailyRetailRecords = Array.from(retailBuckets.values()).map((b) => {
@@ -365,6 +411,46 @@ export function groupOutboundRetailByDay(records = []) {
     const envTax = Math.round(b.env_tax_amount * 100) / 100;
     const totalTax = Math.round(b.total_tax * 100) / 100;
     const totalAmount = Math.round(b.total_amount * 100) / 100;
+
+    const aggregatedItems = Array.from(b.itemsMap.values())
+      .sort((a, z) => z.pre_tax_amount - a.pre_tax_amount)
+      .map((agg, idx) => {
+        const qty = Math.round(agg.quantity * 1000) / 1000;
+        const preTax = Math.round(agg.pre_tax_amount * 100) / 100;
+        const vatAmt = Math.round(agg.vat_amount * 100) / 100;
+        return {
+          line_no: idx + 1,
+          code: agg.code || `FUEL_${idx + 1}`,
+          name: agg.name,
+          unit: agg.unit || 'Lít',
+          quantity: qty,
+          unit_price: qty > 0 && preTax > 0 ? Math.round((preTax / qty) * 100) / 100 : 0,
+          pre_tax_amount: preTax,
+          vat_rate:
+            agg.vat_rate ||
+            (preTax > 0 && vatAmt > 0 ? `${Math.round((vatAmt / preTax) * 100)}%` : '0%'),
+          vat_amount: vatAmt,
+          tchat: '1',
+        };
+      });
+
+    const summaryItems =
+      aggregatedItems.length > 0
+        ? aggregatedItems
+        : [
+            {
+              line_no: 1,
+              name: `Doanh thu bán lẻ tổng hợp ngày ${b.invoice_date} (${b.count} HĐ: ${rangeLabel})`,
+              code: 'RETAIL_DAILY_SUMMARY',
+              unit: 'HĐ',
+              quantity: b.count,
+              unit_price: b.count > 0 ? Math.round(totalBeforeTax / b.count) : 0,
+              pre_tax_amount: totalBeforeTax,
+              vat_rate: totalBeforeTax > 0 && totalTax > 0 ? `${Math.round((totalTax / totalBeforeTax) * 100)}%` : '0%',
+              vat_amount: totalTax,
+              tchat: '1',
+            },
+          ];
 
     return {
       direction: 'OUTBOUND',
@@ -387,20 +473,7 @@ export function groupOutboundRetailByDay(records = []) {
       total_amount: totalAmount,
       vat_group: 1,
       is_cit_deductible: true,
-      items: [
-        {
-          line_no: 1,
-          name: `Doanh thu bán lẻ tổng hợp ngày ${b.invoice_date} (${b.count} HĐ: ${rangeLabel})`,
-          code: 'RETAIL_DAILY_SUMMARY',
-          unit: 'HĐ',
-          quantity: b.count,
-          unit_price: b.count > 0 ? Math.round(totalBeforeTax / b.count) : 0,
-          pre_tax_amount: totalBeforeTax,
-          vat_rate: totalBeforeTax > 0 && totalTax > 0 ? `${Math.round((totalTax / totalBeforeTax) * 100)}%` : '0%',
-          vat_amount: totalTax,
-          tchat: '1',
-        },
-      ],
+      items: summaryItems,
       xml_storage_path: null,
       pdf_storage_path: null,
       raw_payload: {
@@ -480,7 +553,7 @@ export function parseTctExcelBuffer(
 
   const records = [];
   const skippedRows = [];
-  const seenKeys = new Set();
+  const seenByKey = new Map();
 
   for (let r = headerRowIdx + 1; r < matrix.length; r += 1) {
     const row = Array.isArray(matrix[r]) ? matrix[r] : [];
@@ -553,18 +626,63 @@ export function parseTctExcelBuffer(
     const lookupCode = String(getCell('lookup_code') ?? '').trim();
     const isPosSco = /M\d{2}/i.test(rawSeries) || rawSeries.includes('M');
 
+    const itemName = String(getCell('item_name') ?? '').trim();
+    const itemCode = String(getCell('item_code') ?? '').trim();
+    const itemUnit = String(getCell('unit') ?? '').trim();
+    const itemQty = normalizeExcelAmount(getCell('quantity'));
+    const itemUnitPrice = normalizeExcelAmount(getCell('unit_price'));
+    const rawVatRate = String(getCell('vat_rate') ?? '').trim();
+    const rowItem = itemName
+      ? {
+          line_no: 1,
+          code: itemCode,
+          name: itemName,
+          unit: itemUnit || (itemQty > 0 ? 'Lít' : ''),
+          quantity: itemQty,
+          unit_price:
+            itemUnitPrice || (itemQty > 0 && totalBeforeTax > 0 ? Math.round((totalBeforeTax / itemQty) * 100) / 100 : 0),
+          pre_tax_amount: totalBeforeTax,
+          vat_rate:
+            rawVatRate ||
+            (totalBeforeTax > 0 && totalTax > 0 ? `${Math.round((totalTax / totalBeforeTax) * 100)}%` : '0%'),
+          vat_amount: totalTax,
+          tchat: '1',
+        }
+      : null;
+
     const naturalKey = buildGdtNaturalKey({
       seller_tax_code: sellerTax,
       invoice_series: rawSeries,
       invoice_no: rawInvNo,
     });
 
-    if (seenKeys.has(naturalKey)) {
+    const existingRec = seenByKey.get(naturalKey);
+    if (existingRec) {
+      // Hỗ trợ bảng kê chi tiết có nhiều dòng hàng cho cùng 1 số hóa đơn (VD: 1 HĐ B2B mua cả Xăng + Dầu DO)
+      if (rowItem) {
+        const isDuplicateLine = existingRec.items.some(
+          (it) =>
+            stripDiacritics(it.name) === stripDiacritics(rowItem.name) &&
+            Number(it.quantity || 0) === Number(rowItem.quantity || 0) &&
+            Number(it.pre_tax_amount || 0) === Number(rowItem.pre_tax_amount || 0)
+        );
+        if (!isDuplicateLine) {
+          existingRec.items.push({ ...rowItem, line_no: existingRec.items.length + 1 });
+          const lineLooksIndependent =
+            totalAmount === 0 ||
+            Math.abs(totalBeforeTax + envTaxAmount + totalTax - totalAmount) <= 100;
+          existingRec.total_before_tax = Math.round((existingRec.total_before_tax + totalBeforeTax) * 100) / 100;
+          existingRec.env_tax_amount = Math.round((existingRec.env_tax_amount + envTaxAmount) * 100) / 100;
+          existingRec.total_tax = Math.round((existingRec.total_tax + totalTax) * 100) / 100;
+          existingRec.total_amount = lineLooksIndependent
+            ? Math.round((existingRec.total_amount + totalAmount) * 100) / 100
+            : Math.max(existingRec.total_amount, totalAmount);
+        }
+      }
       continue;
     }
-    seenKeys.add(naturalKey);
 
-    records.push({
+    const newRec = {
       direction: safeDirection,
       source_type: 'GDT_SYNC',
       is_pos_sco: isPosSco,
@@ -585,7 +703,7 @@ export function parseTctExcelBuffer(
       total_amount: totalAmount,
       vat_group: 1,
       is_cit_deductible: true,
-      items: [],
+      items: rowItem ? [rowItem] : [],
       xml_storage_path: null,
       pdf_storage_path: null,
       raw_payload: {
@@ -596,7 +714,9 @@ export function parseTctExcelBuffer(
         reconciled_at: new Date().toISOString(),
       },
       _natural_key: naturalKey,
-    });
+    };
+    seenByKey.set(naturalKey, newRec);
+    records.push(newRec);
   }
 
   const shouldGroupRetail = safeDirection === 'OUTBOUND' && Boolean(groupRetailByDay);

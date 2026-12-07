@@ -412,8 +412,10 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
       debit_account: '1111',
       credit_account: '5111',
       description:
-        invoice?.items?.[0]?.name ||
-        `Doanh thu bán lẻ ngày ${invoice.invoice_date} (${invoice.invoice_series}/${invoice.invoice_no})`,
+        invoice?.buyer_name && String(invoice.buyer_name).startsWith('Tổng hợp')
+          ? `${invoice.buyer_name} ngày ${invoice.invoice_date}`
+          : invoice?.items?.[0]?.name ||
+            `Doanh thu bán lẻ ngày ${invoice.invoice_date} (${invoice.invoice_series}/${invoice.invoice_no})`,
       confidence: overlapWarning ? 'REVIEW' : 'HIGH',
       selected: !overlapWarning,
       needsAi: false,

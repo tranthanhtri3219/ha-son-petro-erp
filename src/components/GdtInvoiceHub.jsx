@@ -1182,19 +1182,27 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                         </div>
                         {Array.isArray(row.items) && row.items.length > 0 && (
                           <div
-                            className="text-[11px] text-teal-800 truncate mt-0.5"
+                            className="text-[11px] text-teal-800 mt-0.5 space-y-0.5"
                             title={row.items
                               .map(
                                 (it) =>
                                   `${it.name || ''}${it.quantity ? ` (${Number(it.quantity).toLocaleString('vi-VN')} ${it.unit || ''})` : ''}`
                               )
-                              .join(' | ')}
+                              .join('\n')}
                           >
-                            • {row.items[0]?.name || 'Hàng hóa'}
-                            {row.items[0]?.quantity
-                              ? ` (${Number(row.items[0].quantity).toLocaleString('vi-VN')}${row.items[0].unit ? ` ${row.items[0].unit}` : ''})`
-                              : ''}
-                            {row.items.length > 1 ? ` (+${row.items.length - 1})` : ''}
+                            {row.items.slice(0, 4).map((it, itemIdx) => (
+                              <div key={`${row.id}-it-${itemIdx}`} className="truncate">
+                                • {it.name || 'Hàng hóa'}
+                                {it.quantity
+                                  ? ` (${Number(it.quantity).toLocaleString('vi-VN')}${it.unit ? ` ${it.unit}` : ''})`
+                                  : ''}
+                              </div>
+                            ))}
+                            {row.items.length > 4 && (
+                              <div className="text-[10px] text-slate-500">
+                                + {row.items.length - 4} mặt hàng khác...
+                              </div>
+                            )}
                           </div>
                         )}
                       </td>
