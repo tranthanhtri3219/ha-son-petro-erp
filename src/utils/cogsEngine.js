@@ -10,16 +10,17 @@
  */
 
 import { STANDARD_FUELS } from './fuelMatcher.js';
+import { extractFuelMovementsFromInvoice } from './invoiceItemNormalizer.js';
 import { resolveLossNormVersion, computeFreight1562Allocation } from './tt99ComplianceEngine.js';
 import { getLastDayOfMonth } from './vnDate.js';
 import { validateRequiredMonthKey } from './ledgerGuards.js';
 
 export function normalizeFuelKey(raw = '') {
   const s = String(raw || '').trim().toUpperCase().replace(/-/g, '_');
-  if (s === 'DO_0001S' || s === 'DO0001S') return 'DO_0001S';
-  if (s === 'DO_005S' || s === 'DO005S' || s === 'DAU_DO') return 'DO_005S';
-  if (s === 'RON95_III' || s === 'XANG_A95' || s === 'XANG_RON95') return 'RON95_III';
-  if (s === 'E5_RON92' || s === 'XANG_E5' || s === 'E5') return 'E5_RON92';
+  if (s === 'DO_0001S' || s === 'DO0001S' || s === 'DO0001SV' || s === 'DAU0001S' || s === 'DAU0001SV' || s === 'DAU_0001S') return 'DO_0001S';
+  if (s === 'DO_005S' || s === 'DO005S' || s === 'DO005' || s === 'DO005SII' || s === 'DAU_DO' || s === 'DAUDO') return 'DO_005S';
+  if (s === 'RON95_III' || s === 'RON95' || s === 'RON95III' || s === 'XANG_A95' || s === 'XANG_RON95' || s === 'XANG95') return 'RON95_III';
+  if (s === 'E5_RON92' || s === 'E5RON92' || s === 'E5RON92II' || s === 'XANG_E5' || s === 'XANGE5' || s === 'E5') return 'E5_RON92';
   return s;
 }
 
@@ -112,6 +113,7 @@ export function computeMonthlyCOGSUnified({
   internalSupplyLogs = [],
   tankLogs = [],
   purchaseInvoices = [],
+  salesInvoices = [],
   itemsCatalog = [],
   xmlInputInvoices = [],
   systemConfig = {},
@@ -143,21 +145,64 @@ export function computeMonthlyCOGSUnified({
 
   const invOpen = Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : [];
   const deliveries = Array.isArray(tankDeliveries) ? tankDeliveries : [];
-  const monthDeliveries = deliveries.filter((d) => (d.invoice_date || d.created_at || '').startsWith(validMonthKey));
+  const monthDeliveries = deliveries.filter((d) =>
+    (d.delivery_date || d.invoice_date || d.created_at || '').startsWith(validMonthKey)
+  );
   const batchesAll = Array.isArray(inventoryBatches) ? inventoryBatches : [];
   const monthBatches = batchesAll.filter((b) => (b.import_date || b.created_at || '').startsWith(validMonthKey));
 
   // Gộp nguồn nhập (tránh đếm trùng nếu inventoryBatch đã liên kết tankDelivery)
   const deliveryFingerprints = new Set(
-    monthDeliveries.map((d) => `${d.station_code || d.station_id || ''}_${normalizeFuelKey(d.item_code || d.fuel_code)}_${Number(d.liters || 0)}_${(d.invoice_date || '').slice(0, 10)}`)
+    monthDeliveries.map(
+      (d) =>
+        `${d.station_code || d.station_id || ''}_${normalizeFuelKey(d.item_code || d.fuel_code)}_${Number(d.actual_liters ?? d.liters ?? 0)}_${(d.delivery_date || d.invoice_date || '').slice(0, 10)}`
+    )
   );
   const uniqueMonthBatches = monthBatches.filter((b) => {
     const fp = `${b.station_code || b.station_id || ''}_${normalizeFuelKey(b.fuel_type || b.item_code)}_${Number(b.volume_liters || 0)}_${(b.import_date || '').slice(0, 10)}`;
     return !b.delivery_id && !deliveryFingerprints.has(fp);
   });
 
+  // Bổ sung nguồn nhập xăng dầu từ purchase_invoices (1561 / INVENTORY_STOCK) chưa có bản ghi tank_deliveries tương ứng (chống tính trùng 2 lần)
+  const deliveryPiIds = new Set(
+    monthDeliveries.map((d) => d.purchase_invoice_id).filter(Boolean).map(String)
+  );
+  const deliveryInvNos = new Set(
+    monthDeliveries.map((d) => String(d.invoice_no || '').trim()).filter(Boolean)
+  );
+  const invoiceInboundMovements = [];
+  (Array.isArray(purchaseInvoices) ? purchaseInvoices : []).forEach((pi) => {
+    if (!pi) return;
+    const st = String(pi.status || '').toUpperCase();
+    if (st === 'REVERSED' || st === 'VOIDED' || st === 'DRAFT') return;
+    if (!(pi.invoice_date || pi.created_at || '').startsWith(validMonthKey)) return;
+    const pm = String(pi.posting_mode || '').toUpperCase();
+    if (pm && pm !== 'INVENTORY_STOCK') return;
+    if (pi.id && deliveryPiIds.has(String(pi.id))) return;
+    if (pi.invoice_no && deliveryInvNos.has(String(pi.invoice_no).trim())) return;
+    extractFuelMovementsFromInvoice(pi, itemsCatalog).forEach((mv) => {
+      invoiceInboundMovements.push(mv);
+    });
+  });
+
   const shifts = Array.isArray(shiftLogs) ? shiftLogs : [];
   const monthShifts = shifts.filter((s) => (s.date || s.shift_date || '').startsWith(validMonthKey));
+
+  // Với các tháng quá khứ CHƯA có Chốt ca M16 (monthShifts.length === 0): tổng hợp sản lượng xuất bán từ sales_invoices.items
+  const invoiceOutboundMovements = [];
+  if (monthShifts.length === 0) {
+    (Array.isArray(salesInvoices) ? salesInvoices : []).forEach((si) => {
+      if (!si) return;
+      const st = String(si.status || '').toUpperCase();
+      if (st === 'REVERSED' || st === 'VOIDED' || st === 'DRAFT') return;
+      if (!(si.invoice_date || si.created_at || '').startsWith(validMonthKey)) return;
+      extractFuelMovementsFromInvoice(si, itemsCatalog).forEach((mv) => {
+        invoiceOutboundMovements.push(mv);
+      });
+    });
+  }
+  const outboundSource =
+    monthShifts.length > 0 ? 'SHIFT_M16' : invoiceOutboundMovements.length > 0 ? 'SALES_INVOICES' : 'NONE';
   const mSupply = Array.isArray(internalSupplyLogs)
     ? internalSupplyLogs.filter((s) => (s.log_date || '').startsWith(validMonthKey))
     : [];
@@ -195,16 +240,22 @@ export function computeMonthlyCOGSUnified({
       (b) => normalizeFuelKey(b.fuel_type || b.item_code || b.fuel_code) === code
     );
 
+    const inInvoiceItems = invoiceInboundMovements.filter(
+      (mv) => normalizeFuelKey(mv.fuel_type || mv.item_code) === code
+    );
+
     const inQty =
-      inDeliveryItems.reduce((sum, d) => sum + Number(d.liters || 0), 0) +
-      inBatchItems.reduce((sum, b) => sum + Number(b.volume_liters || 0), 0);
+      inDeliveryItems.reduce((sum, d) => sum + Number(d.actual_liters ?? d.liters ?? 0), 0) +
+      inBatchItems.reduce((sum, b) => sum + Number(b.volume_liters || 0), 0) +
+      inInvoiceItems.reduce((sum, mv) => sum + Number(mv.liters || 0), 0);
 
     const inVal =
       inDeliveryItems.reduce((sum, d) => {
         const pre = d.amount ?? d.pre_tax_amount;
-        if (pre !== undefined && pre !== null) return sum + Number(pre);
+        const dLiters = Number(d.actual_liters ?? d.liters ?? 0);
+        if (pre !== undefined && pre !== null && Number(pre) > 0) return sum + Number(pre);
         if (d.unit_price !== undefined && d.unit_price !== null) {
-          return sum + Number(d.liters || 0) * Number(d.unit_price || 0);
+          return sum + dLiters * Number(d.unit_price || 0);
         }
         return sum;
       }, 0) +
@@ -215,7 +266,8 @@ export function computeMonthlyCOGSUnified({
           return sum + Number(b.volume_liters || 0) * Number(b.net_cost_per_liter || 0);
         }
         return sum;
-      }, 0);
+      }, 0) +
+      inInvoiceItems.reduce((sum, mv) => sum + Number(mv.amount || 0), 0);
 
     const totalQty = openQty + inQty;
     const totalVal = openVal + inVal;
@@ -247,6 +299,15 @@ export function computeMonthlyCOGSUnified({
         }
       });
     });
+
+    if (monthShifts.length === 0 && invoiceOutboundMovements.length > 0) {
+      invoiceOutboundMovements.forEach((mv) => {
+        if (normalizeFuelKey(mv.fuel_type || mv.item_code) === code) {
+          soldQty += Number(mv.liters || 0);
+        }
+      });
+      soldQty = Number(soldQty.toFixed(3));
+    }
 
     // Luồng Xuất bán + Hao hụt định mức TT43
     const matchedLossRule = (activeLossNorms || []).find((n) => normalizeFuelKey(n.fuel_code) === code);
@@ -398,6 +459,15 @@ export function computeMonthlyCOGSUnified({
       });
     });
 
+    if (monthShifts.length === 0 && invoiceOutboundMovements.length > 0) {
+      invoiceOutboundMovements.forEach((mv) => {
+        if (normalizeFuelKey(mv.fuel_type || mv.item_code) === code) {
+          soldQty += Number(mv.liters || 0);
+        }
+      });
+      soldQty = Number(soldQty.toFixed(3));
+    }
+
     const hasPositiveUnitCost = totalQty > 0 && totalVal > 0;
     if (soldQty > 0 && !hasPositiveUnitCost) {
       missingCostItems.push({
@@ -520,6 +590,9 @@ export function computeMonthlyCOGSUnified({
   return {
     success: true,
     monthKey: validMonthKey,
+    outboundSource,
+    inboundInvoiceLinesCount: invoiceInboundMovements.length,
+    outboundInvoiceLinesCount: invoiceOutboundMovements.length,
     lossVersionMeta,
     details: allDetails,
     fuelDetails: details,

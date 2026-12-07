@@ -6,6 +6,7 @@ import CurrencyInput from '../components/CurrencyInput';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import { getTodayVN, formatDateVN } from '../utils/vnDate';
 import { computePartnerBalances, getMonthDateRange } from '../utils/periodBalanceEngine';
+import { normalizeInvoiceLineItems, buildInvoiceItemSummary } from '../utils/invoiceItemNormalizer';
 import {
   Badge,
   Button,
@@ -94,31 +95,43 @@ export default function SalesHub({ setActiveTab }) {
     const seen = new Set();
     const list = [];
     combined.forEach((inv, idx) => {
+      const invStatus = String(inv.status || '').toUpperCase();
+      if (invStatus === 'REVERSED' || invStatus === 'VOIDED') return;
       const invNo = inv.invoice_no || inv.invoice_number || `HD-${idx + 1}`;
       const key = `${invNo}-${inv.invoice_date || ''}`;
       if (seen.has(key)) return;
       seen.add(key);
-      const total = Math.round(Number(inv.total_amount || inv.amount_after_vat || Number(inv.pre_tax_amount || 0) + Number(inv.vat_amount || 0)));
+      const subPlusEnv = Math.round(
+        Number(inv.subtotal_amount ?? inv.pre_tax_amount ?? inv.amount_before_vat ?? 0) + Number(inv.env_tax_amount || 0)
+      );
+      const vatAmt = Math.round(Number(inv.vat_amount || 0));
+      const total = Math.round(Number(inv.total_amount || inv.amount_after_vat || subPlusEnv + vatAmt));
       const paid = inv.payment_status === 'PAID' ? total : Math.round(Number(inv.paid_amount || 0));
       const buyer = inv.buyer_name || inv.customer_name || 'Khách lẻ từng lần bán';
-      const isB2B = !/khách lẻ|khách hàng lẻ/i.test(buyer);
+      const isB2B = Boolean(String(inv.buyer_tax_code || inv.tax_code || '').trim()) && !/khách lẻ|tổng hợp.*bán lẻ/i.test(buyer);
+      const lineItems = normalizeInvoiceLineItems(inv, {
+        fallbackDesc: inv.item_description || inv.fuel_name || 'Xăng dầu bán ra theo hóa đơn điện tử',
+        fallbackAmount: subPlusEnv || total,
+      });
+      const itemDesc = buildInvoiceItemSummary(lineItems, inv.item_description || inv.fuel_name || 'Xăng dầu bán ra theo hóa đơn điện tử');
       list.push({
         rowKey: `${inv.id || idx}-${invNo}`,
         sales_invoice_id: inv.id || null,
         invoice_date: (inv.invoice_date || '').slice(0, 10),
         invoice_no: invNo,
-        invoice_symbol: inv.invoice_symbol || inv.serial || '1C26THS',
+        invoice_symbol: inv.invoice_serial || inv.invoice_symbol || inv.serial || '',
         buyer_name: buyer,
         buyer_tax_code: inv.buyer_tax_code || inv.tax_code || '',
         partner_id: inv.customer_id || inv.buyer_tax_code || buyer,
-        item_desc: inv.item_description || inv.fuel_name || 'Xăng dầu bán ra theo hóa đơn điện tử',
-        quantity: Number(inv.quantity || inv.liters || 0),
-        unit_price: Number(inv.unit_price || 0),
-        pre_tax_amount: Math.round(Number(inv.pre_tax_amount || inv.amount_before_vat || 0)),
-        vat_amount: Math.round(Number(inv.vat_amount || 0)),
+        item_desc: itemDesc,
+        line_items: lineItems,
+        quantity: lineItems.reduce((s, l) => s + Number(l.raw_qty || 0), 0),
+        unit_price: lineItems[0]?.unit_price || 0,
+        pre_tax_amount: subPlusEnv || Math.max(0, total - vatAmt),
+        vat_amount: vatAmt,
         total_amount: total,
         paid_amount: Math.min(total, paid),
-        remaining_debt: isB2B ? Math.max(0, total - paid) : 0,
+        remaining_debt: Math.max(0, total - paid),
         isB2B,
         paid_voucher_no: inv.paid_voucher_no || '',
         station_code: inv.station_code || 'VP',
@@ -132,7 +145,8 @@ export default function SalesHub({ setActiveTab }) {
         return (
           (r.invoice_no || '').toLowerCase().includes(q) ||
           (r.buyer_name || '').toLowerCase().includes(q) ||
-          (r.buyer_tax_code || '').toLowerCase().includes(q)
+          (r.buyer_tax_code || '').toLowerCase().includes(q) ||
+          (r.item_desc || '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => (b.invoice_date || '').localeCompare(a.invoice_date || ''));
@@ -337,6 +351,28 @@ export default function SalesHub({ setActiveTab }) {
   };
 
   const openPrintPXK = (row) => {
+    const printItems =
+      Array.isArray(row.line_items) && row.line_items.length > 0
+        ? row.line_items.map((it) => ({
+            item_code: it.item_code || '',
+            item_name: it.item_name,
+            unit: it.unit || 'Lít',
+            doc_qty: it.doc_qty || 1,
+            actual_qty: it.actual_qty || it.doc_qty || 1,
+            unit_price: it.unit_price || 0,
+            amount: it.amount || 0,
+          }))
+        : [
+            {
+              item_name: row.item_desc,
+              unit: row.quantity > 0 ? 'Lít' : 'Lần',
+              doc_qty: row.quantity || 1,
+              actual_qty: row.quantity || 1,
+              unit_price: row.unit_price || row.pre_tax_amount || row.total_amount,
+              amount: row.pre_tax_amount || row.total_amount,
+            },
+          ];
+
     setPreviewDoc({
       voucherData: {
         voucher_no: `PXK-${String(row.invoice_no || '001').slice(-6)}`,
@@ -346,20 +382,11 @@ export default function SalesHub({ setActiveTab }) {
         partner_name: row.buyer_name,
         partner_tax_code: row.buyer_tax_code,
         reason: row.item_desc,
-        debit_account: row.isB2B ? '131' : '1111',
+        debit_account: '131',
         credit_account: '5111',
         amount: row.pre_tax_amount || row.total_amount,
-        source_ref_id: `HĐĐT ${row.invoice_symbol}/${row.invoice_no}`,
-        items: [
-          {
-            item_name: row.item_desc,
-            unit: row.quantity > 0 ? 'Lít' : 'Lần',
-            doc_qty: row.quantity || 1,
-            actual_qty: row.quantity || 1,
-            unit_price: row.unit_price || row.pre_tax_amount || row.total_amount,
-            amount: row.pre_tax_amount || row.total_amount,
-          },
-        ],
+        source_ref_id: `HĐĐT ${row.invoice_symbol ? `${row.invoice_symbol}/` : ''}${row.invoice_no}`,
+        items: printItems,
       },
     });
   };

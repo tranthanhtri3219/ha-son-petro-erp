@@ -6,6 +6,7 @@ import CurrencyInput from '../components/CurrencyInput';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import { getTodayVN, formatDateVN } from '../utils/vnDate';
 import { computePartnerBalances, getMonthDateRange } from '../utils/periodBalanceEngine';
+import { normalizeInvoiceLineItems, buildInvoiceItemSummary } from '../utils/invoiceItemNormalizer';
 import {
   Badge,
   Button,
@@ -77,29 +78,76 @@ export default function PurchasingHub({ setActiveTab }) {
 
   // Gộp danh sách chứng từ mua hàng (XML + PurchaseInvoices) kèm loại TK (1561 / 1562 / 64x) & trạng thái công nợ
   const purchaseRows = useMemo(() => {
+    const voucherDebitMap = new Map();
+    (allJournalEntries || []).forEach((je) => {
+      if (!je?.voucher_id) return;
+      const dr = String(je.debit_account || '').trim();
+      if (!dr || dr.startsWith('133')) return;
+      if (!voucherDebitMap.has(String(je.voucher_id))) {
+        voucherDebitMap.set(String(je.voucher_id), dr);
+      }
+    });
+
     const map = new Map();
     (purchaseInvoices || []).forEach((inv) => {
+      const invStatus = String(inv.status || '').toUpperCase();
+      if (invStatus === 'REVERSED' || invStatus === 'VOIDED') return;
       const invNo = inv.invoice_no || inv.invoice_number || String(inv.id);
-      const total = Math.round(Number(inv.total_amount || inv.pre_tax_amount + Number(inv.vat_amount || 0) || 0));
-      const isPaid = inv.payment_status === 'PAID_BANK' || inv.payment_status === 'PAID_CASH_VP' || inv.payment_status === 'PAID_CASH_STATION' || inv.payment_status === 'PAID';
+      const subPlusEnv = Math.round(
+        Number(inv.subtotal_amount ?? inv.pre_tax_amount ?? 0) + Number(inv.env_tax_amount || 0)
+      );
+      const vatAmt = Math.round(Number(inv.vat_amount || 0));
+      const total = Math.round(Number(inv.total_amount || subPlusEnv + vatAmt || 0));
+      const isPaid =
+        inv.payment_status === 'PAID_BANK' ||
+        inv.payment_status === 'PAID_CASH_VP' ||
+        inv.payment_status === 'PAID_CASH_STATION' ||
+        inv.payment_status === 'PAID';
       const paidAmt = isPaid ? total : Math.round(Number(inv.paid_amount || 0));
-      const targetAcc = inv.target_account || inv.debit_account || (inv.item_category === 'FREIGHT' ? '1562' : '1561');
+      const postingMode = String(inv.posting_mode || '').toUpperCase();
+      const targetAcc =
+        inv.target_account ||
+        inv.debit_account ||
+        (inv.voucher_id ? voucherDebitMap.get(String(inv.voucher_id)) : '') ||
+        (postingMode === 'SERVICE_EXPENSE'
+          ? '6427'
+          : postingMode === 'ASSET_OR_TOOL'
+            ? '211'
+            : inv.item_category === 'FREIGHT'
+              ? '1562'
+              : '1561');
+      const isStockMode = postingMode
+        ? postingMode === 'INVENTORY_STOCK'
+        : String(targetAcc).startsWith('156') || String(targetAcc).startsWith('152') || String(targetAcc).startsWith('153');
+
+      const lineItems = normalizeInvoiceLineItems(inv, {
+        fallbackDesc: inv.item_description || inv.note || 'Hàng hóa / Dịch vụ mua vào',
+        fallbackAmount: subPlusEnv || total,
+      });
+      const itemDesc = buildInvoiceItemSummary(lineItems, inv.item_description || inv.note || 'Hàng hóa / Dịch vụ mua vào');
+      const totalQty = lineItems.reduce((s, l) => s + Number(l.raw_qty || 0), 0);
+
       map.set(`PI-${inv.id}`, {
         rowKey: `PI-${inv.id}`,
         purchase_invoice_id: inv.id,
         source: 'HĐ Đầu vào',
         invoice_date: (inv.invoice_date || '').slice(0, 10),
         invoice_no: invNo,
-        invoice_symbol: inv.serial || inv.invoice_symbol || '',
+        invoice_symbol: inv.invoice_serial || inv.serial || inv.invoice_symbol || '',
         seller_name: inv.seller_name || 'Nhà cung cấp',
         seller_tax_code: inv.seller_tax_code || '',
-        partner_id: inv.partner_id || inv.seller_tax_code || inv.seller_name,
-        item_desc: inv.item_description || inv.note || 'Hàng hóa / Dịch vụ mua vào',
-        quantity: Number(inv.quantity || inv.liters || 0),
-        unit_price: Number(inv.unit_price || 0),
+        partner_id: inv.supplier_id || inv.partner_id || inv.seller_tax_code || inv.seller_name,
+        item_desc: itemDesc,
+        line_items: lineItems,
+        quantity: totalQty,
+        unit_price: lineItems[0]?.unit_price || 0,
+        posting_mode: postingMode || (isStockMode ? 'INVENTORY_STOCK' : 'SERVICE_EXPENSE'),
+        isStockMode,
         target_account: targetAcc,
-        pre_tax_amount: Math.round(Number(inv.pre_tax_amount || 0)),
-        vat_amount: Math.round(Number(inv.vat_amount || 0)),
+        vat_group: inv.vat_group || 1,
+        is_cit_deductible: inv.is_cit_deductible,
+        pre_tax_amount: subPlusEnv || Math.max(0, total - vatAmt),
+        vat_amount: vatAmt,
         total_amount: total,
         paid_amount: Math.min(total, paidAmt),
         remaining_debt: Math.max(0, total - paidAmt),
@@ -114,8 +162,14 @@ export default function PurchasingHub({ setActiveTab }) {
       const invNo = xml.invoice_number || xml.invoice_no || String(xml.id);
       const exists = Array.from(map.values()).some((r) => r.invoice_no === invNo);
       if (exists) return;
-      const total = Math.round(Number(xml.total_amount || Number(xml.pre_tax_amount || 0) + Number(xml.vat_amount || 0)));
+      const preTax = Math.round(Number(xml.pre_tax_amount || 0));
+      const total = Math.round(Number(xml.total_amount || preTax + Number(xml.vat_amount || 0)));
       const targetAcc = xml.target_account || '';
+      const isStockMode = !targetAcc || String(targetAcc).startsWith('156');
+      const lineItems = normalizeInvoiceLineItems(xml, {
+        fallbackDesc: xml.item_name || xml.description || 'Vật tư / Xăng dầu nhập XML',
+        fallbackAmount: preTax || total,
+      });
       map.set(`XML-${xml.id}`, {
         rowKey: `XML-${xml.id}`,
         purchase_invoice_id: null,
@@ -126,11 +180,14 @@ export default function PurchasingHub({ setActiveTab }) {
         seller_name: xml.seller_name || 'Nhà cung cấp XML',
         seller_tax_code: xml.seller_tax_code || '',
         partner_id: xml.seller_tax_code || xml.seller_name,
-        item_desc: xml.item_name || xml.description || 'Vật tư / Xăng dầu nhập XML',
-        quantity: Number(xml.quantity || xml.liters || 0),
-        unit_price: Number(xml.unit_price || 0),
+        item_desc: buildInvoiceItemSummary(lineItems, xml.item_name || xml.description || 'Vật tư / Xăng dầu nhập XML'),
+        line_items: lineItems,
+        quantity: lineItems.reduce((s, l) => s + Number(l.raw_qty || 0), 0),
+        unit_price: lineItems[0]?.unit_price || 0,
+        posting_mode: isStockMode ? 'INVENTORY_STOCK' : 'SERVICE_EXPENSE',
+        isStockMode,
         target_account: targetAcc,
-        pre_tax_amount: Math.round(Number(xml.pre_tax_amount || 0)),
+        pre_tax_amount: preTax,
         vat_amount: Math.round(Number(xml.vat_amount || 0)),
         total_amount: total,
         paid_amount: 0,
@@ -143,7 +200,7 @@ export default function PurchasingHub({ setActiveTab }) {
     });
 
     return Array.from(map.values()).sort((a, b) => (b.invoice_date || '').localeCompare(a.invoice_date || ''));
-  }, [purchaseInvoices, xmlInputInvoices]);
+  }, [purchaseInvoices, xmlInputInvoices, allJournalEntries]);
 
   const filteredPurchaseRows = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -390,6 +447,28 @@ export default function PurchasingHub({ setActiveTab }) {
   };
 
   const openPrintPNK = (row) => {
+    const printItems =
+      Array.isArray(row.line_items) && row.line_items.length > 0
+        ? row.line_items.map((it) => ({
+            item_code: it.item_code || '',
+            item_name: it.item_name,
+            unit: it.unit || 'Lít',
+            doc_qty: it.doc_qty || 1,
+            actual_qty: it.actual_qty || it.doc_qty || 1,
+            unit_price: it.unit_price || 0,
+            amount: it.amount || 0,
+          }))
+        : [
+            {
+              item_name: row.item_desc,
+              unit: row.quantity > 0 ? 'Lít' : 'Lô',
+              doc_qty: row.quantity || 1,
+              actual_qty: row.quantity || 1,
+              unit_price: row.unit_price || row.pre_tax_amount || row.total_amount,
+              amount: row.pre_tax_amount || row.total_amount,
+            },
+          ];
+
     setPreviewDoc({
       voucherData: {
         voucher_no: `PNK-${String(row.invoice_no || '001').slice(-6)}`,
@@ -402,17 +481,8 @@ export default function PurchasingHub({ setActiveTab }) {
         debit_account: row.target_account || '1561',
         credit_account: '331',
         amount: row.pre_tax_amount || row.total_amount,
-        source_ref_id: `HĐ ${row.invoice_symbol}/${row.invoice_no}`,
-        items: [
-          {
-            item_name: row.item_desc,
-            unit: row.quantity > 0 ? 'Lít' : 'Lô',
-            doc_qty: row.quantity || 1,
-            actual_qty: row.quantity || 1,
-            unit_price: row.unit_price || row.pre_tax_amount || row.total_amount,
-            amount: row.pre_tax_amount || row.total_amount,
-          },
-        ],
+        source_ref_id: `HĐ ${row.invoice_symbol ? `${row.invoice_symbol}/` : ''}${row.invoice_no}`,
+        items: printItems,
       },
     });
   };
@@ -739,14 +809,20 @@ export default function PurchasingHub({ setActiveTab }) {
                             Trả tiền hóa đơn này
                           </Button>
                         )}
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => openPrintPNK(r)}
-                        >
-                          In PNK
-                        </Button>
+                        {r.isStockMode ? (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => openPrintPNK(r)}
+                          >
+                            In PNK
+                          </Button>
+                        ) : (
+                          <span className="inline-block px-2 py-1 rounded text-[11px] font-medium bg-slate-100 text-slate-500">
+                            Chi phí / DV
+                          </span>
+                        )}
                       </td>
                     </tr>
                   ))}

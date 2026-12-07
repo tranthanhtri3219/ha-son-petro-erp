@@ -2,20 +2,30 @@ import React, { useState, useMemo } from 'react';
 import { useData } from '../contexts/DataContext';
 import { sameStationId } from '../services/stationInfrastructureService';
 import { getCurrentMonthVN } from '../utils/vnDate';
+import { STANDARD_FUELS } from '../utils/fuelMatcher';
+import { normalizeFuelKey } from '../utils/cogsEngine';
+import { extractFuelMovementsFromInvoice } from '../utils/invoiceItemNormalizer';
 import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import PrintWatermark from '../components/PrintWatermark';
 
 const FUEL_LABELS = {
-  RON95_III: 'Xăng RON 95 / E10',
+  RON95_III: 'Xăng E10 RON 95-III',
   E5_RON92: 'Xăng E5 RON 92-II',
-  DO_005S: 'Dầu DO 0.05S-II',
+  DO_005S: 'Dầu DO 0,05S-II',
+  DO_0001S: 'Dầu DO 0,001S-V',
 };
 
 export default function InventoryPnL({ setActiveTab }) {
   const {
     stations = [],
     tankLogs = [],
+    tankDeliveries = [],
     inventoryBatches = [],
+    purchaseInvoices = [],
+    salesInvoices = [],
+    shiftLogs = [],
+    openingBalances = {},
+    itemsCatalog = [],
     lubeInventory = [],
     internalSupplyLogs = [],
     currentRetailPrices = {},
@@ -127,6 +137,142 @@ export default function InventoryPnL({ setActiveTab }) {
     if (!periodMonth || periodMonth === 'ALL') return true;
     return String(rawDate || '').startsWith(periodMonth);
   };
+
+  // 3b. Sổ Kho Nhập - Xuất - Tồn (1561) theo từng mặt hàng xăng dầu từ Chứng từ thực tế (Nhập bồn + HĐ 1561 + M16/HĐĐT bán ra)
+  const fuelLedgerNxt = useMemo(() => {
+    const matchStation = (row) =>
+      stationFilter === 'ALL' ||
+      !row?.station_id ||
+      sameStationId(row.station_id, stationFilter);
+
+    const invOpen = Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : [];
+    const activeDeliveries = (Array.isArray(tankDeliveries) ? tankDeliveries : []).filter(
+      (d) => inSelectedPeriod(d.delivery_date || d.invoice_date || d.created_at) && matchStation(d)
+    );
+    const deliveryPiIds = new Set(activeDeliveries.map((d) => d.purchase_invoice_id).filter(Boolean).map(String));
+    const deliveryInvNos = new Set(activeDeliveries.map((d) => String(d.invoice_no || '').trim()).filter(Boolean));
+
+    const activePurchaseFuelMoves = [];
+    (Array.isArray(purchaseInvoices) ? purchaseInvoices : []).forEach((pi) => {
+      if (!pi) return;
+      const st = String(pi.status || '').toUpperCase();
+      if (st === 'REVERSED' || st === 'VOIDED' || st === 'DRAFT') return;
+      if (!inSelectedPeriod(pi.invoice_date || pi.created_at) || !matchStation(pi)) return;
+      const pm = String(pi.posting_mode || '').toUpperCase();
+      if (pm && pm !== 'INVENTORY_STOCK') return;
+      if (pi.id && deliveryPiIds.has(String(pi.id))) return;
+      if (pi.invoice_no && deliveryInvNos.has(String(pi.invoice_no).trim())) return;
+      extractFuelMovementsFromInvoice(pi, itemsCatalog).forEach((mv) => activePurchaseFuelMoves.push(mv));
+    });
+
+    const activeShifts = (Array.isArray(shiftLogs) ? shiftLogs : []).filter(
+      (s) => inSelectedPeriod(s.date || s.shift_date) && matchStation(s)
+    );
+
+    const activeSalesFuelMoves = [];
+    if (activeShifts.length === 0) {
+      (Array.isArray(salesInvoices) ? salesInvoices : []).forEach((si) => {
+        if (!si) return;
+        const st = String(si.status || '').toUpperCase();
+        if (st === 'REVERSED' || st === 'VOIDED' || st === 'DRAFT') return;
+        if (!inSelectedPeriod(si.invoice_date || si.created_at) || !matchStation(si)) return;
+        extractFuelMovementsFromInvoice(si, itemsCatalog).forEach((mv) => activeSalesFuelMoves.push(mv));
+      });
+    }
+
+    const fuelCodes = Object.keys(STANDARD_FUELS);
+    const rows = fuelCodes.map((code) => {
+      const openRows = invOpen.filter((i) => normalizeFuelKey(i.item_code || i.fuel_code) === code);
+      const openQty = openRows.reduce((s, i) => s + Number(i.opening_qty || 0), 0);
+      const openVal = openRows.reduce((s, i) => s + Number(i.opening_value || 0), 0);
+
+      const delivMatch = activeDeliveries.filter(
+        (d) => normalizeFuelKey(d.item_code || d.fuel_code || d.fuel_type) === code
+      );
+      const piMatch = activePurchaseFuelMoves.filter((mv) => normalizeFuelKey(mv.fuel_type) === code);
+
+      const inQty =
+        delivMatch.reduce((s, d) => s + Number(d.actual_liters ?? d.liters ?? 0), 0) +
+        piMatch.reduce((s, mv) => s + Number(mv.liters || 0), 0);
+      const inVal =
+        delivMatch.reduce((s, d) => {
+          const amt = Number(d.amount ?? d.pre_tax_amount ?? 0);
+          return s + (amt > 0 ? amt : Number(d.actual_liters ?? d.liters ?? 0) * Number(d.unit_price || 0));
+        }, 0) + piMatch.reduce((s, mv) => s + Number(mv.amount || 0), 0);
+
+      let outQty = 0;
+      let salesRev = 0;
+      if (activeShifts.length > 0) {
+        activeShifts.forEach((sh) => {
+          const readings = Array.isArray(sh.pumpReadings || sh.nozzle_readings || sh.readings)
+            ? sh.pumpReadings || sh.nozzle_readings || sh.readings
+            : [];
+          readings.forEach((pr) => {
+            if (normalizeFuelKey(pr.item_code || pr.fuel_type || pr.fuel_code) !== code) return;
+            if (pr.is_internal) return;
+            const q = Math.max(
+              0,
+              Number(
+                pr.sold_liters ??
+                  pr.total_liters ??
+                  pr.volume_liters ??
+                  Number(pr.closing_meter ?? pr.mech_close ?? 0) - Number(pr.opening_meter ?? pr.mech_open ?? 0)
+              )
+            );
+            outQty += q;
+            salesRev += Number(pr.revenue || pr.amount || 0);
+          });
+        });
+      } else {
+        activeSalesFuelMoves.forEach((mv) => {
+          if (normalizeFuelKey(mv.fuel_type) !== code) return;
+          outQty += Number(mv.liters || 0);
+          salesRev += Number(mv.amount || 0);
+        });
+      }
+
+      const availQty = openQty + inQty;
+      const availVal = openVal + inVal;
+      const bqgqCost = availQty > 0 && availVal > 0 ? availVal / availQty : 0;
+      const outCogs = bqgqCost > 0 ? Math.round(outQty * bqgqCost) : 0;
+      const closingQty = Number((availQty - outQty).toFixed(2));
+      const closingVal = bqgqCost > 0 ? Math.round(closingQty * bqgqCost) : 0;
+
+      return {
+        code,
+        name: STANDARD_FUELS[code]?.fuel_name || FUEL_LABELS[code] || code,
+        openQty,
+        openVal,
+        inQty,
+        inVal,
+        outQty: Number(outQty.toFixed(2)),
+        salesRev: Math.round(salesRev),
+        bqgqCost: Math.round(bqgqCost),
+        outCogs,
+        closingQty,
+        closingVal,
+        missingCostWarning: outQty > 0 && bqgqCost <= 0,
+      };
+    });
+
+    const outboundSourceLabel =
+      activeShifts.length > 0
+        ? 'Chốt ca M16'
+        : activeSalesFuelMoves.length > 0
+          ? 'Hóa đơn bán ra (HĐĐT)'
+          : 'Chưa phát sinh xuất';
+
+    return { rows, outboundSourceLabel };
+  }, [
+    openingBalances,
+    tankDeliveries,
+    purchaseInvoices,
+    salesInvoices,
+    shiftLogs,
+    itemsCatalog,
+    stationFilter,
+    periodMonth,
+  ]);
 
   // 4. Tổng chi phí văn phòng thực tế từ Sổ cái TT99 trong kỳ (0 số mặc định ảo)
   const totalOfficeCost = useMemo(() => {
@@ -743,10 +889,89 @@ export default function InventoryPnL({ setActiveTab }) {
             </div>
           </div>
 
+          {/* SỔ KHO 1561: TỔNG HỢP NHẬP - XUẤT - TỒN THEO MẶT HÀNG XĂNG DẦU (TỪ HÓA ĐƠN 1561 / NHẬP BỒN & M16 / HĐĐT BÁN RA) */}
+          <div className="bg-white border border-gray-100 rounded-xl overflow-hidden print:border print:border-gray-300">
+            <div className="px-6 py-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2 print:border-gray-300">
+              <div>
+                <h2 className="text-base font-bold text-gray-900">
+                  Sổ Kho Nhập – Xuất – Tồn Theo Mặt Hàng Xăng Dầu (TK 1561 • Giá Vốn BQGQ)
+                </h2>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Nguồn nhập: Nhập bồn &amp; HĐ Mua vào 1561 • Nguồn xuất:{' '}
+                  <strong className="text-[var(--teal)]">{fuelLedgerNxt.outboundSourceLabel}</strong> • Kỳ:{' '}
+                  <strong>{periodMonth === 'ALL' ? 'Cả năm' : periodMonth}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab?.('accounting_gl')}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--teal)] text-white hover:opacity-95 cursor-pointer print:hidden"
+              >
+                Chạy hạch toán Giá vốn BQGQ (632/1561) →
+              </button>
+            </div>
+
+            <div className="overflow-x-auto print:overflow-visible">
+              <table className="w-full text-left border-collapse text-sm print:text-xs">
+                <thead>
+                  <tr className="bg-gray-50 text-xs text-gray-500 uppercase border-b border-gray-100">
+                    <th className="px-5 py-3 font-medium">Mặt hàng xăng dầu</th>
+                    <th className="px-4 py-3 font-medium text-right tabular-nums">Đơn giá BQGQ</th>
+                    <th className="px-4 py-3 font-medium text-right tabular-nums">Tồn đầu kỳ</th>
+                    <th className="px-4 py-3 font-medium text-right tabular-nums">Nhập trong kỳ</th>
+                    <th className="px-4 py-3 font-medium text-right tabular-nums">Xuất bán</th>
+                    <th className="px-4 py-3 font-medium text-right tabular-nums">Tồn cuối sổ sách</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {fuelLedgerNxt.rows.map((r) => (
+                    <tr key={r.code} className="hover:bg-gray-50">
+                      <td className="px-5 py-3.5">
+                        <div className="font-bold text-gray-900">{r.name}</div>
+                        <div className="text-[11px] text-gray-500 font-mono">Mã: {r.code} • TK 1561</div>
+                      </td>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        {r.bqgqCost > 0 ? (
+                          <span className="font-semibold text-[var(--teal)]">{formatVND(r.bqgqCost)} đ/L</span>
+                        ) : r.missingCostWarning ? (
+                          <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded">
+                            Thiếu tồn đầu / nhập kho
+                          </span>
+                        ) : (
+                          <span className="text-gray-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        <div className="font-semibold">{formatLiters(r.openQty)} L</div>
+                        <div className="text-xs text-gray-400">{formatVND(r.openVal)} ₫</div>
+                      </td>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        <div className="font-semibold text-[var(--teal)]">+{formatLiters(r.inQty)} L</div>
+                        <div className="text-xs text-gray-400">{formatVND(r.inVal)} ₫</div>
+                      </td>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        <div className="font-semibold text-slate-900">-{formatLiters(r.outQty)} L</div>
+                        <div className="text-xs text-gray-500">
+                          {r.outCogs > 0 ? `GV: ${formatVND(r.outCogs)} ₫` : `DT: ${formatVND(r.salesRev)} ₫`}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        <div className={`font-bold ${r.closingQty < 0 ? 'text-rose-600' : 'text-green-700'}`}>
+                          {formatLiters(r.closingQty)} L
+                        </div>
+                        <div className="text-xs text-gray-600">{formatVND(r.closingVal)} ₫</div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <div className="bg-white border border-gray-100 rounded-xl overflow-hidden print: print:border print:border-gray-300 print:break-before-page">
             <div className="px-6 py-4 border-b border-gray-100 print:border-gray-300">
               <h2 className="text-base font-bold text-gray-900">
-                Bảng Tổng Hợp Xuất - Nhập - Tồn Xăng Dầu Thương Mại (Bình Quân Gia Quyền)
+                Bảng Đo Bồn Thực Tế &amp; Hao Hụt Theo Bồn Chứa (Đo Thước Barem)
               </h2>
             </div>
 

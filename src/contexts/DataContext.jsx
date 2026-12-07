@@ -2417,6 +2417,7 @@ export function DataProvider({ children }) {
       internalSupplyLogs,
       tankLogs,
       purchaseInvoices,
+      salesInvoices,
       itemsCatalog,
       xmlInputInvoices,
       systemConfig: safeSystemConfig,
@@ -3616,7 +3617,7 @@ export function DataProvider({ children }) {
         systemConfig: safeSystemConfig,
       });
     },
-    [openingBalances, tankDeliveries, inventoryBatches, shiftLogs, internalSupplyLogs, tankLogs, purchaseInvoices, itemsCatalog, xmlInputInvoices, safeSystemConfig]
+    [openingBalances, tankDeliveries, inventoryBatches, shiftLogs, internalSupplyLogs, tankLogs, purchaseInvoices, salesInvoices, itemsCatalog, xmlInputInvoices, safeSystemConfig]
   );
 
   // Tính & Hạch toán Giá vốn xuất kho BQGQ cuối kỳ tách rõ 3 luồng (idempotent & append-only)
