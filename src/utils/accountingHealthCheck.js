@@ -317,8 +317,8 @@ export function runAccountingHealthCheck(monthKey = '2026-11', snapshot = {}) {
       details,
       offendingDocs,
       fixGuide:
-        'Kiểm tra các Ca M16 trong kỳ hoặc đối chiếu lại Bảng kê M-Invoice trong mục Sổ sách & HĐĐT → HĐ Bán ra để tránh trùng/thiếu bút toán 5111.',
-      targetTab: 'MINVOICE_SYNC',
+        'Kiểm tra các Ca M16 trong kỳ hoặc đối chiếu lại hóa đơn bán ra trong mục Sổ sách & HĐĐT → Kho HĐĐT (Cổng thuế) để tránh trùng/thiếu bút toán 5111.',
+      targetTab: 'GDT_HUB',
       targetRoute: '/ledgers-tax',
     });
   }
@@ -576,8 +576,8 @@ export function runAccountingHealthCheck(monthKey = '2026-11', snapshot = {}) {
       details,
       offendingDocs,
       fixGuide:
-        'Mở tab Sổ sách & HĐĐT → HĐ Đầu vào, sửa trạng thái thanh toán sang Chuyển khoản Ngân hàng (1121) hoặc bỏ tick "Đủ ĐK khấu trừ thuế GTGT".',
-      targetTab: 'PURCHASE_INVOICES',
+        'Mở tab Sổ sách & HĐĐT → Kho HĐĐT (Cổng thuế) → HĐ Mua vào, kiểm tra phương thức thanh toán chuyển khoản (1121) hoặc phân nhóm thuế GTGT không khấu trừ.',
+      targetTab: 'GDT_HUB',
       targetRoute: '/ledgers-tax',
     });
   }

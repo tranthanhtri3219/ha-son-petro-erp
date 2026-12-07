@@ -123,6 +123,9 @@ export default function LedgersAndTax() {
       const pending = window.sessionStorage?.getItem('hsp_pending_ledger_subtab');
       if (pending) {
         window.sessionStorage.removeItem('hsp_pending_ledger_subtab');
+        if (pending === 'MINVOICE_SYNC' || pending === 'PURCHASE_INVOICES' || pending === 'BANK_RECONCILE') {
+          return 'GDT_HUB';
+        }
         return pending;
       }
     } catch (err) { /* ignore */ }
@@ -1545,13 +1548,33 @@ export default function LedgersAndTax() {
     const monthPurchases = (Array.isArray(purchaseInvoices) ? purchaseInvoices : []).filter((inv) =>
       isDateInTaxPeriod(inv.invoice_date)
     );
+    const monthGdtInbound = (Array.isArray(gdtInvoices) ? gdtInvoices : [])
+      .filter(
+        (inv) =>
+          String(inv?.direction || 'INBOUND').toUpperCase() === 'INBOUND' &&
+          isDateInTaxPeriod(inv.invoice_date) &&
+          !['CANCELLED', 'REPLACED'].includes(String(inv?.tct_status || 'ORIGINAL').toUpperCase()) &&
+          String(inv?.accounting_status || '').toUpperCase() !== 'IGNORED'
+      )
+      .map((inv) => {
+        const preTax = Number(inv.total_before_tax || 0) + Number(inv.env_tax_amount || 0);
+        const vatAmt = Number(inv.total_tax || 0);
+        const vatGroup = Number(inv.vat_group || 1);
+        return {
+          ...inv,
+          serial: inv.invoice_series || '',
+          pre_tax_amount: preTax > 0 ? preTax : Math.max(0, Number(inv.total_amount || 0) - vatAmt),
+          vat_amount: vatAmt,
+          vat_deductible: vatGroup !== 2 && vatGroup !== 5,
+        };
+      });
 
-    // Khử trùng lặp giữa Hóa đơn XML đầu vào và Hóa đơn Mua vào (P1-2)
+    // Khử trùng lặp giữa Hóa đơn XML đầu vào, Hóa đơn Mua vào và Kho HĐĐT (Single Source of Truth)
     const getInvoiceKey = (inv) => {
       if (inv.unique_key) return inv.unique_key;
-      const taxCode = inv.seller_tax_code || '';
-      const serial = inv.serial || inv.invoice_symbol || '';
-      const no = inv.invoice_no || inv.invoice_number || '';
+      const taxCode = String(inv.seller_tax_code || '').trim();
+      const serial = String(inv.serial || inv.invoice_symbol || inv.invoice_series || '').trim().toUpperCase();
+      const no = String(inv.invoice_no || inv.invoice_number || '').trim().replace(/^0+(?=\d)/, '');
       if (taxCode && no) return `${taxCode}_${serial}_${no}`;
       return inv.id || `${inv.invoice_date}_${inv.pre_tax_amount}`;
     };
@@ -1561,6 +1584,12 @@ export default function LedgersAndTax() {
       deduplicatedInvoicesMap.set(getInvoiceKey(inv), inv);
     });
     monthPurchases.forEach((inv) => {
+      const key = getInvoiceKey(inv);
+      if (!deduplicatedInvoicesMap.has(key)) {
+        deduplicatedInvoicesMap.set(key, inv);
+      }
+    });
+    monthGdtInbound.forEach((inv) => {
       const key = getInvoiceKey(inv);
       if (!deduplicatedInvoicesMap.has(key)) {
         deduplicatedInvoicesMap.set(key, inv);
@@ -1580,14 +1609,71 @@ export default function LedgersAndTax() {
       .filter((inv) => inv.vat_deductible !== false)
       .reduce((s, inv) => s + Number(inv.vat_amount || 0), 0);
 
-    // Hàng hóa, dịch vụ Bán ra trong kỳ (chuẩn hóa chỉ tiêu [26] đến [33])
-    const validSales = (Array.isArray(salesInvoices) ? salesInvoices : []).filter(
-      (inv) =>
-        isDateInTaxPeriod(inv.invoice_date) &&
-        inv.invoice_status !== 'CANCELLED' &&
-        inv.status !== 'CANCELLED' &&
-        inv.invoice_status !== 'REPLACED'
-    );
+    // Hàng hóa, dịch vụ Bán ra trong kỳ (hợp nhất salesInvoices + gdtInvoices OUTBOUND, khử trùng 100%)
+    const salesByKey = new Map();
+    const getSalesKey = (inv) => {
+      const serial = String(inv.serial || inv.invoice_serial || inv.invoice_series || '').trim().toUpperCase();
+      const no = String(inv.invoice_no || inv.invoice_number || '').trim().replace(/^0+(?=\d)/, '');
+      if (serial || no) return `${serial}_${no}`;
+      return inv.id || `${inv.invoice_date}_${inv.total_amount}`;
+    };
+
+    (Array.isArray(salesInvoices) ? salesInvoices : [])
+      .filter(
+        (inv) =>
+          isDateInTaxPeriod(inv.invoice_date) &&
+          inv.invoice_status !== 'CANCELLED' &&
+          inv.status !== 'CANCELLED' &&
+          inv.invoice_status !== 'REPLACED'
+      )
+      .forEach((inv) => {
+        salesByKey.set(getSalesKey(inv), inv);
+      });
+
+    (Array.isArray(gdtInvoices) ? gdtInvoices : [])
+      .filter(
+        (inv) =>
+          String(inv?.direction || '').toUpperCase() === 'OUTBOUND' &&
+          isDateInTaxPeriod(inv.invoice_date) &&
+          !['CANCELLED', 'REPLACED'].includes(String(inv?.tct_status || 'ORIGINAL').toUpperCase()) &&
+          String(inv?.accounting_status || '').toUpperCase() !== 'IGNORED'
+      )
+      .forEach((inv) => {
+        const key = getSalesKey(inv);
+        if (salesByKey.has(key)) return;
+        const vatAmt = Number(inv.total_tax || 0);
+        const totalAmt = Number(inv.total_amount || 0);
+        const rawPreTax = Number(inv.total_before_tax || 0) + Number(inv.env_tax_amount || 0);
+        const preTax = rawPreTax > 0 ? rawPreTax : Math.max(0, totalAmt - vatAmt);
+        const inferredRateNum = preTax > 0 && vatAmt > 0 ? Math.round((vatAmt / preTax) * 100) : 0;
+        const vatRateStr =
+          inferredRateNum === 8
+            ? '8%'
+            : inferredRateNum === 5
+            ? '5%'
+            : inferredRateNum === 10
+            ? '10%'
+            : vatAmt > 0
+            ? '10%'
+            : '0%';
+        const hasBuyerTax = Boolean(String(inv.buyer_tax_code || '').trim());
+        salesByKey.set(key, {
+          id: inv.id,
+          serial: inv.invoice_series || '',
+          invoice_no: inv.invoice_no || '',
+          invoice_date: inv.invoice_date,
+          buyer_name: inv.buyer_name || 'Khách lẻ',
+          buyer_tax_code: inv.buyer_tax_code || '',
+          total_pre_tax: preTax,
+          total_vat: vatAmt,
+          total_amount: totalAmt || preTax + vatAmt,
+          vat_rate: vatRateStr,
+          classification: hasBuyerTax ? 'B2B_CREDIT' : 'RETAIL',
+          invoice_status: 'SIGNED',
+        });
+      });
+
+    const validSales = Array.from(salesByKey.values());
 
     let box26 = 0; // HHDV không chịu thuế (KCT)
     let box27 = 0; // HHDV chịu thuế suất 0%
@@ -1735,6 +1821,7 @@ export default function LedgersAndTax() {
     xmlInputInvoices,
     purchaseInvoices,
     salesInvoices,
+    gdtInvoices,
     shiftLogs,
     allJournalEntries,
     vatBox22Override,
@@ -2962,12 +3049,6 @@ export default function LedgersAndTax() {
           { id: 'TAX_VAT', label: 'Thuế GTGT', icon: 'ph-bank' },
           { id: 'TAX_PIT_CIT', label: 'Thuế TNCN/TNDN', icon: 'ph-percent' },
           { id: 'PUMP_INVOICE_AUDIT', label: 'Đối soát vòi bơm', icon: 'ph-arrows-left-right' },
-          ...((!userProfile || userProfile.role_code === 'DIRECTOR' || userProfile.role_code === 'ACCOUNTANT')
-            ? [
-                { id: 'MINVOICE_SYNC', label: 'HĐ Bán ra', icon: 'ph-arrows-clockwise' },
-                { id: 'PURCHASE_INVOICES', label: 'HĐ Đầu vào', icon: 'ph-receipt' }
-              ]
-            : []),
         ].map((tab) => (
           <button
             key={tab.id}
@@ -4433,14 +4514,14 @@ export default function LedgersAndTax() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {salesInvoices.length === 0 ? (
+                  {vatReturnSummary.validSales.length === 0 ? (
                     <tr>
                       <td colSpan={9} className="p-6 text-center text-slate-400 italic">
-                        Chưa có dữ liệu hóa đơn bán ra. Vui lòng kéo từ Cổng M-Invoice tại Tab 9.
+                        Chưa có dữ liệu hóa đơn bán ra trong kỳ. Vui lòng đồng bộ hoặc nhập bảng kê tại tab Kho HĐĐT (Cổng thuế) → HĐ Bán ra.
                       </td>
                     </tr>
                   ) : (
-                    salesInvoices.map((inv) => (
+                    vatReturnSummary.validSales.map((inv) => (
                       <tr key={inv.id} className="hover:bg-slate-50/70">
                         <td className="p-3 font-mono font-bold text-slate-800 whitespace-nowrap">
                           {inv.serial}/{inv.invoice_no}
@@ -4815,679 +4896,6 @@ export default function LedgersAndTax() {
               </table>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* =====================================================================
-          TAB 9: ĐỒNG BỘ HĐĐT BÁN RA (M-INVOICE) & PHÂN LOẠI 3 TẦNG DOANH THU
-         ===================================================================== */}
-      {activeSubTab === 'MINVOICE_SYNC' && (
-        <div className="space-y-6">
-          {/* Banner thông báo */}
-          {minvoiceBanner && (
-            <div className="p-4 rounded-[var(--radius-lg)] bg-teal-50 border border-teal-200 text-xs font-semibold text-teal-900 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <i className="ph ph-check-circle text-teal-600 text-lg shrink-0"></i>
-                <span>{minvoiceBanner}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMinvoiceBanner('')}
-                className="text-teal-600 hover:text-teal-800 text-sm"
-              >
-                &times;
-              </button>
-            </div>
-          )}
-
-          {/* Nhắc thông minh nếu có hóa đơn bán ra từ Cổng thuế chưa hạch toán */}
-          {pendingGdtSalesInRange.length > 0 && (
-            <div className="p-4 rounded-[var(--radius-lg)] bg-[#E8F7F4] border border-teal-200 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <i className="ph ph-cloud-arrow-down text-teal-700 text-lg shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-bold text-teal-900">
-                    Đang có {pendingGdtSalesInRange.length} hóa đơn bán ra đã đồng bộ từ Cổng Thuế nhưng chưa hạch toán trong khoảng ngày đang xem
-                  </div>
-                  <div className="text-[11px] text-teal-800 mt-0.5">
-                    Hóa đơn sau khi đồng bộ từ Cổng Thuế nằm ở trạng thái chờ hạch toán. Sau khi bấm Hạch toán (1-chạm hoặc hàng loạt), hóa đơn sẽ tự động xuất hiện tại đây và cộng vào Tờ khai 01/GTGT.
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveSubTab('GDT_HUB')}
-                className="px-3.5 py-2 bg-[#0D9488] hover:bg-teal-700 text-white font-bold rounded-[var(--radius-md)] text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                <i className="ph ph-arrow-right" />
-                Mở Kho HĐĐT để Hạch toán
-              </button>
-            </div>
-          )}
-
-          {/* Thanh Công Cụ Lọc & Kéo Dữ Liệu */}
-          <div className="bg-white rounded-[var(--radius-lg)] p-5 border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)] space-y-4">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="flex flex-wrap items-center gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500  mb-1">Từ ngày</label>
-                  <input
-                    type="date"
-                    value={minvoiceFromDate}
-                    onChange={(e) => setMinvoiceFromDate(e.target.value)}
-                    className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-900 focus:bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500  mb-1">Đến ngày</label>
-                  <input
-                    type="date"
-                    value={minvoiceToDate}
-                    onChange={(e) => setMinvoiceToDate(e.target.value)}
-                    className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-900 focus:bg-white"
-                  />
-                </div>
-
-                {/* Chọn Ký hiệu hóa đơn (động theo dữ liệu thực tế, mặc định xem tất cả) */}
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500 mb-1">Ký hiệu lọc</label>
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedSerials([])}
-                      className={`px-2 py-1 rounded-lg text-xs font-bold transition-all border ${
-                        selectedSerials.length === 0
-                          ? 'bg-teal-700 text-white border-teal-700'
-                          : 'bg-white text-slate-500 border-slate-200 hover:text-slate-800'
-                      }`}
-                    >
-                      Tất cả ký hiệu
-                    </button>
-                    {availableSalesSerials.map((s) => {
-                      const isChecked = selectedSerials.includes(s.serial);
-                      return (
-                        <button
-                          key={s.serial}
-                          type="button"
-                          onClick={() => {
-                            setSelectedSerials((prev) =>
-                              isChecked ? prev.filter((x) => x !== s.serial) : [...prev, s.serial]
-                            );
-                          }}
-                          className={`px-2 py-1 rounded-lg text-xs font-mono font-bold transition-all border ${
-                            isChecked
-                              ? s.status === 'ACTIVE_EGAS'
-                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                                : s.status === 'ARCHIVED'
-                                ? 'bg-slate-100 text-slate-700 border-slate-300'
-                                : 'bg-amber-50 text-amber-800 border-amber-300'
-                              : 'bg-white text-slate-400 border-slate-200'
-                          }`}
-                        >
-                          {isChecked ? '✓ ' : '+ '}
-                          {s.serial}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Nút hành động kéo & Import */}
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200">
-                  {systemConfig?.mInvoiceConfig?.connectionMode === 'LIVE' ? '⚡ LIVE' : '🧪 SANDBOX'}
-                </span>
-
-                <button
-                  type="button"
-                  onClick={handlePullMInvoice}
-                  disabled={isPullingMinvoice}
-                  className="px-4 py-2 bg-[var(--teal)] hover:bg-[var(--teal)] text-white rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-2 transition-all disabled:opacity-50"
-                >
-                  <i className={`ph ${isPullingMinvoice ? 'ph-spinner animate-spin' : 'ph-cloud-arrow-down'} text-base`}></i>
-                  <span>{isPullingMinvoice ? 'Đang kéo...' : 'Kéo từ API M-Invoice'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => downloadMInvoiceTemplate(systemConfig?.companyLegal)}
-                  className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-1.5 transition-all"
-                  title="Tải file mẫu Excel Bảng kê hóa đơn bán ra khớp chuẩn parser M-Invoice"
-                >
-                  <i className="ph ph-download-simple text-base text-teal-600"></i>
-                  <span>Tải mẫu (.xlsx)</span>
-                </button>
-
-                <label className="px-4 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-2 cursor-pointer transition-all">
-                  <i className="ph ph-file-arrow-up text-base text-teal-600"></i>
-                  <span>Import Excel Bảng Kê</span>
-                  <input
-                    type="file"
-                    accept=".xlsx, .xls, .csv"
-                    onChange={handleImportMInvoiceExcel}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-            </div>
-          </div>
-
-          {/* 5 Thẻ Tổng Hợp KPI */}
-          {(() => {
-            const allInvs = activeDisplayInvoices;
-            const b2bInvs = allInvs.filter((i) => i.classification === 'B2B_CREDIT');
-            const compCashInvs = allInvs.filter((i) => i.classification === 'COMPANY_CASH');
-            const retailInvs = allInvs.filter((i) => i.classification === 'RETAIL');
-            const warnInvs = allInvs.filter(
-              (i) =>
-                i.invoice_status === 'CANCELLED' ||
-                i.invoice_status === 'ADJUSTED' ||
-                i.invoice_status === 'REPLACED' ||
-                i.invoice_status === 'ADJUSTMENT_DEC'
-            );
-
-            const isInactiveInv = (i) => i.invoice_status === 'CANCELLED' || i.invoice_status === 'REPLACED';
-
-            const totalAmount = allInvs.reduce((s, i) => s + (isInactiveInv(i) ? 0 : Number(i.total_amount || 0)), 0);
-            const b2bAmount = b2bInvs.reduce((s, i) => s + (isInactiveInv(i) ? 0 : Number(i.total_amount || 0)), 0);
-            const compCashAmount = compCashInvs.reduce((s, i) => s + (isInactiveInv(i) ? 0 : Number(i.total_amount || 0)), 0);
-            const retailAmount = retailInvs.reduce((s, i) => s + (isInactiveInv(i) ? 0 : Number(i.total_amount || 0)), 0);
-
-            return (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-                <div className="bg-white rounded-[var(--radius-lg)] p-4 border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)] space-y-1">
-                  <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-                    <span>Tổng Doanh Thu HĐ</span>
-                    <i className="ph ph-receipt text-[var(--teal)] text-base"></i>
-                  </div>
-                  <p className="text-xl font-bold text-slate-900 tabular-nums">{formatVND(totalAmount)} ₫</p>
-                  <p className="text-[11px] text-slate-500 font-medium">Tổng {allInvs.length} hóa đơn trong kỳ</p>
-                </div>
-
-                <div className="bg-white rounded-[var(--radius-lg)] p-4 border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)] space-y-1">
-                  <div className="flex items-center justify-between text-purple-600 text-xs font-medium">
-                    <span>Tầng 1: B2B Công Nợ</span>
-                    <i className="ph ph-buildings text-purple-600 text-base"></i>
-                  </div>
-                  <p className="text-xl font-bold text-purple-700 tabular-nums">{formatVND(b2bAmount)} ₫</p>
-                  <p className="text-[11px] text-purple-600 font-medium">{b2bInvs.length} HĐ • Nợ TK 131</p>
-                </div>
-
-                <div className="bg-white rounded-[var(--radius-lg)] p-4 border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)] space-y-1">
-                  <div className="flex items-center justify-between text-teal-600 text-xs font-medium">
-                    <span>Tầng 2: Cty Trả Ngay</span>
-                    <i className="ph ph-credit-card text-teal-600 text-base"></i>
-                  </div>
-                  <p className="text-xl font-bold text-teal-700 tabular-nums">{formatVND(compCashAmount)} ₫</p>
-                  <p className="text-[11px] text-teal-600 font-medium">{compCashInvs.length} HĐ • Vãng lai (131-KL)</p>
-                </div>
-
-                <div className="bg-white rounded-[var(--radius-lg)] p-4 border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)] space-y-1">
-                  <div className="flex items-center justify-between text-slate-600 text-xs font-medium">
-                    <span>Tầng 3: Khách Bán Lẻ</span>
-                    <i className="ph ph-gas-pump text-slate-600 text-base"></i>
-                  </div>
-                  <p className="text-xl font-bold text-slate-800 tabular-nums">{formatVND(retailAmount)} ₫</p>
-                  <p className="text-[11px] text-slate-500 font-medium">{retailInvs.length} HĐ • Bảng kê NĐ 70</p>
-                </div>
-
-                <div className="bg-white rounded-[var(--radius-lg)] p-4 border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)] space-y-1">
-                  <div className="flex items-center justify-between text-rose-600 text-xs font-medium">
-                    <span>Cảnh Báo & Hủy</span>
-                    <i className="ph ph-warning-octagon text-rose-600 text-base"></i>
-                  </div>
-                  <p className="text-xl font-bold text-rose-600 tabular-nums">{warnInvs.length} HĐ</p>
-                  <p className="text-[11px] text-rose-500 font-medium">Loại trừ khỏi doanh thu</p>
-                </div>
-              </div>
-            );
-          })()}
-
-          {/* Bảng Dữ Liệu Xem Trước & Phân Loại 3 Tầng */}
-          <div className="bg-white rounded-[var(--radius-lg)] border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)] overflow-hidden space-y-0">
-            {/* Thanh Tab phân loại nhanh */}
-            <div className="p-3 bg-slate-50/70 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                {[
-                  { key: 'ALL', label: 'Tất cả' },
-                  { key: 'B2B_CREDIT', label: 'Tầng 1: B2B Công nợ' },
-                  { key: 'COMPANY_CASH', label: 'Tầng 2: Cty Trả ngay' },
-                  { key: 'RETAIL', label: 'Tầng 3: Khách lẻ' },
-                  { key: 'WARNING', label: '⚠️ Cảnh báo / Đã hủy' },
-                ].map((f) => (
-                  <button
-                    key={f.key}
-                    type="button"
-                    onClick={() => setMinvoiceFilter(f.key)}
-                    className={`px-3 py-1.5 rounded-lg font-bold transition-all ${
-                      minvoiceFilter === f.key
-                        ? 'bg-white text-slate-900 font-bold border border-slate-200'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-
-              {/* Nút Hạch toán chính */}
-              <button
-                type="button"
-                onClick={handleSaveAndPostLedger}
-                className="px-4 py-2 bg-[var(--teal)] hover:bg-[var(--teal)] text-white rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-1.5 transition-all"
-              >
-                <i className="ph ph-lightning text-white"></i>
-                <span>Lưu & Hạch toán Doanh thu TT99</span>
-              </button>
-            </div>
-
-            {/* Bảng danh sách */}
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50/50 text-slate-500  text-[11px] font-semibold border-b border-slate-100">
-                    <th className="p-3.5">Ký Hiệu / Số HĐ</th>
-                    <th className="p-3.5">Ngày & Trạm</th>
-                    <th className="p-3.5">Khách Hàng & MST</th>
-                    <th className="p-3.5">Hàng Hóa & Loại</th>
-                    <th className="p-3.5 text-right">Doanh Thu Chưa Thuế</th>
-                    <th className="p-3.5 text-right">Thuế GTGT</th>
-                    <th className="p-3.5 text-right font-bold">Tổng Thanh Toán</th>
-                    <th className="p-3.5 text-center">Phân Tầng Doanh Thu</th>
-                    <th className="p-3.5 text-center">Trạng Thái HĐ</th>
-                    <th className="p-3.5 text-center">Ghi Sổ TT99</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {(() => {
-                    const filtered = activeDisplayInvoices.filter((inv) => {
-                      if (minvoiceFilter === 'B2B_CREDIT') return inv.classification === 'B2B_CREDIT';
-                      if (minvoiceFilter === 'COMPANY_CASH') return inv.classification === 'COMPANY_CASH';
-                      if (minvoiceFilter === 'RETAIL') return inv.classification === 'RETAIL';
-                      if (minvoiceFilter === 'WARNING')
-                        return (
-                          inv.invoice_status === 'CANCELLED' ||
-                          inv.invoice_status === 'ADJUSTED' ||
-                          inv.invoice_status === 'REPLACED' ||
-                          inv.invoice_status === 'ADJUSTMENT_DEC'
-                        );
-                      return true;
-                    });
-
-                    if (filtered.length === 0) {
-                      return (
-                        <tr>
-                          <td colSpan={10} className="p-8 text-center text-slate-400 italic">
-                            Không có hóa đơn nào phù hợp với bộ lọc hiện tại. Bấm "Kéo từ API M-Invoice" để tải dữ liệu.
-                          </td>
-                        </tr>
-                      );
-                    }
-
-                    return filtered.map((inv) => {
-                      const serialMapping = (systemConfig?.mInvoiceConfig?.serialMappings || []).find(
-                        (s) => s.serial === inv.serial
-                      );
-                      const isStandby = serialMapping?.status === 'STANDBY';
-                      const isArchived = serialMapping?.status === 'ARCHIVED';
-                      const isCancelled = inv.invoice_status === 'CANCELLED';
-                      const isReplaced = inv.invoice_status === 'REPLACED';
-                      const isReplacement = inv.invoice_status === 'REPLACEMENT';
-                      const isAdjInc = inv.invoice_status === 'ADJUSTMENT_INC';
-                      const isAdjDec = inv.invoice_status === 'ADJUSTMENT_DEC';
-                      const isInactive = isCancelled || isReplaced;
-                      const fuelLine = (inv.lines || [])[0] || {};
-
-                      return (
-                        <tr
-                          key={inv.id}
-                          className={`hover:bg-slate-50/70 transition-colors ${
-                            isInactive ? 'bg-rose-50/20 text-slate-400 line-through opacity-70' : ''
-                          }`}
-                        >
-                          <td className="p-3.5 whitespace-nowrap">
-                            <span className={`font-mono font-bold block ${isInactive ? 'text-slate-400 line-through' : 'text-slate-900'}`}>
-                              {inv.serial}/{inv.invoice_no}
-                            </span>
-                            {inv.ref_invoice_no && (
-                              <span className="text-[11px] text-purple-700 font-mono font-bold block">
-                                {isReplacement ? `Thay thế HĐ: ${inv.ref_invoice_no}` : `Đ/c cho HĐ: ${inv.ref_invoice_no}`}
-                              </span>
-                            )}
-                            {inv.unique_key && (
-                              <span className="text-[11px] text-slate-400 font-mono block">
-                                key: {inv.unique_key}
-                              </span>
-                            )}
-                          </td>
-
-                          <td className="p-3.5 whitespace-nowrap">
-                            <span className="font-mono font-medium text-slate-700 block">{inv.invoice_date}</span>
-                            <span className="text-[11px] text-slate-500 font-semibold block">
-                              {inv.station_code || 'HSP-CH01'}
-                            </span>
-                          </td>
-
-                          <td className="p-3.5 max-w-xs">
-                            <span className="font-medium text-slate-900 block truncate" title={inv.buyer_name}>
-                              {inv.buyer_name}
-                            </span>
-                            {inv.buyer_tax_code ? (
-                              <span className="font-mono text-[11px] font-bold text-[var(--teal)]">
-                                MST: {inv.buyer_tax_code}
-                              </span>
-                            ) : (
-                              <span className="text-[11px] text-slate-400 italic">Khách lẻ / Không MST</span>
-                            )}
-                          </td>
-
-                          <td className="p-3.5 whitespace-nowrap">
-                            <span className="font-medium text-slate-800 block">
-                              {fuelLine.item_name || 'Xăng dầu'}
-                            </span>
-                            <span
-                              className={`inline-block px-1.5 py-0.2 rounded text-[11px] font-bold ${
-                                fuelLine.is_fuel
-                                  ? 'bg-[var(--teal-soft)] text-[var(--teal)]'
-                                  : 'bg-amber-50 text-amber-700'
-                              }`}
-                            >
-                              {fuelLine.is_fuel ? '⛽ Xăng dầu' : '🛢️ Dầu nhớt / Khác'}
-                            </span>
-                          </td>
-
-                          <td className="p-3.5 text-right tabular-nums text-slate-800 font-medium whitespace-nowrap">
-                            {formatVND(inv.total_pre_tax)} ₫
-                          </td>
-
-                          <td className="p-3.5 text-right tabular-nums text-[var(--teal)] font-medium whitespace-nowrap">
-                            {formatVND(inv.total_vat)} ₫
-                          </td>
-
-                          <td className="p-3.5 text-right tabular-nums font-bold text-slate-900 whitespace-nowrap">
-                            {isAdjDec ? (
-                              <span className="text-amber-700 font-bold">-{formatVND(Math.abs(inv.total_amount))} ₫</span>
-                            ) : (
-                              <span>{formatVND(inv.total_amount)} ₫</span>
-                            )}
-                          </td>
-
-                          {/* Phân tầng Doanh thu & Thao tác Treo nợ */}
-                          <td className="p-3.5 text-center whitespace-nowrap">
-                            {inv.classification === 'B2B_CREDIT' ? (
-                              <span className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[11px] font-bold bg-purple-50 text-purple-700 border border-purple-200 inline-flex items-center gap-1">
-                                <i className="ph ph-buildings text-xs"></i>
-                                <span>B2B Công nợ (TK 131)</span>
-                              </span>
-                            ) : inv.classification === 'COMPANY_CASH' ? (
-                              <div className="inline-flex flex-col items-center gap-1">
-                                <span className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[11px] font-bold bg-teal-50 text-teal-700 border border-teal-200 inline-flex items-center gap-1">
-                                  <span>Cty Trả ngay (131-KL)</span>
-                                </span>
-                                {!inv.posted_to_ledger && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setTreoModalInvoice(inv)}
-                                    className="px-2 py-0.5 rounded text-[11px] font-bold bg-purple-100 hover:bg-purple-200 text-purple-800 transition-colors flex items-center gap-0.5"
-                                    title="Chuyển sang theo dõi công nợ B2B cho khách hàng này"
-                                  >
-                                    <i className="ph ph-arrow-fat-line-right text-xs"></i>
-                                    <span>Treo nợ B2B</span>
-                                  </button>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
-                                Khách lẻ (131-KL)
-                              </span>
-                            )}
-                          </td>
-
-                          {/* Trạng thái HĐ & Cảnh báo rủi ro */}
-                          <td className="p-3.5 text-center whitespace-nowrap">
-                            {isCancelled ? (
-                              <span className="px-2 py-1 rounded-md text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-300 block">
-                                ❌ ĐÃ HỦY (Loại khỏi DT)
-                              </span>
-                            ) : isReplaced ? (
-                              <span className="px-2 py-1 rounded-md text-[11px] font-bold bg-slate-100 text-slate-500 border border-slate-300 block line-through">
-                                ⚠️ ĐÃ THAY THẾ
-                              </span>
-                            ) : isReplacement ? (
-                              <span className="px-2 py-1 rounded-md text-[11px] font-bold bg-purple-50 text-purple-700 border border-purple-200 block">
-                                🔄 HĐ THAY THẾ
-                              </span>
-                            ) : isAdjInc ? (
-                              <span className="px-2 py-1 rounded-md text-[11px] font-bold bg-[var(--teal-soft)] text-[var(--teal)] border border-[var(--teal)]/30 block">
-                                📈 Đ/C TĂNG
-                              </span>
-                            ) : isAdjDec ? (
-                              <span className="px-2 py-1 rounded-md text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200 block">
-                                📉 Đ/C GIẢM
-                              </span>
-                            ) : (
-                              <span className="px-2 py-1 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 block">
-                                ✓ HĐ GỐC (ĐÃ KÝ)
-                              </span>
-                            )}
-                            {isStandby && (
-                              <span className="text-[11px] text-rose-600 font-bold block mt-1">
-                                ⚠️ Mã dự phòng!
-                              </span>
-                            )}
-                            {isArchived && (
-                              <span className="text-[11px] text-amber-600 font-bold block mt-1">
-                                ⚠️ Ký hiệu cũ 2025!
-                              </span>
-                            )}
-                          </td>
-
-                          {/* Trạng thái Ghi sổ TT99 */}
-                          <td className="p-3.5 text-center whitespace-nowrap">
-                            {inv.posted_to_ledger ? (
-                              <span className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-300 flex items-center justify-center gap-1">
-                                <i className="ph ph-check text-xs"></i>
-                                <span>Đã ghi sổ ({inv.journal_entry_id || 'TT99'})</span>
-                              </span>
-                            ) : (
-                              <span className="px-2.5 py-1 rounded-[var(--radius-sm)] text-[11px] font-semibold text-slate-500 bg-slate-100 border border-slate-200">
-                                Chưa ghi sổ
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    });
-                  })()}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Modal Treo Nợ B2B */}
-          {treoModalInvoice && (
-            <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-              <div className="bg-white rounded-[var(--radius-lg)] max-w-lg w-full p-5 border border-slate-100 space-y-4 animate-in fade-in zoom-in-95">
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <i className="ph ph-buildings text-purple-600 text-base"></i>
-                    <span>Treo Nợ B2B Cho Hóa Đơn Số {treoModalInvoice.invoice_no}</span>
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setTreoModalInvoice(null)}
-                    className="text-slate-400 hover:text-slate-600 text-lg"
-                  >
-                    &times;
-                  </button>
-                </div>
-
-                <div className="space-y-3 text-xs">
-                  <div className="p-3 bg-slate-50 rounded-[var(--radius-md)] space-y-1">
-                    <p className="text-slate-600">
-                      Khách hàng trên HĐ: <b>{treoModalInvoice.buyer_name}</b>
-                    </p>
-                    <p className="text-slate-600">
-                      MST: <b>{treoModalInvoice.buyer_tax_code || '(Chưa có MST)'}</b> • Tổng tiền: <b>{formatVND(treoModalInvoice.total_amount)} ₫</b>
-                    </p>
-                  </div>
-
-                  <div>
-                    <label className="block text-slate-700 font-bold mb-1">
-                      1. Chọn khách hàng B2B có sẵn trong danh mục công nợ:
-                    </label>
-                    <div className="space-y-1.5 max-h-48 overflow-y-auto border border-slate-200 rounded-[var(--radius-md)] p-2">
-                      {creditCustomers
-                        .filter((c) => !c.is_retail_pool)
-                        .map((c) => (
-                          <div
-                            key={c.id}
-                            onClick={() => handleToggleTreoNoB2B(treoModalInvoice.id, c.id)}
-                            className="p-2.5 rounded-lg hover:bg-purple-50 cursor-pointer flex items-center justify-between text-xs border border-transparent hover:border-purple-200 transition-colors"
-                          >
-                            <div>
-                              <p className="font-bold text-slate-900">{c.company_name}</p>
-                              <p className="text-slate-500 font-mono text-[11px]">
-                                Mã: {c.customer_code} • MST: {c.tax_code || '-'}
-                              </p>
-                            </div>
-                            <span className="text-[11px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded">
-                              Gán nợ &rarr;
-                            </span>
-                          </div>
-                        ))}
-                    </div>
-                  </div>
-
-                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-3">
-                    <span className="text-slate-500">Hoặc khách hàng chưa có trong hệ thống?</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setQuickCustForm({
-                          company_name: treoModalInvoice.buyer_name || '',
-                          tax_code: treoModalInvoice.buyer_tax_code || '',
-                          address: treoModalInvoice.buyer_address || 'TP. Hồ Chí Minh',
-                          credit_limit: 50000000,
-                          credit_limit_liters: 2000,
-                          payment_term_days: 15,
-                          station_id: treoModalInvoice.station_id || 1,
-                        });
-                        setShowQuickCustModal(true);
-                      }}
-                      className="px-3 py-1.5 bg-[var(--teal)] hover:bg-[var(--teal)] text-white rounded-lg font-bold flex items-center gap-1.5 text-xs"
-                    >
-                      <i className="ph ph-plus"></i>
-                      <span>+ Tạo nhanh khách B2B theo MST</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Modal Tạo Nhanh Khách B2B Theo MST */}
-          {showQuickCustModal && (
-            <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-              <div className="bg-white rounded-[var(--radius-lg)] max-w-lg w-full p-5 border border-slate-100 space-y-4 animate-in fade-in zoom-in-95">
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <i className="ph ph-user-plus text-[var(--teal)] text-base"></i>
-                    <span>Tạo Nhanh Khách Hàng B2B Mới Theo MST</span>
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setShowQuickCustModal(false)}
-                    className="text-slate-400 hover:text-slate-600 text-lg"
-                  >
-                    &times;
-                  </button>
-                </div>
-
-                <div className="space-y-3 text-xs">
-                  <div>
-                    <label className="block text-slate-600 font-medium mb-1">Tên Doanh Nghiệp (Khách Hàng B2B)</label>
-                    <input
-                      type="text"
-                      value={quickCustForm.company_name}
-                      onChange={(e) => setQuickCustForm({ ...quickCustForm, company_name: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-bold text-slate-900"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-slate-600 font-medium mb-1">Mã Số Thuế (MST)</label>
-                      <input
-                        type="text"
-                        value={quickCustForm.tax_code}
-                        onChange={(e) => setQuickCustForm({ ...quickCustForm, tax_code: e.target.value })}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono font-bold text-[var(--teal)]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-600 font-medium mb-1">Hạn Thanh Toán (Ngày)</label>
-                      <input
-                        type="number"
-                        value={quickCustForm.payment_term_days}
-                        onChange={(e) => setQuickCustForm({ ...quickCustForm, payment_term_days: Number(e.target.value) })}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg font-bold"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-slate-600 font-medium mb-1">Hạn Mức Tiền Nợ (VNĐ)</label>
-                      <CurrencyInput
-                        value={quickCustForm.credit_limit}
-                        onChange={(val) => setQuickCustForm({ ...quickCustForm, credit_limit: val })}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg font-bold"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-600 font-medium mb-1">Hạn Mức Lít (Lít)</label>
-                      <CurrencyInput
-                        allowDecimal
-                        maxDecimals={2}
-                        value={quickCustForm.credit_limit_liters}
-                        onChange={(val) => setQuickCustForm({ ...quickCustForm, credit_limit_liters: val })}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg font-bold"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-slate-600 font-medium mb-1">Địa Chỉ</label>
-                    <input
-                      type="text"
-                      value={quickCustForm.address}
-                      onChange={(e) => setQuickCustForm({ ...quickCustForm, address: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-800"
-                    />
-                  </div>
-
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowQuickCustModal(false)}
-                      className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-[var(--radius-md)] font-semibold"
-                    >
-                      Hủy bỏ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleQuickCreateB2BCustomer}
-                      className="px-4 py-2 bg-[var(--teal)] hover:bg-[var(--teal)] text-white rounded-[var(--radius-md)] font-bold"
-                    >
-                      Tạo & Gán Nợ Ngay
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       )}
 
@@ -6557,825 +5965,6 @@ export default function LedgersAndTax() {
                     </tr>
                   </tbody>
                 </table>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-            {/* =====================================================================
-          TAB 10: HÓA ĐƠN ĐẦU VÀO & CHI PHÍ MUA NGOÀI
-         ===================================================================== */}
-      {activeSubTab === 'PURCHASE_INVOICES' && (
-        <div className="space-y-6">
-          {/* Status & Notification Banner */}
-          {pinvActionBanner && (
-            <div className={`p-4 rounded-[var(--radius-lg)] text-xs font-bold flex items-center justify-between ${
-              pinvActionBanner.startsWith('error:')
-                ? 'bg-rose-50 border border-rose-200 text-rose-800'
-                : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
-            }`}>
-              <div className="flex items-center gap-2">
-                <i className={`ph ${pinvActionBanner.startsWith('error:') ? 'ph-warning-circle' : 'ph-check-circle'} text-base`}></i>
-                <span>{pinvActionBanner.replace('error:', '')}</span>
-              </div>
-              <button type="button" onClick={() => setPinvActionBanner('')}><i className="ph ph-x"></i></button>
-            </div>
-          )}
-
-          {/* Thông báo thông minh khi có hóa đơn mua vào từ Cổng Thuế đang chờ hạch toán */}
-          {pendingGdtPurchaseInPeriod.length > 0 && (
-            <div className="p-4 rounded-[var(--radius-lg)] bg-[#E8F7F4] border border-teal-200 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <i className="ph ph-cloud-arrow-down text-teal-700 text-lg shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-bold text-teal-900">
-                    Đang có {pendingGdtPurchaseInPeriod.length} hóa đơn mua vào kỳ {pinvMonth} đã đồng bộ từ Cổng Thuế nhưng chưa hạch toán
-                  </div>
-                  <div className="text-[11px] text-teal-800 mt-0.5">
-                    Tab này hiển thị các hóa đơn mua vào <b>đã hạch toán</b> (dùng để kê khai Tờ khai GTGT 01/GTGT & kiểm soát ngưỡng tiền mặt 5Tr). Hãy sang <b>Kho HĐĐT (Cổng thuế)</b> bấm <b>Hạch toán 1-chạm</b> hoặc <b>Hạch toán hàng loạt</b> để đẩy dữ liệu vào đây.
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveSubTab('GDT_HUB')}
-                className="px-3.5 py-2 bg-[#0D9488] hover:bg-teal-700 text-white font-bold rounded-[var(--radius-md)] text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                <i className="ph ph-arrow-right" />
-                Mở Kho HĐĐT để Hạch toán
-              </button>
-            </div>
-          )}
-
-          {/* Cảnh báo Rủi ro Thuế tự động nếu có hóa đơn tiền mặt >= 5.000.000đ */}
-          {pinvCashOverThresholdList.length > 0 && (
-            <div className="p-4 rounded-[var(--radius-lg)] bg-rose-50 border border-rose-300 text-rose-900 space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 font-bold text-sm text-rose-800">
-                  <i className="ph ph-shield-warning text-lg text-rose-600"></i>
-                  <span>CẢNH BÁO RỦI RO THUẾ: PHÁT HIỆN {pinvCashOverThresholdList.length} HÓA ĐƠN TIỀN MẶT &ge; {formatVND(nonCashThreshold)} ₫</span>
-                </div>
-                <span className="px-2.5 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-bold bg-rose-200 text-rose-900">
-                  Nghị định 181/2025/NĐ-CP
-                </span>
-              </div>
-              <p className="text-xs text-rose-800 leading-relaxed">
-                Theo quy định bắt buộc từ ngày <b>01/07/2025</b>, hóa đơn từng lần mua hàng hóa/dịch vụ từ <b>{formatVND(nonCashThreshold)} ₫</b> thanh toán bằng tiền mặt <b>KHÔNG đủ điều kiện khấu trừ thuế GTGT (1331)</b> và <b>bị loại trừ khỏi chi phí hợp lý khi quyết toán thuế TNDN (Chỉ tiêu B4)</b>.
-              </p>
-              <div className="flex items-center gap-2 pt-1 flex-wrap">
-                <span className="text-xs font-semibold text-rose-900">Khuyến nghị xử lý:</span>
-                <span className="text-xs bg-white/90 px-2.5 py-1 rounded-lg border border-rose-200 font-medium">
-                  Chuyển trạng thái sang "Chưa thanh toán (331)" hoặc lập Ủy nhiệm chi "Chuyển khoản (1121)"
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* Thanh Công Cụ & Bộ Lọc Nâng Cao */}
-          <div className="bg-white rounded-[var(--radius-lg)] p-5 border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)] space-y-4">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="flex flex-wrap items-center gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500  tracking-wider mb-1">Kỳ Tháng</label>
-                  <input
-                    type="month"
-                    value={pinvMonth}
-                    onChange={(e) => setPinvMonth(e.target.value)}
-                    className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-[var(--radius-md)] text-xs font-bold font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500  tracking-wider mb-1">Cửa Hàng / Trạm</label>
-                  <select
-                    value={pinvStation}
-                    onChange={(e) => setPinvStation(e.target.value)}
-                    className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-[var(--radius-md)] text-xs font-semibold"
-                  >
-                    <option value="ALL">Toàn công ty (Tất cả)</option>
-                    <option value="VP">Khối Văn Phòng</option>
-                    {stations.map((s) => (
-                      <option key={s.id} value={s.station_code}>
-                        {s.station_code} - {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500  tracking-wider mb-1">Loại Chi Phí</label>
-                  <select
-                    value={pinvExpenseType}
-                    onChange={(e) => setPinvExpenseType(e.target.value)}
-                    className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-[var(--radius-md)] text-xs font-semibold"
-                  >
-                    <option value="ALL">Tất cả loại chi phí</option>
-                    <option value="FUEL_INVENTORY">Nhiên liệu nhập kho (1561)</option>
-                    <option value="FREIGHT_1562">Cước vận chuyển xăng dầu (1562)</option>
-                    <option value="OPERATING_641">Chi phí Trạm bán lẻ (641)</option>
-                    <option value="ADMIN_642">Chi phí Văn phòng QLDN (642)</option>
-                    <option value="PREPAID_242">Chi phí Trả trước (242)</option>
-                    <option value="FIXED_ASSET_211">Tài sản Cố định (211)</option>
-                    <option value="TOOLS_153">Công cụ dụng cụ (153)</option>
-                    <option value="OTHER">Chi phí khác (811)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500  tracking-wider mb-1">Trạng Thái Thanh Toán</label>
-                  <select
-                    value={pinvPaymentStatus}
-                    onChange={(e) => setPinvPaymentStatus(e.target.value)}
-                    className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-[var(--radius-md)] text-xs font-semibold"
-                  >
-                    <option value="ALL">Tất cả trạng thái</option>
-                    <option value="UNPAID_331">Chưa thanh toán (Treo 331)</option>
-                    <option value="PAID_BANK">Đã thanh toán Chuyển khoản (1121)</option>
-                    <option value="PAID_CASH_VP">Đã chi Tiền mặt VP (1111)</option>
-                    <option value="PAID_CASH_STATION">Đã chi Tiền mặt Trạm (1111)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                {/* Nút Import XML Đầu Vào Hàng Loạt */}
-                <label className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors">
-                  <i className="ph ph-file-code text-teal-400"></i>
-                  <span>Import Hóa Đơn XML Mua Vào</span>
-                  <input
-                    type="file"
-                    multiple
-                    accept=".xml"
-                    onChange={handleMultiXmlUpload}
-                    className="hidden"
-                  />
-                </label>
-
-                {/* Nút Nhập Tay Hóa Đơn */}
-                <button
-                  type="button"
-                  onClick={() => handleOpenPinvModal()}
-                  className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-1.5 transition-colors"
-                >
-                  <i className="ph ph-plus-circle"></i>
-                  <span>+ Nhập Tay Hóa Đơn</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Ô tìm kiếm nhanh */}
-            <div className="pt-2">
-              <div className="relative">
-                <i className="ph ph-magnifying-glass absolute left-3 top-2.5 text-slate-400"></i>
-                <input
-                  type="text"
-                  placeholder="Tìm kiếm theo Tên nhà cung cấp, Mã số thuế, Số hóa đơn, Ký hiệu hoặc diễn giải..."
-                  value={pinvSearch}
-                  onChange={(e) => setPinvSearch(e.target.value)}
-                  className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-[var(--radius-md)] text-xs font-medium focus:bg-white transition-colors"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* 4 Thẻ Thống Kê Tổng Quan */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="p-4 bg-white rounded-[var(--radius-lg)] border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)]">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500">Tổng Tiền Hàng (Trước Thuế)</span>
-                <div className="w-8 h-8 rounded-[var(--radius-md)] bg-slate-50 flex items-center justify-center text-slate-700 font-bold text-sm">
-                  <i className="ph ph-shopping-cart"></i>
-                </div>
-              </div>
-              <div className="text-lg font-bold text-slate-900 font-mono mt-2">
-                {formatVND(pinvTotals.sumPreTax)} ₫
-              </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                {filteredPurchaseInvoices.length} hóa đơn trong kỳ
-              </div>
-            </div>
-
-            <div className="p-4 bg-white rounded-[var(--radius-lg)] border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)]">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500">Tổng Thuế GTGT Đầu Vào</span>
-                <div className="w-8 h-8 rounded-[var(--radius-md)] bg-teal-50 flex items-center justify-center text-teal-700 font-bold text-sm">
-                  <i className="ph ph-receipt"></i>
-                </div>
-              </div>
-              <div className="text-lg font-bold text-teal-700 font-mono mt-2">
-                {formatVND(pinvTotals.sumVat)} ₫
-              </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                Khai báo trên Tờ khai 01/GTGT
-              </div>
-            </div>
-
-            <div className="p-4 bg-white rounded-[var(--radius-lg)] border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)]">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500">Thuế GTGT Đủ ĐK Khấu Trừ</span>
-                <div className="w-8 h-8 rounded-[var(--radius-md)] bg-emerald-50 flex items-center justify-center text-emerald-700 font-bold text-sm">
-                  <i className="ph ph-check-fat"></i>
-                </div>
-              </div>
-              <div className="text-lg font-bold text-emerald-700 font-mono mt-2">
-                {formatVND(pinvTotals.sumDeductibleVat)} ₫
-              </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                Hạch toán vào TK 1331
-              </div>
-            </div>
-
-            <div className="p-4 bg-white rounded-[var(--radius-lg)] border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)]">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500">Rủi Ro Tiền Mặt &ge; 5Tr</span>
-                <div className="w-8 h-8 rounded-[var(--radius-md)] bg-rose-50 flex items-center justify-center text-rose-700 font-bold text-sm">
-                  <i className="ph ph-warning"></i>
-                </div>
-              </div>
-              <div className="text-lg font-bold text-rose-700 font-mono mt-2">
-                {pinvCashOverThresholdList.length} <span className="text-xs font-normal text-slate-500">hóa đơn</span>
-              </div>
-              <div className="text-[11px] text-rose-600 font-semibold mt-0.5">
-                {pinvCashOverThresholdList.length > 0 ? 'Cần chuyển khoản để khấu trừ' : '✓ 100% an toàn thuế'}
-              </div>
-            </div>
-          </div>
-
-          {/* Bảng Danh Sách Hóa Đơn Đầu Vào */}
-          <div className="bg-white rounded-[var(--radius-lg)] border border-slate-100-[0_2px_12px_-3px_rgba(15,23,42,0.04)] overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <i className="ph ph-receipt text-teal-600"></i>
-                <span>Danh Sách Hóa Đơn Mua Hàng & Chi Phí Mua Ngoài ({filteredPurchaseInvoices.length})</span>
-              </h3>
-              <div className="text-xs text-slate-500">
-                Hiển thị chuẩn TT 99/2025 & Liên thông Kho Chứng Từ
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50 text-slate-600  font-semibold border-b border-slate-200">
-                    <th className="px-3 py-3">Ngày HĐ</th>
-                    <th className="px-3 py-3">Ký Hiệu / Số HĐ</th>
-                    <th className="px-3 py-3">Đơn Vị Bán (Nhà Cung Cấp)</th>
-                    <th className="px-3 py-3">Loại CP & TK Nợ</th>
-                    <th className="px-3 py-3 text-right">Tiền Chưa Thuế</th>
-                    <th className="px-3 py-3 text-right">Thuế GTGT</th>
-                    <th className="px-3 py-3 text-right">Tổng Thanh Toán</th>
-                    <th className="px-3 py-3">Thanh Toán (TK Có)</th>
-                    <th className="px-3 py-3 text-center">Trạng Thái</th>
-                    <th className="px-3 py-3 text-center">Thao Tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredPurchaseInvoices.length === 0 ? (
-                    <tr>
-                      <td colSpan={10} className="py-12 text-center text-slate-400">
-                        <div className="flex flex-col items-center justify-center gap-2">
-                          <i className="ph ph-receipt text-3xl text-slate-300"></i>
-                          <span className="font-semibold text-slate-600">Chưa có hóa đơn mua vào đã hạch toán trong kỳ {pinvMonth}</span>
-                          <span className="text-xs text-slate-400">
-                            Hãy hạch toán hóa đơn từ tab "Kho HĐĐT (Cổng thuế)" hoặc bấm "Import Hóa Đơn XML Mua Vào" / "+ Nhập Tay Hóa Đơn" bên trên.
-                          </span>
-                        </div>
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredPurchaseInvoices.map((inv) => {
-                      const isCashOver = Number(inv.total_amount || 0) >= nonCashThreshold && (inv.payment_status === 'PAID_CASH_VP' || inv.payment_status === 'PAID_CASH_STATION');
-                      return (
-                        <tr key={inv.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="px-3 py-2.5 font-mono whitespace-nowrap">{inv.invoice_date}</td>
-                          <td className="px-3 py-2.5 font-mono font-bold whitespace-nowrap">
-                            <div className="text-teal-700">{inv.serial}</div>
-                            <div className="text-slate-900">{inv.invoice_no}</div>
-                          </td>
-                          <td className="px-3 py-2.5 max-w-[220px]">
-                            <div className="font-bold text-slate-900 truncate" title={inv.seller_name}>{inv.seller_name}</div>
-                            <div className="font-mono text-slate-500 text-[11px]">MST: {inv.seller_tax_code}</div>
-                          </td>
-                          <td className="px-3 py-2.5">
-                            <span className="px-2 py-0.5 rounded font-bold text-[11px] bg-slate-100 text-slate-800">
-                              TK {inv.debit_account || '641'}
-                            </span>
-                            <div className="text-slate-500 text-[11px] truncate max-w-[150px]" title={inv.description}>
-                              {inv.description}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5 text-right tabular-nums font-mono font-semibold text-slate-900">
-                            {formatVND(inv.pre_tax_amount)} ₫
-                          </td>
-                          <td className="px-3 py-2.5 text-right tabular-nums font-mono">
-                            <div className="font-bold text-teal-700">{formatVND(inv.vat_amount)} ₫</div>
-                            <div className="text-[11px]">
-                              {inv.vat_deductible ? (
-                                <span className="text-emerald-700 font-bold">Khấu trừ ({inv.vat_rate}%)</span>
-                              ) : (
-                                <span className="text-rose-600 font-bold">K.Khấu trừ</span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5 text-right tabular-nums font-mono font-bold text-slate-900">
-                            <div>{formatVND(inv.total_amount)} ₫</div>
-                            {isCashOver && (
-                              <span className="px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 text-[11px] font-bold block mt-0.5">
-                                Tiền mặt &ge; 5tr!
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5">
-                            <div className="text-[11px] font-bold text-slate-800">
-                              {inv.payment_status === 'UNPAID_331' ? 'Treo nợ 331' : inv.payment_status === 'PAID_BANK' ? 'Chuyển khoản NH' : 'Tiền mặt'}
-                            </div>
-                            <div className="text-[11px] font-mono text-slate-500">
-                              Có TK {inv.payment_account || '331'}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5 text-center whitespace-nowrap">
-                            {inv.doc_status === 'POSTED' ? (
-                              <div>
-                                <span className="px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                  ✓ Đã ghi sổ TT99
-                                </span>
-                                {inv.voucher_no && (
-                                  <div className="text-[11px] font-mono text-teal-700 font-bold mt-0.5">
-                                    {inv.voucher_no}
-                                  </div>
-                                )}
-                                {inv.synced_tank_delivery && (
-                                  <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-[var(--teal-soft)] text-[var(--teal)] border border-[var(--teal)]/30 block mt-1">
-                                    ✓ Đã đồng bộ Kho & Sổ 1561
-                                  </span>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                                Dự thảo (Chưa ghi sổ)
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-center whitespace-nowrap">
-                            <div className="flex items-center justify-center gap-1.5">
-                              {inv.doc_status === 'POSTED' ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => setPreviewVoucherNo(inv.voucher_no)}
-                                    className="px-2 py-1 bg-teal-50 hover:bg-teal-100 text-teal-700 rounded-lg text-[11px] font-bold transition-colors"
-                                    title="Xem & In Chứng từ gốc A4"
-                                  >
-                                    Xem Phiếu
-                                  </button>
-                                  {(() => {
-                                    const isFa = inv.expense_type === 'FIXED_ASSET_211' || inv.debit_account === '211';
-                                    const isPrepaid = inv.expense_type === 'PREPAID_242' || inv.debit_account === '242';
-                                    if (!isFa && !isPrepaid) return null;
-                                    const isLinked = isFa
-                                      ? (fixedAssets || []).some((a) => a.source_invoice_id === inv.id || a.source_invoice_id === inv.invoice_no)
-                                      : (prepaidTools || []).some((c) => c.source_invoice_id === inv.id || c.source_invoice_id === inv.invoice_no);
-                                    if (isLinked) {
-                                      return (
-                                        <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                          ✓ Sổ {isFa ? 'TSCĐ' : '242'}
-                                        </span>
-                                      );
-                                    }
-                                    return (
-                                      <button
-                                        type="button"
-                                        onClick={async () => {
-                                          const payload = {
-                                            name: inv.description || inv.seller_name,
-                                            station_id: inv.station_code || 'HSP-CH01',
-                                            start_date: inv.invoice_date || getTodayVN(),
-                                            original_cost: Number(inv.pre_tax_amount || 0),
-                                            source_invoice_id: inv.invoice_no || String(inv.id),
-                                            useful_months: isFa ? 60 : 12,
-                                            expense_account: inv.station_code === 'VP' ? '642' : '641',
-                                          };
-                                          if (isFa) {
-                                            await addFixedAsset(payload);
-                                            setPinvActionBanner(`✓ Đã ghi tăng vào Sổ Tài sản Cố định (TK 211) từ hóa đơn ${inv.invoice_no}!`);
-                                          } else {
-                                            await addPrepaidTool(payload);
-                                            setPinvActionBanner(`✓ Đã ghi tăng vào Sổ Chi phí Trả trước & CCDC (TK 242) từ hóa đơn ${inv.invoice_no}!`);
-                                          }
-                                          setTimeout(() => setPinvActionBanner(''), 6000);
-                                        }}
-                                        className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-[11px] font-bold border border-amber-200 flex items-center gap-1 transition-colors"
-                                        title="Ghi tăng ngay vào Sổ TSCĐ/242"
-                                      >
-                                        <i className="ph ph-plus-circle"></i> Sổ {isFa ? 'TSCĐ' : '242'}
-                                      </button>
-                                    );
-                                  })()}
-                                  {!isPeriodLocked(inv.invoice_date) && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setUnlockingPinvId(inv.id);
-                                        setUnlockPinvReason('');
-                                        setShowUnlockPinvModal(true);
-                                      }}
-                                      className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold transition-colors"
-                                      title="Mở khóa để chỉnh sửa lại thông tin"
-                                    >
-                                      Mở Khóa
-                                    </button>
-                                  )}
-                                </>
-                              ) : (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => handlePostPinv(inv.id)}
-                                    className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-[11px] font-bold transition-colors"
-                                    title="Hạch toán ghi sổ TT99 & Tạo chứng từ vào Kho"
-                                  >
-                                    Ghi Sổ TT99
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenPinvModal(inv)}
-                                    className="p-1 text-slate-500 hover:text-slate-800 rounded-lg hover:bg-slate-100"
-                                    title="Chỉnh sửa hóa đơn"
-                                  >
-                                    <i className="ph ph-pencil-simple text-sm"></i>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeletePinv(inv.id)}
-                                    className="p-1 text-rose-500 hover:text-rose-800 rounded-lg hover:bg-rose-50"
-                                    title="Xóa hóa đơn"
-                                  >
-                                    <i className="ph ph-trash text-sm"></i>
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Modal Nhập / Chỉnh Sửa Hóa Đơn Mua Vào */}
-          {showPinvModal && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto">
-              <div className="bg-white rounded-[var(--radius-lg)] max-w-2xl w-full p-6 border border-slate-100 space-y-4 my-8">
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                  <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                    <i className="ph ph-file-plus text-teal-600"></i>
-                    <span>{editingPinv ? 'Chỉnh Sửa Hóa Đơn Đầu Vào' : 'Nhập Hóa Đơn / Chi Phí Mua Ngoài Mới'}</span>
-                  </h3>
-                  <button type="button" onClick={() => setShowPinvModal(false)} className="text-slate-400 hover:text-slate-700">
-                    <i className="ph ph-x text-lg"></i>
-                  </button>
-                </div>
-
-                {/* Form fields */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Ký Hiệu Mẫu Số</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="VD: 1C26TPL"
-                      value={pinvForm.serial}
-                      onChange={(e) => setPinvForm({ ...pinvForm, serial: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-mono font-bold"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Số Hóa Đơn (7 chữ số)</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="VD: 0012540"
-                      value={pinvForm.invoice_no}
-                      onChange={(e) => setPinvForm({ ...pinvForm, invoice_no: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-mono font-bold"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Ngày Hóa Đơn</label>
-                    <input
-                      type="date"
-                      required
-                      value={pinvForm.invoice_date}
-                      onChange={(e) => setPinvForm({ ...pinvForm, invoice_date: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-semibold"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block font-semibold text-slate-600 mb-1">Tên Đơn Vị Bán (Nhà Cung Cấp)</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="VD: TỔNG CÔNG TY DẦU VIỆT NAM (PVOIL)..."
-                      value={pinvForm.seller_name}
-                      onChange={(e) => setPinvForm({ ...pinvForm, seller_name: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-bold"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Mã Số Thuế Người Bán</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="VD: 0300555450"
-                      value={pinvForm.seller_tax_code}
-                      onChange={(e) => setPinvForm({ ...pinvForm, seller_tax_code: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-mono font-bold"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block font-semibold text-slate-600 mb-1">Địa Chỉ Người Bán</label>
-                    <input
-                      type="text"
-                      placeholder="Địa chỉ trụ sở ghi trên hóa đơn..."
-                      value={pinvForm.seller_address}
-                      onChange={(e) => setPinvForm({ ...pinvForm, seller_address: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Thuộc Cửa Hàng / Trạm</label>
-                    <select
-                      value={pinvForm.station_code}
-                      onChange={(e) => setPinvForm({ ...pinvForm, station_code: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-semibold"
-                    >
-                      <option value="VP">Khối Văn Phòng</option>
-                      {stations.map((s) => (
-                        <option key={s.id} value={s.station_code}>{s.station_code}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Phân Loại Chi Phí</label>
-                    <select
-                      value={pinvForm.expense_type}
-                      onChange={(e) => {
-                        const type = e.target.value;
-                        const defaultAcc = type === 'FUEL_INVENTORY' ? '1561' : type === 'FREIGHT_1562' ? '1562' : type === 'OPERATING_641' ? '641' : type === 'ADMIN_642' ? '642' : type === 'PREPAID_242' ? '242' : type === 'FIXED_ASSET_211' ? '211' : type === 'TOOLS_153' ? '153' : '811';
-                        setPinvForm({ ...pinvForm, expense_type: type, debit_account: defaultAcc });
-                      }}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-semibold"
-                    >
-                      <option value="OPERATING_641">Chi phí Trạm bán lẻ (641)</option>
-                      <option value="ADMIN_642">Chi phí Quản lý VP (642)</option>
-                      <option value="FUEL_INVENTORY">Nhiên liệu nhập kho (1561)</option>
-                      <option value="FREIGHT_1562">Cước vận chuyển xăng dầu (1562)</option>
-                      <option value="PREPAID_242">Chi phí Trả trước (242)</option>
-                      <option value="FIXED_ASSET_211">Tài sản Cố định (211)</option>
-                      <option value="TOOLS_153">Công cụ dụng cụ (153)</option>
-                      <option value="OTHER">Chi phí khác (811)</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Tài Khoản Nợ</label>
-                    <select
-                      value={pinvForm.debit_account}
-                      onChange={(e) => setPinvForm({ ...pinvForm, debit_account: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-mono font-bold text-teal-700"
-                    >
-                      {TT99_CHART_OF_ACCOUNTS.map((a) => (
-                        <option key={a.code} value={a.code}>TK {a.code} - {a.name}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="sm:col-span-3">
-                    <label className="block font-semibold text-slate-600 mb-1">Diễn Giải Hàng Hóa / Dịch Vụ</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="VD: Tiền điện thắp sáng và vận hành trụ bơm kỳ T11/2026..."
-                      value={pinvForm.description}
-                      onChange={(e) => setPinvForm({ ...pinvForm, description: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-medium"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Tiền Chưa Thuế (VNĐ)</label>
-                    <CurrencyInput
-                      min={0}
-                      required
-                      value={pinvForm.pre_tax_amount}
-                      onChange={(pre) => {
-                        const vat = Math.round(pre * (pinvForm.vat_rate / 100));
-                        setPinvForm({ ...pinvForm, pre_tax_amount: pre, vat_amount: vat, total_amount: pre + vat });
-                      }}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-mono font-bold"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Thuế Suất GTGT</label>
-                    <select
-                      value={pinvForm.vat_rate}
-                      onChange={(e) => {
-                        const rate = Number(e.target.value || 0);
-                        const vat = Math.round(Number(pinvForm.pre_tax_amount || 0) * (rate / 100));
-                        setPinvForm({ ...pinvForm, vat_rate: rate, vat_amount: vat, total_amount: Number(pinvForm.pre_tax_amount || 0) + vat });
-                      }}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-bold"
-                    >
-                      <option value={10}>Thuế suất 10% (Chuẩn)</option>
-                      <option value={8}>Thuế suất 8% (Giảm 2%)</option>
-                      <option value={0}>Thuế suất 0% / Miễn thuế</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Tổng Thanh Toán (VNĐ)</label>
-                    <input
-                      type="text"
-                      readOnly
-                      value={`${formatVND(pinvForm.total_amount)} ₫`}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-[var(--radius-md)] font-mono font-bold text-slate-900 text-right"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Phương Thức Thanh Toán</label>
-                    <select
-                      value={pinvForm.payment_status}
-                      onChange={(e) => {
-                        const pStatus = e.target.value;
-                        const pAcc = pStatus === 'PAID_BANK' ? '1121.VCB' : pStatus.startsWith('PAID_CASH') ? '1111-VP' : '331';
-                        setPinvForm({ ...pinvForm, payment_status: pStatus, payment_account: pAcc });
-                      }}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-bold"
-                    >
-                      <option value="UNPAID_331">Chưa thanh toán (Treo công nợ 331)</option>
-                      <option value="PAID_BANK">Đã thanh toán Chuyển khoản (1121)</option>
-                      <option value="PAID_CASH_VP">Đã chi Tiền mặt VP (1111-VP)</option>
-                      <option value="PAID_CASH_STATION">Đã chi Tiền mặt Trạm (1111-CH)</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Tài Khoản Có (Nguồn chi)</label>
-                    <select
-                      value={pinvForm.payment_account}
-                      onChange={(e) => setPinvForm({ ...pinvForm, payment_account: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-[var(--radius-md)] font-mono font-bold text-emerald-700"
-                    >
-                      <option value="331">331 - Phải trả cho người bán</option>
-                      <option value="1121.VCB">1121.VCB - Ngân hàng Vietcombank</option>
-                      <option value="1121.ACB">1121.ACB - Ngân hàng Á Châu</option>
-                      <option value="1121.MB">1121.MB - Ngân hàng Quân Đội</option>
-                      <option value="1111-VP">1111-VP - Tiền mặt tại Quỹ Văn phòng</option>
-                      <option value="1111-CH01">1111-CH01 - Tiền mặt Trạm 01 Tô Ký</option>
-                      <option value="1111-CH02">1111-CH02 - Tiền mặt Trạm 02 Thiên An</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Cảnh báo đỏ động nếu chọn tiền mặt và tiền >= 5 triệu */}
-                {pinvForm.total_amount >= nonCashThreshold && (pinvForm.payment_status === 'PAID_CASH_VP' || pinvForm.payment_status === 'PAID_CASH_STATION') && (
-                  <div className="p-3.5 rounded-[var(--radius-md)] bg-rose-50 border border-rose-300 text-rose-900 text-xs space-y-2">
-                    <div className="font-bold flex items-center gap-1.5 text-rose-800">
-                      <i className="ph ph-shield-warning text-base text-rose-600"></i>
-                      <span>CẢNH BÁO: Hóa đơn từ 5.000.000 ₫ thanh toán tiền mặt KHÔNG đủ điều kiện khấu trừ thuế GTGT (1331) & có rủi ro loại trừ thuế TNDN (B4)!</span>
-                    </div>
-                    <div className="flex items-center gap-2 flex-wrap pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setPinvForm({ ...pinvForm, vat_deductible: false, tax_non_deductible_b4: true })}
-                        className="px-2.5 py-1 bg-rose-700 text-white rounded-lg font-bold text-[11px]"
-                      >
-                        Tắt Khấu Trừ & Gắn Cờ B4
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPinvForm({ ...pinvForm, payment_status: 'UNPAID_331', payment_account: '331' })}
-                        className="px-2.5 py-1 bg-white border border-rose-300 text-rose-800 rounded-lg font-bold text-[11px]"
-                      >
-                        Đổi sang Chưa thanh toán 331
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPinvForm({ ...pinvForm, payment_status: 'PAID_BANK', payment_account: '1121.VCB' })}
-                        className="px-2.5 py-1 bg-white border border-rose-300 text-rose-800 rounded-lg font-bold text-[11px]"
-                      >
-                        Đổi sang Chuyển khoản 1121
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Các cờ pháp lý */}
-                <div className="p-3 bg-slate-50 rounded-[var(--radius-md)] space-y-2 text-xs">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={pinvForm.vat_deductible}
-                      onChange={(e) => setPinvForm({ ...pinvForm, vat_deductible: e.target.checked })}
-                      className="rounded text-teal-600 focus:ring-teal-500"
-                    />
-                    <span className="font-semibold text-slate-800">
-                      Đủ điều kiện khấu trừ thuế GTGT đầu vào (Hạch toán Nợ TK 1331)
-                    </span>
-                  </label>
-
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={pinvForm.tax_non_deductible_b4}
-                      onChange={(e) => setPinvForm({ ...pinvForm, tax_non_deductible_b4: e.target.checked })}
-                      className="rounded text-amber-600 focus:ring-amber-500"
-                    />
-                    <span className="font-semibold text-slate-800 flex items-center gap-1">
-                      <span>Loại trừ khỏi chi phí hợp lý khi tính thuế TNDN (Chỉ tiêu B4)</span>
-                      <span className="text-slate-400 font-normal">(VD: không có chứng từ thanh toán không dùng tiền mặt, phạt, tiếp khách vượt định mức...)</span>
-                    </span>
-                  </label>
-                </div>
-
-                {/* Nút thao tác */}
-                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={() => setShowPinvModal(false)}
-                    className="px-4 py-2 border border-slate-200 text-slate-600 rounded-[var(--radius-md)] text-xs font-bold hover:bg-slate-50"
-                  >
-                    Hủy Bỏ
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSavePinvForm}
-                    className="px-5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-[var(--radius-md)] text-xs font-bold"
-                  >
-                    {editingPinv ? 'Lưu Thay Đổi' : 'Lưu Hóa Đơn'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Modal Mở Khóa Hóa Đơn Đã Ghi Sổ */}
-          {showUnlockPinvModal && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-              <div className="bg-white rounded-[var(--radius-lg)] max-w-md w-full p-6 border border-slate-100 space-y-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-[var(--radius-md)] bg-amber-50 text-amber-700 flex items-center justify-center font-bold text-lg">
-                    <i className="ph ph-lock-key-open"></i>
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">Mở Khóa Hóa Đơn Đầu Vào</h3>
-                    <p className="text-xs text-slate-500">Hóa đơn sẽ chuyển về Dự thảo, chứng từ trên sổ sách sẽ tạm thời gỡ bỏ</p>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Lý do mở khóa (Bắt buộc lưu vết kiểm toán):
-                  </label>
-                  <textarea
-                    rows={3}
-                    required
-                    placeholder="VD: Điều chỉnh sai sót tiền thuế GTGT / Đổi phương thức thanh toán sang chuyển khoản..."
-                    value={unlockPinvReason}
-                    onChange={(e) => setUnlockPinvReason(e.target.value)}
-                    className="w-full p-3 border border-slate-200 rounded-[var(--radius-md)] text-xs"
-                  />
-                </div>
-
-                <div className="flex items-center justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowUnlockPinvModal(false)}
-                    className="px-4 py-2 border border-slate-200 text-slate-600 rounded-[var(--radius-md)] text-xs font-bold"
-                  >
-                    Hủy
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleConfirmUnlockPinv}
-                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-[var(--radius-md)] text-xs font-bold"
-                  >
-                    Xác Nhận Mở Khóa
-                  </button>
-                </div>
               </div>
             </div>
           )}
