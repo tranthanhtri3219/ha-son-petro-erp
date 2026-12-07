@@ -1459,6 +1459,23 @@ Trân trọng thông báo.`;
                           ? activeAdjustment.effective_date.split('-').reverse().join('/')
                           : '19/11/2026'}
                       </p>
+                      <p className="text-[13px] italic text-slate-700 leading-snug pt-0.5">
+                        (Theo Công văn số:{' '}
+                        <span className="font-semibold not-italic text-black">
+                          {String(activeAdjustment.bct_dispatch_no || '9846/BCT-TTTN')
+                            .replace(/^(công\s*văn|cv)\s*(số\s*:?\s*)?/i, '')
+                            .trim()}
+                        </span>
+                        {activeAdjustment.decision_no && (
+                          <>
+                            {' • '}Số QĐ:{' '}
+                            <span className="font-semibold not-italic text-black">
+                              {activeAdjustment.decision_no}
+                            </span>
+                          </>
+                        )}
+                        )
+                      </p>
                     </div>
                   </div>
 
@@ -1593,6 +1610,41 @@ Trân trọng thông báo.`;
                       ))}
                     </tbody>
                   </table>
+
+                  {/* GHI CHÚ & THÔNG TIN LIÊN HỆ CÔNG TY (ĐỒNG BỘ ĐỘNG TỪ CÀI ĐẶT PHÁP NHÂN) */}
+                  <div className="mt-3.5 space-y-2.5 text-[12.5px] text-slate-800">
+                    <p className="italic leading-relaxed">
+                      <span className="font-bold not-italic text-black">Ghi chú:</span> Giá bán lẻ trên đã bao gồm Thuế bảo vệ môi trường và Thuế GTGT (áp dụng xuất hóa đơn điện tử từng lần bán theo Nghị định 70/2025/NĐ-CP).
+                    </p>
+
+                    <div className="pt-2.5 border-t-[1.5px] border-[#4472C4] flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[12.5px] text-slate-800">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        {systemConfig?.companyLegal?.taxCode && (
+                          <span>
+                            MST: <b className="text-black">{systemConfig.companyLegal.taxCode}</b>
+                          </span>
+                        )}
+                        {(systemConfig?.companyLegal?.hotline || systemConfig?.companyLegal?.phone) && (
+                          <span>
+                            Hotline:{' '}
+                            <b className="text-[#C00000]">
+                              {systemConfig.companyLegal.hotline || systemConfig.companyLegal.phone}
+                            </b>
+                          </span>
+                        )}
+                        {systemConfig?.companyLegal?.email && (
+                          <span>
+                            Email: <b className="text-[#2F5597]">{systemConfig.companyLegal.email}</b>
+                          </span>
+                        )}
+                      </div>
+                      {systemConfig?.companyLegal?.address && (
+                        <div className="text-slate-700 sm:text-right">
+                          Đ/c: <span className="text-black">{systemConfig.companyLegal.address}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
