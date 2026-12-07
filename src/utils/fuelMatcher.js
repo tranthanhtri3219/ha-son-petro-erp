@@ -114,6 +114,8 @@ const EXACT_CODE_TO_KEY = {
  * 3. Trả về 'UNKNOWN' nếu không nhận diện được
  */
 export function matchFuelItem(rawNameOrCode, itemsCatalog = [], customCategories = []) {
+  itemsCatalog = Array.isArray(itemsCatalog) ? itemsCatalog : [];
+  customCategories = Array.isArray(customCategories) ? customCategories : [];
   if (!rawNameOrCode) {
     return {
       item_code: 'UNKNOWN',

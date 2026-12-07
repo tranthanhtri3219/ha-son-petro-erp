@@ -206,6 +206,13 @@ export default function GdtBatchAutoPostModal({
           setAiStatus('100% hóa đơn đã khớp luật chuẩn Hà Sơn Petro (xăng dầu 1561, phí NH 6428, lãi vay 635, dịch vụ 6427).');
         }
       }
+    } catch (err) {
+      console.error('[GdtBatchAutoPostModal] Lỗi nạp & phân loại hóa đơn:', err);
+      setBanner({
+        type: 'error',
+        text: `Lỗi phân loại tự động: ${err?.message || 'Không xác định'}. Vui lòng tải lại hoặc thử lại.`,
+      });
+      setPlans([]);
     } finally {
       setLoading(false);
     }

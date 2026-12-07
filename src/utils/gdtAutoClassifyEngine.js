@@ -63,7 +63,7 @@ function normalizeTankFuelType(tank) {
   if (upper === 'RON95_III' || upper === 'E5_RON92' || upper === 'DO_005S' || upper === 'DO_0001S') {
     return upper;
   }
-  const matched = matchFuelItem(raw, '');
+  const matched = matchFuelItem(raw);
   return matched?.is_fuel ? matched.fuel_type : 'UNKNOWN';
 }
 
@@ -83,7 +83,8 @@ export function suggestTankAllocationsForInvoice(invoice, tankBaremTables = [], 
     const code = String(it?.code || '').trim();
     const qty = Number(it?.quantity || 0);
     if (!name || qty <= 0) continue;
-    const matched = matchFuelItem(name, code);
+    const byCode = code ? matchFuelItem(code) : null;
+    const matched = byCode?.is_fuel ? byCode : matchFuelItem(name);
     if (!matched?.is_fuel) continue;
 
     const matchingTank =
@@ -193,7 +194,11 @@ export function classifyInboundInvoiceLocal(invoice, context = {}) {
   }
 
   // 1. Hóa đơn mua xăng dầu (có mặt hàng khớp fuelMatcher hoặc BVMT > 0)
-  const hasFuelLine = items.some((it) => matchFuelItem(String(it?.name || ''), String(it?.code || '')).is_fuel);
+  const hasFuelLine = items.some((it) => {
+    const c = String(it?.code || '').trim();
+    const n = String(it?.name || '').trim();
+    return (c && matchFuelItem(c).is_fuel) || (n && matchFuelItem(n).is_fuel);
+  });
   const looksLikeFuelHeaderOnly =
     items.length === 0 && totalAmt >= 30_000_000 && FUEL_SUPPLIER_HINT_RE.test(sellerName);
 
