@@ -66,6 +66,14 @@ import {
   normalizeFuelKey,
 } from '../utils/cogsEngine';
 import {
+  findPostedClosingStepFromEntries,
+  computeDepreciationPlanForMonth,
+  computePrepaidAllocationPlanForMonth,
+  postMonthlyClosingStepRemote,
+  reverseMonthlyClosingStepRemote,
+  postMonthlyCogsRemote,
+} from '../services/monthlyClosingService';
+import {
   validatePurchaseInvoiceForPosting,
   computePeriodClosingPlan,
 } from '../utils/periodClosingEngine';
@@ -3660,6 +3668,36 @@ export function DataProvider({ children }) {
         };
       }
 
+      if (isSupabaseMode()) {
+        const remoteRes = await postMonthlyCogsRemote({
+          validMonth,
+          lastDay,
+          plan,
+          stations,
+          partners,
+          b2bCustomers: rawCustomers,
+          companyId: userProfile?.company_id || '',
+        });
+        if (!remoteRes.success) {
+          return {
+            success: false,
+            message: remoteRes.message || 'Không thể ghi sổ giá vốn BQGQ lên Supabase.',
+          };
+        }
+        await refreshAccountingPeriod({ silent: true });
+        return {
+          success: true,
+          preview,
+          totalCOGS: preview.totalAllCOGS,
+          totalSurplusAmount: preview.totalSurplusAmount,
+          details: preview.details,
+          voucherNo: remoteRes.primaryVoucherNo || plan.voucherNoCommercial,
+          vouchers: remoteRes.voucherNos,
+          requiresChiefAccountantConfirmation: plan.requiresChiefAccountantConfirmation,
+          pendingSurplus3381Approval: plan.pendingSurplus3381Approval,
+        };
+      }
+
       for (const vp of plan.vaultPayloads) {
         await saveVoucherToVault(
           {
@@ -3708,7 +3746,7 @@ export function DataProvider({ children }) {
         pendingSurplus3381Approval: plan.pendingSurplus3381Approval,
       };
     },
-    [allJournalEntries, isPeriodLocked, getMonthlyCOGSPreview, saveVoucherToVault, setManualJournalEntries, logAuditEvent, numberToVietnameseWords]
+    [allJournalEntries, isPeriodLocked, getMonthlyCOGSPreview, saveVoucherToVault, setManualJournalEntries, logAuditEvent, numberToVietnameseWords, stations, partners, rawCustomers, userProfile?.company_id, refreshAccountingPeriod]
   );
 
   // Xử lý số dư Thừa kiểm kê xăng dầu bồn ngầm (TK 3381)
@@ -4295,6 +4333,33 @@ export function DataProvider({ children }) {
         created_at: new Date().toISOString(),
       };
 
+      if (isSupabaseMode()) {
+        const rpcRes = await postManualVoucherBundleRemote({
+          voucherType: 'KHC',
+          voucherDate: entryDate,
+          description: entry.description,
+          isAuto: true,
+          sourceModule: 'YEAR_START_TRANSFER',
+          sourceRefId: voucherNo,
+          idempotencyKey: `kc-4212:${userProfile?.company_id || 'co'}:${yr}`,
+          lines: [entry],
+          stations,
+          partners,
+          b2bCustomers: rawCustomers,
+        });
+        if (rpcRes?.error) {
+          return { success: false, message: rpcRes.error };
+        }
+        await refreshAccountingPeriod({ silent: true });
+        const dbVoucherNo = rpcRes?.data?.voucher_no || voucherNo;
+        return {
+          success: true,
+          message: `Đã kết chuyển thành công số dư 4212 đầu năm ${yr} (${amt.toLocaleString('vi-VN')} đ) sang 4211 qua chứng từ ${dbVoucherNo}!`,
+          voucherNo: dbVoucherNo,
+          entry,
+        };
+      }
+
       setManualJournalEntries((prev) => [entry, ...(Array.isArray(prev) ? prev : [])]);
 
       await saveVoucherToVault(
@@ -4323,7 +4388,7 @@ export function DataProvider({ children }) {
         entry,
       };
     },
-    [allJournalEntries, openingBalances, userProfile, saveVoucherToVault, setManualJournalEntries]
+    [allJournalEntries, openingBalances, userProfile, saveVoucherToVault, setManualJournalEntries, stations, partners, rawCustomers, refreshAccountingPeriod]
   );
 
   // 4. Tính toán Chiết khấu Sản lượng Tháng B2B (TK 5211)
@@ -4796,71 +4861,55 @@ export function DataProvider({ children }) {
         totalAmount: totalSalary + salesInsOrg + adminInsOrg,
       };
 
-      // Bước 2: Khấu hao TSCĐ (NOTE 2 - theo từng Trạm & VP)
-      let s2SalesDepr = 0;
-      let s2AdminDepr = 0;
-      const activeFixedAssets = (Array.isArray(fixedAssets) ? fixedAssets : []).filter((a) => a.status !== 'DISPOSED');
-      activeFixedAssets.forEach((a) => {
-        const cost = Number(a.original_cost || a.total_value || 0);
-        const useful = Math.max(1, Number(a.useful_months || 60));
-        const monthly = Number(a.monthly_amount) || Math.round(cost / useful);
-        const prevPosted = (Array.isArray(a.posted_months) ? a.posted_months : []).filter((m) => m < monthKey).length;
-        const accumulated = Number(a.opening_accumulated || a.accumulated_depreciation || 0) + (prevPosted * monthly);
-        const remaining = Math.max(0, cost - accumulated);
-        if (remaining <= 0) return;
-        const amt = Math.min(remaining, monthly);
-        if (a.expense_account === '642' || a.station_id === 'VP' || a.station_code === 'VP') {
-          s2AdminDepr += amt;
-        } else {
-          s2SalesDepr += amt;
-        }
-      });
+      // Bước 2: Khấu hao TSCĐ (100% từ danh mục TSCĐ thật — KHÔNG fallback số giả 25tr)
+      const deprPlan = computeDepreciationPlanForMonth(fixedAssets, monthKey);
       const s2Depr = {
-        salesDepr: s2SalesDepr || 18500000,
-        adminDepr: s2AdminDepr || 6500000,
-        totalAmount: (s2SalesDepr + s2AdminDepr) || 25000000,
+        salesDepr: deprPlan.salesDepr,
+        adminDepr: deprPlan.adminDepr,
+        totalAmount: deprPlan.totalAmount,
+        assetCount: deprPlan.assetCount,
       };
 
-      // Bước 3: Phân bổ CCDC & Chi phí 242 (NOTE 2 - theo từng Trạm & VP)
-      let s3SalesAlloc = 0;
-      let s3AdminAlloc = 0;
-      const activePrepaid = (Array.isArray(prepaidTools) ? prepaidTools : []).filter((c) => c.status !== 'DISPOSED');
-      activePrepaid.forEach((c) => {
-        const cost = Number(c.original_cost || c.total_value || 0);
-        const useful = Math.max(1, Number(c.useful_months || c.total_months || 12));
-        const monthly = Number(c.monthly_amount) || Math.round(cost / useful);
-        const prevPosted = (Array.isArray(c.posted_months) ? c.posted_months : []).filter((m) => m < monthKey).length;
-        const accumulated = Number(c.opening_accumulated || (Number(c.allocated_months || 0) * monthly) || 0) + (prevPosted * monthly);
-        const remaining = Math.max(0, cost - accumulated);
-        if (remaining <= 0) return;
-        const amt = Math.min(remaining, monthly);
-        if (c.expense_account === '642' || c.station_id === 'VP' || c.station_code === 'VP') {
-          s3AdminAlloc += amt;
-        } else {
-          s3SalesAlloc += amt;
-        }
-      });
+      // Bước 3: Phân bổ CCDC & Chi phí 242 (100% từ danh mục CCDC thật — KHÔNG fallback số giả 12.5tr)
+      const allocPlan = computePrepaidAllocationPlanForMonth(prepaidTools, monthKey);
       const s3Alloc = {
-        salesAlloc: s3SalesAlloc || 8200000,
-        adminAlloc: s3AdminAlloc || 4300000,
-        totalAmount: (s3SalesAlloc + s3AdminAlloc) || 12500000,
+        salesAlloc: allocPlan.salesAlloc,
+        adminAlloc: allocPlan.adminAlloc,
+        totalAmount: allocPlan.totalAmount,
+        toolCount: allocPlan.toolCount,
       };
 
-      // Bước 4: Khấu trừ thuế GTGT cuối tháng
-      const entriesUpToPeriod = (allJournalEntries || []).filter(
-        (e) => (e.entry_date || '').slice(0, 7) <= monthKey && e.source_module !== 'VAT_DEDUCTION'
-      );
-      const dr1331 = entriesUpToPeriod.filter((e) => e.debit_account === '1331').reduce((s, e) => s + Number(e.amount || 0), 0);
-      const cr1331 = entriesUpToPeriod.filter((e) => e.credit_account === '1331').reduce((s, e) => s + Number(e.amount || 0), 0);
-      const duNo1331 = Math.max(0, dr1331 - cr1331);
-
-      const dr33311 = entriesUpToPeriod.filter((e) => e.debit_account === '33311').reduce((s, e) => s + Number(e.amount || 0), 0);
-      const cr33311 = entriesUpToPeriod.filter((e) => e.credit_account === '33311').reduce((s, e) => s + Number(e.amount || 0), 0);
-      const duCo33311 = Math.max(0, cr33311 - dr33311);
+      // Bước 4: Khấu trừ thuế GTGT cuối tháng (tính cả số dư đầu kỳ 1331 / 33311 chuẩn đa kỳ)
+      const { fromDate: vatFromDate, toDate: vatToDate } = getMonthDateRange(monthKey);
+      const bal1331 = computeAccountBalance('1331', vatFromDate, vatToDate, openingBalances, allJournalEntries);
+      const bal33311 = computeAccountBalance('33311', vatFromDate, vatToDate, openingBalances, allJournalEntries);
+      const duNo1331 = Math.max(0, Number(bal1331?.closeDebit || 0) - Number(bal1331?.closeCredit || 0));
+      const duCo33311 = Math.max(0, Number(bal33311?.closeCredit || 0) - Number(bal33311?.closeDebit || 0));
 
       const deductibleVat = Math.min(duNo1331, duCo33311);
       const payableVatRemaining = Math.max(0, duCo33311 - deductibleVat);
       const carriedForwardVat = Math.max(0, duNo1331 - deductibleVat);
+
+      // Single Source of Truth: ưu tiên suy ra trạng thái đã ghi sổ từ chính Sổ cái (bền vững qua F5 trên Supabase)
+      const resolveStepState = (stepKey) => {
+        const dbMatch = findPostedClosingStepFromEntries(allJournalEntries, stepKey, monthKey);
+        if (dbMatch) return dbMatch;
+        const local = monthSteps[stepKey];
+        if (!isSupabaseMode() && local?.status === 'POSTED') {
+          return {
+            isPosted: true,
+            voucherNo: local.voucher_no || '',
+            voucherId: local.voucher_id || null,
+            postedAt: local.posted_at || null,
+          };
+        }
+        return { isPosted: false, voucherNo: null, voucherId: null, postedAt: null };
+      };
+
+      const st1 = resolveStepState('STEP_1_SALARY');
+      const st2 = resolveStepState('STEP_2_DEPRECIATION');
+      const st3 = resolveStepState('STEP_3_ALLOCATION');
+      const st4 = resolveStepState('STEP_4_VAT_DEDUCTION');
 
       return {
         monthKey,
@@ -4870,27 +4919,30 @@ export function DataProvider({ children }) {
             name: '1. Tiền lương & Trích nộp BHXH/BHYT/BHTN/KPCĐ',
             accounts: 'Nợ 641, 642 / Có 334; Nợ 641, 642 / Có 338; Nợ 334 / Có 338',
             data: s1Payroll,
-            isPosted: Boolean(monthSteps.STEP_1_SALARY?.status === 'POSTED'),
-            voucherNo: monthSteps.STEP_1_SALARY?.voucher_no,
-            postedAt: monthSteps.STEP_1_SALARY?.posted_at,
+            isPosted: st1.isPosted,
+            voucherNo: st1.voucherNo,
+            voucherId: st1.voucherId,
+            postedAt: st1.postedAt,
           },
           STEP_2_DEPRECIATION: {
             stepKey: 'STEP_2_DEPRECIATION',
             name: '2. Trích Khấu hao Tài sản Cố định (TSCĐ)',
-            accounts: 'Nợ 641, 642 / Có 214',
+            accounts: 'Nợ 6414, 6424 / Có 2141, 2143',
             data: s2Depr,
-            isPosted: Boolean(monthSteps.STEP_2_DEPRECIATION?.status === 'POSTED'),
-            voucherNo: monthSteps.STEP_2_DEPRECIATION?.voucher_no,
-            postedAt: monthSteps.STEP_2_DEPRECIATION?.posted_at,
+            isPosted: st2.isPosted,
+            voucherNo: st2.voucherNo,
+            voucherId: st2.voucherId,
+            postedAt: st2.postedAt,
           },
           STEP_3_ALLOCATION: {
             stepKey: 'STEP_3_ALLOCATION',
             name: '3. Phân bổ CCDC & Chi phí Trả trước (TK 242)',
-            accounts: 'Nợ 641, 642 / Có 242',
+            accounts: 'Nợ 6413, 6423 / Có 242',
             data: s3Alloc,
-            isPosted: Boolean(monthSteps.STEP_3_ALLOCATION?.status === 'POSTED'),
-            voucherNo: monthSteps.STEP_3_ALLOCATION?.voucher_no,
-            postedAt: monthSteps.STEP_3_ALLOCATION?.posted_at,
+            isPosted: st3.isPosted,
+            voucherNo: st3.voucherNo,
+            voucherId: st3.voucherId,
+            postedAt: st3.postedAt,
           },
           STEP_4_VAT_DEDUCTION: {
             stepKey: 'STEP_4_VAT_DEDUCTION',
@@ -4903,14 +4955,15 @@ export function DataProvider({ children }) {
               payableVatRemaining,
               carriedForwardVat,
             },
-            isPosted: Boolean(monthSteps.STEP_4_VAT_DEDUCTION?.status === 'POSTED'),
-            voucherNo: monthSteps.STEP_4_VAT_DEDUCTION?.voucher_no,
-            postedAt: monthSteps.STEP_4_VAT_DEDUCTION?.posted_at,
+            isPosted: st4.isPosted,
+            voucherNo: st4.voucherNo,
+            voucherId: st4.voucherId,
+            postedAt: st4.postedAt,
           },
         },
       };
     },
-    [monthlyClosingSteps, allJournalEntries, payrollRecords, fixedAssets, prepaidTools]
+    [monthlyClosingSteps, allJournalEntries, openingBalances, payrollRecords, fixedAssets, prepaidTools, safeSystemConfig]
   );
 
   // Thực hiện 1 trong 4 bước chốt tháng
@@ -4933,6 +4986,10 @@ export function DataProvider({ children }) {
       const voucherNo = generateVoucherNo('NVK', lastDay);
       const createdEntries = [];
 
+      let stepAssetUpdates = [];
+      let stepToolUpdates = [];
+      let stepBundleDesc = `${stepInfo.name} kỳ ${monthKey}`;
+
       if (stepKey === 'STEP_1_SALARY') {
         const d = stepInfo.data;
         if (!d.hasPayrollData || (Number(d.salesSalary || 0) + Number(d.adminSalary || 0)) <= 0) {
@@ -4941,6 +4998,7 @@ export function DataProvider({ children }) {
             message: `Tháng ${monthKey} chưa có Bảng chấm công hoặc Bảng lương được tính trong phân hệ Nhân sự. Vui lòng hoàn tất tính lương trước khi đóng sổ!`,
           };
         }
+        stepBundleDesc = `Hạch toán tiền lương & trích nộp BHXH/BHYT/BHTN/KPCĐ kỳ ${monthKey}`;
 
         const orgPctStr = ((Number(d.orgInsRate || 0.215)) * 100).toFixed(1).replace(/\.0$/, '');
         const workerPctStr = ((Number(d.workerInsRate || 0.105)) * 100).toFixed(1).replace(/\.0$/, '');
@@ -5063,63 +5121,47 @@ export function DataProvider({ children }) {
           });
         }
 
-        await saveVoucherToVault({
-          voucher_no: voucherNo,
-          voucher_type: 'NVK',
-          voucher_date: lastDay,
-          station_id: 'ALL',
-          partner_name: 'Toàn thể Cán bộ Nhân viên Hà Sơn Petro',
-          reason: `Trích hạch toán tiền lương và các khoản trích nộp theo lương tháng ${monthKey}`,
-          debit_account: '641, 642, 334',
-          credit_account: '334, 338, 3335, 1388',
-          amount: d.totalAmount,
-          amount_in_words: numberToVietnameseWords(d.totalAmount),
-          attached_docs_count: 1,
-          attached_docs_note: `Bảng thanh toán lương & trích BHXH tháng ${monthKey}`,
-          doc_status: 'POSTED',
-        }, user);
+        if (!isSupabaseMode()) {
+          await saveVoucherToVault({
+            voucher_no: voucherNo,
+            voucher_type: 'NVK',
+            voucher_date: lastDay,
+            station_id: 'ALL',
+            partner_name: 'Toàn thể Cán bộ Nhân viên Hà Sơn Petro',
+            reason: `Trích hạch toán tiền lương và các khoản trích nộp theo lương tháng ${monthKey}`,
+            debit_account: '641, 642, 334',
+            credit_account: '334, 338, 3335, 1388',
+            amount: d.totalAmount,
+            amount_in_words: numberToVietnameseWords(d.totalAmount),
+            attached_docs_count: 1,
+            attached_docs_note: `Bảng thanh toán lương & trích BHXH tháng ${monthKey}`,
+            doc_status: 'POSTED',
+          }, user);
+        }
       } else if (stepKey === 'STEP_2_DEPRECIATION') {
-        const d = stepInfo.data;
-        const depByStation = {};
-        const activeIds = [];
-        (Array.isArray(fixedAssets) ? fixedAssets : []).forEach((a) => {
-          if (a.status === 'DISPOSED') return;
-          const cost = Number(a.original_cost || a.total_value || 0);
-          const useful = Math.max(1, Number(a.useful_months || 60));
-          const monthly = Number(a.monthly_amount) || Math.round(cost / useful);
-          const prevPosted = (Array.isArray(a.posted_months) ? a.posted_months : []).filter((m) => m < monthKey).length;
-          const accumulated = Number(a.opening_accumulated || a.accumulated_depreciation || 0) + (prevPosted * monthly);
-          const remaining = Math.max(0, cost - accumulated);
-          if (remaining <= 0) return;
-          const amt = Math.min(remaining, monthly);
-          const stCode = a.station_id || a.station_code || 'HSP-CH01';
-          const expAcc = a.expense_account || (stCode === 'VP' ? '642' : '641');
-          const key = `${stCode}__${expAcc}`;
-          depByStation[key] = (depByStation[key] || 0) + amt;
-          activeIds.push(a.id);
-        });
-
-        const depEntries = Object.entries(depByStation);
-        if (depEntries.length === 0) {
-          depEntries.push(['HSP-CH01__641', d.salesDepr || 18500000]);
-          depEntries.push(['VP__642', d.adminDepr || 6500000]);
+        const deprPlan = computeDepreciationPlanForMonth(fixedAssets, monthKey);
+        if (deprPlan.totalAmount <= 0 || deprPlan.lines.length === 0) {
+          return {
+            success: false,
+            message: `Tháng ${monthKey} chưa có Tài sản cố định nào đang trích khấu hao (số tiền = 0 đ). Hãy khai báo TSCĐ tại Nhật ký & NVK → TSCĐ & CCDC (211/242) trước khi ghi sổ.`,
+          };
         }
+        stepAssetUpdates = deprPlan.assetUpdates;
+        stepBundleDesc = `Trích khấu hao TSCĐ kỳ tháng ${monthKey} (${deprPlan.assetCount} tài sản)`;
 
-        depEntries.forEach(([key, amt], idx) => {
-          if (amt <= 0) return;
-          const [stCode, expAcc] = key.split('__');
+        deprPlan.lines.forEach((ln, idx) => {
           createdEntries.push({
-            id: `je-depr-${stCode}-${expAcc}-${monthKey}-${idx}-${Date.now()}`,
+            id: `je-depr-${ln.station_code}-${ln.debit_account}-${monthKey}-${idx}-${Date.now()}`,
             entry_date: lastDay,
             voucher_no: voucherNo,
-            source_module: 'PERIOD_CLOSE',
-            source_ref_id: voucherNo,
-            station_code: stCode,
-            station_id: stCode,
-            description: `Trích khấu hao TSCĐ tháng ${monthKey} tại đơn vị ${stCode} (TK ${expAcc}/214)`,
-            debit_account: expAcc,
-            credit_account: '214',
-            amount: amt,
+            source_module: 'PERIOD_CLOSE_DEPRECIATION',
+            source_ref_id: `STEP_2_DEPRECIATION:${monthKey}`,
+            station_code: ln.station_code,
+            station_id: ln.station_id,
+            description: ln.description,
+            debit_account: ln.debit_account,
+            credit_account: ln.credit_account,
+            amount: ln.amount,
             is_auto: true,
             doc_status: 'POSTED',
             created_by: user?.name || 'Kế toán',
@@ -5127,76 +5169,59 @@ export function DataProvider({ children }) {
           });
         });
 
-        // Đánh dấu posted_months chống trùng (NOTE 2)
-        setFixedAssets((prev) =>
-          (Array.isArray(prev) ? prev : []).map((a) => {
-            if (activeIds.includes(a.id)) {
-              const pm = Array.isArray(a.posted_months) ? a.posted_months : [];
-              if (!pm.includes(monthKey)) {
-                return { ...a, posted_months: [...pm, monthKey] };
+        if (!isSupabaseMode()) {
+          const activeIds = deprPlan.assetUpdates.map((u) => u.id);
+          setFixedAssets((prev) =>
+            (Array.isArray(prev) ? prev : []).map((a) => {
+              if (activeIds.includes(a.id)) {
+                const pm = Array.isArray(a.posted_months) ? a.posted_months : [];
+                if (!pm.includes(monthKey)) {
+                  return { ...a, posted_months: [...pm, monthKey] };
+                }
               }
-            }
-            return a;
-          })
-        );
-
-        await saveVoucherToVault({
-          voucher_no: voucherNo,
-          voucher_type: 'NVK',
-          voucher_date: lastDay,
-          station_id: 'ALL',
-          partner_name: 'Bộ phận Quản lý Tài sản Cố định',
-          reason: `Trích khấu hao tài sản cố định kỳ tháng ${monthKey}`,
-          debit_account: '641, 642',
-          credit_account: '214',
-          amount: d.totalAmount,
-          amount_in_words: numberToVietnameseWords(d.totalAmount),
-          attached_docs_count: 1,
-          attached_docs_note: `Bảng tính & phân bổ khấu hao TSCĐ tháng ${monthKey}`,
-          doc_status: 'POSTED',
-        }, user);
+              return a;
+            })
+          );
+          await saveVoucherToVault({
+            voucher_no: voucherNo,
+            voucher_type: 'NVK',
+            voucher_date: lastDay,
+            station_id: 'ALL',
+            partner_name: 'Bộ phận Quản lý Tài sản Cố định',
+            reason: stepBundleDesc,
+            debit_account: '6414, 6424',
+            credit_account: '2141',
+            amount: deprPlan.totalAmount,
+            amount_in_words: numberToVietnameseWords(deprPlan.totalAmount),
+            attached_docs_count: 1,
+            attached_docs_note: `Bảng tính & phân bổ khấu hao TSCĐ tháng ${monthKey}`,
+            doc_status: 'POSTED',
+          }, user);
+        }
       } else if (stepKey === 'STEP_3_ALLOCATION') {
-        const d = stepInfo.data;
-        const allocByStation = {};
-        const activeIds = [];
-        (Array.isArray(prepaidTools) ? prepaidTools : []).forEach((c) => {
-          if (c.status === 'DISPOSED') return;
-          const cost = Number(c.original_cost || c.total_value || 0);
-          const useful = Math.max(1, Number(c.useful_months || c.total_months || 12));
-          const monthly = Number(c.monthly_amount) || Math.round(cost / useful);
-          const prevPosted = (Array.isArray(c.posted_months) ? c.posted_months : []).filter((m) => m < monthKey).length;
-          const accumulated = Number(c.opening_accumulated || (Number(c.allocated_months || 0) * monthly) || 0) + (prevPosted * monthly);
-          const remaining = Math.max(0, cost - accumulated);
-          if (remaining <= 0) return;
-          const amt = Math.min(remaining, monthly);
-          const stCode = c.station_id || c.station_code || 'HSP-CH01';
-          const expAcc = c.expense_account || (stCode === 'VP' ? '642' : '641');
-          const key = `${stCode}__${expAcc}`;
-          allocByStation[key] = (allocByStation[key] || 0) + amt;
-          activeIds.push(c.id);
-        });
-
-        const allocEntries = Object.entries(allocByStation);
-        if (allocEntries.length === 0) {
-          allocEntries.push(['HSP-CH01__641', d.salesAlloc || 8200000]);
-          allocEntries.push(['VP__642', d.adminAlloc || 4300000]);
+        const allocPlan = computePrepaidAllocationPlanForMonth(prepaidTools, monthKey);
+        if (allocPlan.totalAmount <= 0 || allocPlan.lines.length === 0) {
+          return {
+            success: false,
+            message: `Tháng ${monthKey} chưa có CCDC hoặc Chi phí trả trước (TK 242) nào còn giá trị phân bổ (số tiền = 0 đ). Hãy khai báo tại Nhật ký & NVK → TSCĐ & CCDC (211/242) trước khi ghi sổ.`,
+          };
         }
+        stepToolUpdates = allocPlan.toolUpdates;
+        stepBundleDesc = `Phân bổ CCDC & Chi phí trả trước (TK 242) kỳ tháng ${monthKey} (${allocPlan.toolCount} khoản mục)`;
 
-        allocEntries.forEach(([key, amt], idx) => {
-          if (amt <= 0) return;
-          const [stCode, expAcc] = key.split('__');
+        allocPlan.lines.forEach((ln, idx) => {
           createdEntries.push({
-            id: `je-alloc-${stCode}-${expAcc}-${monthKey}-${idx}-${Date.now()}`,
+            id: `je-alloc-${ln.station_code}-${ln.debit_account}-${monthKey}-${idx}-${Date.now()}`,
             entry_date: lastDay,
             voucher_no: voucherNo,
-            source_module: 'PERIOD_CLOSE',
-            source_ref_id: voucherNo,
-            station_code: stCode,
-            station_id: stCode,
-            description: `Phân bổ CCDC & Chi phí trả trước 242 tháng ${monthKey} tại ${stCode} (TK ${expAcc}/242)`,
-            debit_account: expAcc,
+            source_module: 'PERIOD_CLOSE_ALLOCATION',
+            source_ref_id: `STEP_3_ALLOCATION:${monthKey}`,
+            station_code: ln.station_code,
+            station_id: ln.station_id,
+            description: ln.description,
+            debit_account: ln.debit_account,
             credit_account: '242',
-            amount: amt,
+            amount: ln.amount,
             is_auto: true,
             doc_status: 'POSTED',
             created_by: user?.name || 'Kế toán',
@@ -5204,45 +5229,47 @@ export function DataProvider({ children }) {
           });
         });
 
-        // Đánh dấu posted_months chống trùng (NOTE 2)
-        setPrepaidTools((prev) =>
-          (Array.isArray(prev) ? prev : []).map((c) => {
-            if (activeIds.includes(c.id)) {
-              const pm = Array.isArray(c.posted_months) ? c.posted_months : [];
-              if (!pm.includes(monthKey)) {
-                return { ...c, posted_months: [...pm, monthKey] };
+        if (!isSupabaseMode()) {
+          const activeIds = allocPlan.toolUpdates.map((u) => u.id);
+          setPrepaidTools((prev) =>
+            (Array.isArray(prev) ? prev : []).map((c) => {
+              if (activeIds.includes(c.id)) {
+                const pm = Array.isArray(c.posted_months) ? c.posted_months : [];
+                if (!pm.includes(monthKey)) {
+                  return { ...c, posted_months: [...pm, monthKey] };
+                }
               }
-            }
-            return c;
-          })
-        );
-
-        await saveVoucherToVault({
-          voucher_no: voucherNo,
-          voucher_type: 'NVK',
-          voucher_date: lastDay,
-          station_id: 'ALL',
-          partner_name: 'Bộ phận Quản lý Chi phí Trả trước & CCDC',
-          reason: `Phân bổ chi phí trả trước & CCDC kỳ tháng ${monthKey}`,
-          debit_account: '641, 642',
-          credit_account: '242',
-          amount: d.totalAmount,
-          amount_in_words: numberToVietnameseWords(d.totalAmount),
-          attached_docs_count: 1,
-          attached_docs_note: `Bảng phân bổ chi phí trả trước dài hạn (TK 242) tháng ${monthKey}`,
-          doc_status: 'POSTED',
-        }, user);
+              return c;
+            })
+          );
+          await saveVoucherToVault({
+            voucher_no: voucherNo,
+            voucher_type: 'NVK',
+            voucher_date: lastDay,
+            station_id: 'ALL',
+            partner_name: 'Bộ phận Quản lý Chi phí Trả trước & CCDC',
+            reason: stepBundleDesc,
+            debit_account: '6413, 6423',
+            credit_account: '242',
+            amount: allocPlan.totalAmount,
+            amount_in_words: numberToVietnameseWords(allocPlan.totalAmount),
+            attached_docs_count: 1,
+            attached_docs_note: `Bảng phân bổ chi phí trả trước dài hạn (TK 242) tháng ${monthKey}`,
+            doc_status: 'POSTED',
+          }, user);
+        }
       } else if (stepKey === 'STEP_4_VAT_DEDUCTION') {
         const d = stepInfo.data;
         if (d.deductibleVat <= 0) {
           return { success: false, message: 'Số thuế GTGT được khấu trừ bằng 0 (không có số dư để bù trừ)!' };
         }
+        stepBundleDesc = `Khấu trừ thuế GTGT đầu vào & đầu ra cuối kỳ tháng ${monthKey} (Nợ 33311 / Có 1331)`;
         createdEntries.push({
           id: `je-vat-deduct-${monthKey}-${Date.now()}`,
           entry_date: lastDay,
           voucher_no: voucherNo,
-          source_module: 'PERIOD_CLOSE',
-          source_ref_id: voucherNo,
+          source_module: 'PERIOD_CLOSE_VAT',
+          source_ref_id: `STEP_4_VAT_DEDUCTION:${monthKey}`,
           station_code: 'TOAN_CTY',
           description: `Bút toán khấu trừ thuế GTGT cuối kỳ tháng ${monthKey} (Nợ 33311 / Có 1331)`,
           debit_account: '33311',
@@ -5254,21 +5281,60 @@ export function DataProvider({ children }) {
           created_at: new Date().toISOString(),
         });
 
-        await saveVoucherToVault({
-          voucher_no: voucherNo,
-          voucher_type: 'NVK',
-          voucher_date: lastDay,
-          station_id: 'ALL',
-          partner_name: 'Cục Thuế TP. Hồ Chí Minh',
-          reason: `Khấu trừ nghĩa vụ thuế GTGT đầu vào và đầu ra kỳ tháng ${monthKey}`,
-          debit_account: '33311',
-          credit_account: '1331',
-          amount: d.deductibleVat,
-          amount_in_words: numberToVietnameseWords(d.deductibleVat),
-          attached_docs_count: 1,
-          attached_docs_note: `Bảng tổng hợp đối soát thuế GTGT Mua vào (1331) vs Bán ra (33311)`,
-          doc_status: 'POSTED',
-        }, user);
+        if (!isSupabaseMode()) {
+          await saveVoucherToVault({
+            voucher_no: voucherNo,
+            voucher_type: 'NVK',
+            voucher_date: lastDay,
+            station_id: 'ALL',
+            partner_name: 'Cục Thuế',
+            reason: stepBundleDesc,
+            debit_account: '33311',
+            credit_account: '1331',
+            amount: d.deductibleVat,
+            amount_in_words: numberToVietnameseWords(d.deductibleVat),
+            attached_docs_count: 1,
+            attached_docs_note: `Bảng tổng hợp đối soát thuế GTGT Mua vào (1331) vs Bán ra (33311)`,
+            doc_status: 'POSTED',
+          }, user);
+        }
+      }
+
+      if (isSupabaseMode()) {
+        // Nếu trước đó đã từng ghi đảo bước này trong tháng, dùng suffix mới để RPC không bị replay voucher đã đảo
+        const priorReversals = (allJournalEntries || []).filter(
+          (e) => e.is_reversed && String(e.source_ref_id || '') === `${stepKey}:${monthKey}`
+        ).length;
+        const remoteRes = await postMonthlyClosingStepRemote({
+          stepKey,
+          monthKey,
+          lastDay,
+          description: stepBundleDesc,
+          entries: createdEntries,
+          stations,
+          partners,
+          b2bCustomers: rawCustomers,
+          companyId: userProfile?.company_id || '',
+          assetUpdates: stepAssetUpdates,
+          toolUpdates: stepToolUpdates,
+          attemptSuffix: priorReversals > 0 ? `r${priorReversals + 1}` : '',
+        });
+        if (!remoteRes.success) {
+          return { success: false, message: remoteRes.message || 'Lỗi ghi sổ bước chốt tháng lên Supabase.' };
+        }
+        await refreshAccountingPeriod({ silent: true });
+        logAuditEvent({
+          action: 'RUN_MONTHLY_CLOSING_STEP',
+          action_name: `Chốt sổ bước: ${stepInfo.name}`,
+          module: 'GeneralAccounting',
+          user_id: user?.id || 'ACCOUNTANT',
+          user_name: user?.name || 'Kế toán',
+          user_role: user?.role_code || 'ACCOUNTANT',
+          doc_id: remoteRes.voucherNo || voucherNo,
+          doc_name: `${stepInfo.name} kỳ ${monthKey}`,
+          new_values: { stepKey, voucherNo: remoteRes.voucherNo, voucherId: remoteRes.voucherId },
+        });
+        return { success: true, voucherNo: remoteRes.voucherNo || voucherNo };
       }
 
       setManualJournalEntries((prev) => [...createdEntries, ...(Array.isArray(prev) ? prev : [])]);
@@ -5300,7 +5366,7 @@ export function DataProvider({ children }) {
 
       return { success: true, voucherNo };
     },
-    [isPeriodLocked, getMonthlyClosingStatus, generateVoucherNo, saveVoucherToVault, setManualJournalEntries, setMonthlyClosingSteps, logAuditEvent, numberToVietnameseWords]
+    [isPeriodLocked, getMonthlyClosingStatus, generateVoucherNo, saveVoucherToVault, setManualJournalEntries, setMonthlyClosingSteps, logAuditEvent, numberToVietnameseWords, fixedAssets, prepaidTools, allJournalEntries, stations, partners, rawCustomers, userProfile?.company_id, refreshAccountingPeriod]
   );
 
   // Hủy 1 bước chốt sổ trong tháng
@@ -5313,6 +5379,37 @@ export function DataProvider({ children }) {
       const lastDay = getLastDayOfMonth(monthKey);
       if (isPeriodLocked(lastDay)) {
         return { success: false, message: `Kỳ kế toán ${monthKey} đã bị khóa sổ. Cấm hủy!` };
+      }
+
+      if (isSupabaseMode()) {
+        const dbStep = findPostedClosingStepFromEntries(allJournalEntries, stepKey, monthKey);
+        if (!dbStep?.voucherId) {
+          return { success: false, message: 'Bước này chưa có chứng từ hợp lệ trên Sổ cái Supabase để ghi đảo!' };
+        }
+        const revRes = await reverseMonthlyClosingStepRemote({
+          voucherId: dbStep.voucherId,
+          stepKey,
+          monthKey,
+          reason,
+          fixedAssets,
+          prepaidTools,
+          stations,
+        });
+        if (!revRes.success) {
+          return { success: false, message: revRes.message || 'Lỗi ghi đảo chứng từ chốt sổ.' };
+        }
+        await refreshAccountingPeriod({ silent: true });
+        logAuditEvent({
+          action: 'CANCEL_MONTHLY_CLOSING_STEP',
+          action_name: `Ghi đảo bước chốt sổ: ${stepKey}`,
+          module: 'GeneralAccounting',
+          user_id: user?.id || 'ACCOUNTANT',
+          user_name: user?.name || 'Kế toán',
+          user_role: user?.role_code || 'ACCOUNTANT',
+          doc_id: revRes.reversalVoucherNo || dbStep.voucherNo,
+          doc_name: `Ghi đảo bước ${stepKey} kỳ ${monthKey}: ${reason}`,
+        });
+        return { success: true, reversalVoucherNo: revRes.reversalVoucherNo };
       }
 
       const stepRecord = monthlyClosingSteps?.[monthKey]?.[stepKey];
@@ -5370,7 +5467,7 @@ export function DataProvider({ children }) {
 
       return { success: true };
     },
-    [isPeriodLocked, monthlyClosingSteps, setManualJournalEntries, setVoucherVault, setMonthlyClosingSteps, setFixedAssets, setPrepaidTools, logAuditEvent]
+    [isPeriodLocked, monthlyClosingSteps, setManualJournalEntries, setVoucherVault, setMonthlyClosingSteps, setFixedAssets, setPrepaidTools, logAuditEvent, allJournalEntries, fixedAssets, prepaidTools, stations, refreshAccountingPeriod]
   );
 
   // Cơ chế Sửa sai Chuẩn Điều 27 Luật Kế toán 88/2015/QH13 (chặn đảo 2 lần & khóa kỳ 2 đầu)

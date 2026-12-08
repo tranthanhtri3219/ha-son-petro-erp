@@ -556,31 +556,39 @@ export default function GeneralAccounting({ setActiveTab }) {
     const cogsVoucherNo = `GV-BQGQ-${periodMonth.replace('-', '')}`;
     const allEntries = Array.isArray(allJournalEntries) ? allJournalEntries : [];
     const monthEntries = allEntries.filter(
-      (e) => (e.entry_date || '').startsWith(periodMonth) &&
-             e.debit_account !== '911' &&
-             e.credit_account !== '911' &&
-             !(e.voucher_no || '').startsWith(prefix)
+      (e) =>
+        !e.is_cancelled &&
+        !e.is_reversed &&
+        String(e.doc_status || 'POSTED').toUpperCase() !== 'CANCELLED' &&
+        (e.entry_date || '').startsWith(periodMonth) &&
+        e.debit_account !== '911' &&
+        e.credit_account !== '911' &&
+        !(e.voucher_no || '').startsWith(prefix) &&
+        e.source_module !== 'PERIOD_CLOSING'
     );
 
-    const rev511 = monthEntries.filter((e) => e.credit_account === '5111' || e.credit_account === '511').reduce((s, e) => s + Number(e.amount || 0), 0);
-    const rev515 = monthEntries.filter((e) => e.credit_account === '515').reduce((s, e) => s + Number(e.amount || 0), 0);
-    const rev711 = monthEntries.filter((e) => e.credit_account === '711').reduce((s, e) => s + Number(e.amount || 0), 0);
+    const rev511 = monthEntries.filter((e) => String(e.credit_account || '').startsWith('511')).reduce((s, e) => s + Number(e.amount || 0), 0);
+    const rev515 = monthEntries.filter((e) => String(e.credit_account || '').startsWith('515')).reduce((s, e) => s + Number(e.amount || 0), 0);
+    const rev711 = monthEntries.filter((e) => String(e.credit_account || '').startsWith('711')).reduce((s, e) => s + Number(e.amount || 0), 0);
     const totalRevenue = rev511 + rev515 + rev711;
 
-    const exp632 = monthEntries.filter((e) => e.debit_account === '632').reduce((s, e) => s + Number(e.amount || 0), 0);
-    const exp641 = monthEntries.filter((e) => e.debit_account === '641').reduce((s, e) => s + Number(e.amount || 0), 0);
-    const exp642 = monthEntries.filter((e) => e.debit_account === '642').reduce((s, e) => s + Number(e.amount || 0), 0);
-    const exp635 = monthEntries.filter((e) => e.debit_account === '635').reduce((s, e) => s + Number(e.amount || 0), 0);
-    const exp811 = monthEntries.filter((e) => e.debit_account === '811').reduce((s, e) => s + Number(e.amount || 0), 0);
+    const exp632 = monthEntries.filter((e) => String(e.debit_account || '').startsWith('632')).reduce((s, e) => s + Number(e.amount || 0), 0);
+    const exp641 = monthEntries.filter((e) => String(e.debit_account || '').startsWith('641')).reduce((s, e) => s + Number(e.amount || 0), 0);
+    const exp642 = monthEntries.filter((e) => String(e.debit_account || '').startsWith('642')).reduce((s, e) => s + Number(e.amount || 0), 0);
+    const exp635 = monthEntries.filter((e) => String(e.debit_account || '').startsWith('635')).reduce((s, e) => s + Number(e.amount || 0), 0);
+    const exp811 = monthEntries.filter((e) => String(e.debit_account || '').startsWith('811')).reduce((s, e) => s + Number(e.amount || 0), 0);
     const totalExpense = exp632 + exp641 + exp642 + exp635 + exp811;
 
     const accountingProfit = totalRevenue - totalExpense;
 
     // Chi phí không được trừ theo luật thuế TNDN (Mục B4)
     const b4Entries = monthEntries.filter(
-      (e) => e.tax_non_deductible === true ||
-             (e.description || '').toLowerCase().includes('phạt') ||
-             (e.description || '').toLowerCase().includes('không hóa đơn')
+      (e) =>
+        e.tax_non_deductible === true ||
+        e.tax_non_deductible_b4 === true ||
+        e.is_cit_deductible === false ||
+        (e.description || '').toLowerCase().includes('phạt') ||
+        (e.description || '').toLowerCase().includes('không hóa đơn')
     );
     const b4Amount = b4Entries.reduce((s, e) => s + Number(e.amount || 0), 0);
 
@@ -588,8 +596,21 @@ export default function GeneralAccounting({ setActiveTab }) {
     const citAmount = citYtd ? citYtd.citDiffThisMonth : Math.round(Math.max(0, accountingProfit + b4Amount) * (citRate / 100));
     const netProfit = accountingProfit - citAmount;
 
-    const isClosed = allEntries.some((e) => (e.voucher_no || '').startsWith(prefix));
-    const isCogsPosted = allEntries.some((e) => (e.voucher_no || '') === cogsVoucherNo);
+    const isClosed = allEntries.some(
+      (e) =>
+        !e.is_cancelled &&
+        !e.is_reversed &&
+        ((e.voucher_no || '').startsWith(prefix) ||
+          (e.source_module === 'PERIOD_CLOSING' && (e.entry_date || '').startsWith(periodMonth)))
+    );
+    const isCogsPosted = allEntries.some(
+      (e) =>
+        !e.is_cancelled &&
+        !e.is_reversed &&
+        ((e.voucher_no || '') === cogsVoucherNo ||
+          (e.source_ref_id || '') === cogsVoucherNo ||
+          (e.source_module === 'COGS_BQGQ' && (e.entry_date || '').startsWith(periodMonth)))
+    );
 
     return {
       rev511, rev515, rev711, totalRevenue,
@@ -5300,20 +5321,32 @@ export default function GeneralAccounting({ setActiveTab }) {
 
                 <div className="text-[11px] text-slate-600 space-y-1 bg-white p-2.5 rounded-[var(--radius-md)] border border-slate-100">
                   <div className="flex justify-between">
-                    <span>Khấu hao Trụ bơm, Bồn bể, Mái che (Nợ 641 / Có 214):</span>
-                    <span className="font-mono font-bold text-slate-900">{formatVND(monthlyClosingStatus?.steps?.STEP_2_DEPRECIATION?.data?.salesDepr || 18500000)} ₫</span>
+                    <span>Khấu hao Trụ bơm, Bồn bể, Mái che (Nợ 6414 / Có 2141):</span>
+                    <span className="font-mono font-bold text-slate-900">{formatVND(monthlyClosingStatus?.steps?.STEP_2_DEPRECIATION?.data?.salesDepr ?? 0)} ₫</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Khấu hao Thiết bị VP & Xe công tác (Nợ 642 / Có 214):</span>
-                    <span className="font-mono font-bold text-slate-900">{formatVND(monthlyClosingStatus?.steps?.STEP_2_DEPRECIATION?.data?.adminDepr || 6500000)} ₫</span>
+                    <span>Khấu hao Thiết bị VP & Xe công tác (Nợ 6424 / Có 2141):</span>
+                    <span className="font-mono font-bold text-slate-900">{formatVND(monthlyClosingStatus?.steps?.STEP_2_DEPRECIATION?.data?.adminDepr ?? 0)} ₫</span>
                   </div>
                   <div className="flex justify-between pt-1 border-t border-slate-100 font-bold text-slate-900">
-                    <span>Tổng khấu hao trích trong tháng:</span>
-                    <span className="font-mono text-teal-800">{formatVND(monthlyClosingStatus?.steps?.STEP_2_DEPRECIATION?.data?.totalAmount || 25000000)} ₫</span>
+                    <span>Tổng khấu hao trích trong tháng ({monthlyClosingStatus?.steps?.STEP_2_DEPRECIATION?.data?.assetCount ?? 0} TSCĐ):</span>
+                    <span className="font-mono text-teal-800">{formatVND(monthlyClosingStatus?.steps?.STEP_2_DEPRECIATION?.data?.totalAmount ?? 0)} ₫</span>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-1">
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMainTab('JOURNALS_AND_EQUITY');
+                      setSubTab('FIXED_ASSETS_242');
+                      setFaViewType('FIXED_ASSET_211');
+                    }}
+                    className="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer"
+                  >
+                    Quản lý danh mục TSCĐ (211)
+                  </button>
+                  <div className="flex items-center gap-2">
                   {monthlyClosingStatus?.steps?.STEP_2_DEPRECIATION?.isPosted ? (
                     <>
                       <button
@@ -5321,25 +5354,31 @@ export default function GeneralAccounting({ setActiveTab }) {
                         onClick={() => setPreviewVoucherNo(monthlyClosingStatus.steps.STEP_2_DEPRECIATION.voucherNo)}
                         className="px-2.5 py-1 bg-white border border-slate-200 text-teal-700 hover:bg-slate-50 rounded-lg text-xs font-bold"
                       >
-                        Xem Phiếu NVK
+                        Xem Chứng Từ
                       </button>
                       <button
                         type="button"
                         onClick={() => handleCancelClosingStep('STEP_2_DEPRECIATION')}
                         className="px-2.5 py-1 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-lg text-xs font-bold"
                       >
-                        Hủy Bước Này
+                        {isSupabaseMode() ? 'Ghi Đảo Bước Này' : 'Hủy Bước Này'}
                       </button>
                     </>
                   ) : (
                     <button
                       type="button"
+                      disabled={(monthlyClosingStatus?.steps?.STEP_2_DEPRECIATION?.data?.totalAmount ?? 0) <= 0}
                       onClick={() => handleRunClosingStep('STEP_2_DEPRECIATION')}
-                      className="px-3.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-1"
+                      className={`px-3.5 py-1.5 rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-1 ${
+                        (monthlyClosingStatus?.steps?.STEP_2_DEPRECIATION?.data?.totalAmount ?? 0) > 0
+                          ? 'bg-teal-600 hover:bg-teal-700 text-white cursor-pointer'
+                          : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                      }`}
                     >
                       <i className="ph ph-lightning"></i> Ghi Sổ Khấu Hao TSCĐ
                     </button>
                   )}
+                  </div>
                 </div>
               </div>
 
@@ -5363,20 +5402,32 @@ export default function GeneralAccounting({ setActiveTab }) {
 
                 <div className="text-[11px] text-slate-600 space-y-1 bg-white p-2.5 rounded-[var(--radius-md)] border border-slate-100">
                   <div className="flex justify-between">
-                    <span>Bảo hộ LĐ, kiểm định trụ bơm, PCCC (Nợ 641 / Có 242):</span>
-                    <span className="font-mono font-bold text-slate-900">{formatVND(monthlyClosingStatus?.steps?.STEP_3_ALLOCATION?.data?.salesAlloc || 8200000)} ₫</span>
+                    <span>Bảo hộ LĐ, kiểm định trụ bơm, PCCC (Nợ 6413 / Có 242):</span>
+                    <span className="font-mono font-bold text-slate-900">{formatVND(monthlyClosingStatus?.steps?.STEP_3_ALLOCATION?.data?.salesAlloc ?? 0)} ₫</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Phần mềm kế toán & CCDC văn phòng (Nợ 642 / Có 242):</span>
-                    <span className="font-mono font-bold text-slate-900">{formatVND(monthlyClosingStatus?.steps?.STEP_3_ALLOCATION?.data?.adminAlloc || 4300000)} ₫</span>
+                    <span>Phần mềm kế toán & CCDC văn phòng (Nợ 6423 / Có 242):</span>
+                    <span className="font-mono font-bold text-slate-900">{formatVND(monthlyClosingStatus?.steps?.STEP_3_ALLOCATION?.data?.adminAlloc ?? 0)} ₫</span>
                   </div>
                   <div className="flex justify-between pt-1 border-t border-slate-100 font-bold text-slate-900">
-                    <span>Tổng phân bổ chi phí 242 trong tháng:</span>
-                    <span className="font-mono text-teal-800">{formatVND(monthlyClosingStatus?.steps?.STEP_3_ALLOCATION?.data?.totalAmount || 12500000)} ₫</span>
+                    <span>Tổng phân bổ chi phí 242 trong tháng ({monthlyClosingStatus?.steps?.STEP_3_ALLOCATION?.data?.toolCount ?? 0} khoản mục):</span>
+                    <span className="font-mono text-teal-800">{formatVND(monthlyClosingStatus?.steps?.STEP_3_ALLOCATION?.data?.totalAmount ?? 0)} ₫</span>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-1">
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMainTab('JOURNALS_AND_EQUITY');
+                      setSubTab('FIXED_ASSETS_242');
+                      setFaViewType('PREPAID_242');
+                    }}
+                    className="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer"
+                  >
+                    Quản lý CCDC & CP trả trước (242)
+                  </button>
+                  <div className="flex items-center gap-2">
                   {monthlyClosingStatus?.steps?.STEP_3_ALLOCATION?.isPosted ? (
                     <>
                       <button
@@ -5384,25 +5435,31 @@ export default function GeneralAccounting({ setActiveTab }) {
                         onClick={() => setPreviewVoucherNo(monthlyClosingStatus.steps.STEP_3_ALLOCATION.voucherNo)}
                         className="px-2.5 py-1 bg-white border border-slate-200 text-teal-700 hover:bg-slate-50 rounded-lg text-xs font-bold"
                       >
-                        Xem Phiếu NVK
+                        Xem Chứng Từ
                       </button>
                       <button
                         type="button"
                         onClick={() => handleCancelClosingStep('STEP_3_ALLOCATION')}
                         className="px-2.5 py-1 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-lg text-xs font-bold"
                       >
-                        Hủy Bước Này
+                        {isSupabaseMode() ? 'Ghi Đảo Bước Này' : 'Hủy Bước Này'}
                       </button>
                     </>
                   ) : (
                     <button
                       type="button"
+                      disabled={(monthlyClosingStatus?.steps?.STEP_3_ALLOCATION?.data?.totalAmount ?? 0) <= 0}
                       onClick={() => handleRunClosingStep('STEP_3_ALLOCATION')}
-                      className="px-3.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-1"
+                      className={`px-3.5 py-1.5 rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-1 ${
+                        (monthlyClosingStatus?.steps?.STEP_3_ALLOCATION?.data?.totalAmount ?? 0) > 0
+                          ? 'bg-teal-600 hover:bg-teal-700 text-white cursor-pointer'
+                          : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                      }`}
                     >
                       <i className="ph ph-lightning"></i> Ghi Sổ Phân Bổ 242
                     </button>
                   )}
+                  </div>
                 </div>
               </div>
 
