@@ -110,7 +110,7 @@ export const buildServiceResponse = ({
 
 export const getPaginationRange = (page = 1, pageSize = 50) => {
   const safePage = Math.max(1, Number(page) || 1);
-  const safeSize = Math.min(200, Math.max(1, Number(pageSize) || 50));
+  const safeSize = Math.min(1000, Math.max(1, Number(pageSize) || 50));
   const from = (safePage - 1) * safeSize;
   const to = from + safeSize - 1;
   return { page: safePage, pageSize: safeSize, from, to };

@@ -135,9 +135,10 @@ export default function LedgersAndTax() {
   });
   const [serverTaxSummary, setServerTaxSummary] = useState(null);
   const [serverTaxLoading, setServerTaxLoading] = useState(false);
-  const [selectedLedgerAcc, setSelectedLedgerAcc] = useState('1121');
+  const [selectedLedgerAcc, setSelectedLedgerAcc] = useState('131');
   const [selectedCustomerId, setSelectedCustomerId] = useState('ALL');
-  const [taxPeriod, setTaxPeriod] = useState('2026-11');
+  const [taxPeriod, setTaxPeriod] = useState('2026-01');
+  const [periodAutoSynced, setPeriodAutoSynced] = useState(false);
   const [xmlStatusBanner, setXmlStatusBanner] = useState('');
   const [uiErrorBanner, setUiErrorBanner] = useState('');
   const [confirmDialog, setConfirmDialog] = useState(null);
@@ -168,7 +169,7 @@ export default function LedgersAndTax() {
 
   // State Tờ khai thuế 01/GTGT (HTKK - NOTE 4)
   const [vatPeriodType, setVatPeriodType] = useState('MONTH'); // 'MONTH' | 'QUARTER'
-  const [vatQuarter, setVatQuarter] = useState('Q4-2026');
+  const [vatQuarter, setVatQuarter] = useState('Q1-2026');
   const [vatBox22Override, setVatBox22Override] = useState(null);
   const [isEditingBox22, setIsEditingBox22] = useState(false);
   const [showVatA4Modal, setShowVatA4Modal] = useState(false);
@@ -180,11 +181,11 @@ export default function LedgersAndTax() {
   const [activeBookTab, setActiveBookTab] = useState('CDPS'); // CDPS | NKC | SO_CAI | SO_QUY_NH | CONG_NO | NXT_KHO | TSCD_CCDC | SO_CHI_TIET_S38
 
   // State Sổ Chi Tiết Đa Năng Mẫu S38-DN
-  const [selectedS38Account, setSelectedS38Account] = useState('641');
+  const [selectedS38Account, setSelectedS38Account] = useState('131');
   const [s38PartnerFilter, setS38PartnerFilter] = useState('ALL');
 
   // State Quản lý Hóa đơn Đầu vào & Chi phí Mua ngoài
-  const [pinvMonth, setPinvMonth] = useState('2026-11');
+  const [pinvMonth, setPinvMonth] = useState('2026-01');
   const [pinvStation, setPinvStation] = useState('ALL');
   const [pinvExpenseType, setPinvExpenseType] = useState('ALL');
   const [pinvPaymentStatus, setPinvPaymentStatus] = useState('ALL');
@@ -216,17 +217,42 @@ export default function LedgersAndTax() {
     vat_deductible: true,
     tax_non_deductible_b4: false,
   });
-  const [bookPeriodType, setBookPeriodType] = useState('MONTH'); // MONTH | QUARTER | YEAR | CUSTOM
-  const [bookMonth, setBookMonth] = useState('2026-11');
-  const [bookQuarter, setBookQuarter] = useState('Q4-2026');
+  const [bookPeriodType, setBookPeriodType] = useState('YEAR'); // MONTH | QUARTER | YEAR | CUSTOM (mặc định YEAR để mở ra thấy ngay 100% phát sinh trong năm)
+  const [bookMonth, setBookMonth] = useState('2026-01');
+  const [bookQuarter, setBookQuarter] = useState('Q1-2026');
   const [bookYear, setBookYear] = useState('2026');
-  const [bookFromDate, setBookFromDate] = useState('2026-11-01');
-  const [bookToDate, setBookToDate] = useState('2026-11-30');
+  const [bookFromDate, setBookFromDate] = useState('2026-01-01');
+  const [bookToDate, setBookToDate] = useState('2026-01-31');
   const [bookStation, setBookStation] = useState('ALL');
-  const [selectedBookAccount, setSelectedBookAccount] = useState('1111');
+  const [selectedBookAccount, setSelectedBookAccount] = useState('131');
   const [selectedCashBankBook, setSelectedCashBankBook] = useState('1111'); // 1111 (S07) | 1121 (S08)
   const [selectedPartnerSide, setSelectedPartnerSide] = useState('131'); // 131 | 331
   const [isBookPrintMode, setIsBookPrintMode] = useState(false);
+
+  // Tự động đồng bộ tháng mặc định (bookMonth / taxPeriod / pinvMonth) theo tháng mới nhất có bút toán POSTED thực tế (chỉ chạy 1 lần)
+  useEffect(() => {
+    if (periodAutoSynced) return;
+    const list = Array.isArray(allJournalEntries) ? allJournalEntries : [];
+    const postedDates = list
+      .filter((e) => (e?.doc_status || e?.status || 'POSTED') === 'POSTED')
+      .map((e) => String(e?.entry_date || e?.date || '').slice(0, 7))
+      .filter((ym) => /^\d{4}-\d{2}$/.test(ym))
+      .sort();
+    if (postedDates.length > 0) {
+      const latestYm = postedDates[postedDates.length - 1];
+      const yr = latestYm.slice(0, 4);
+      const q = Math.ceil(Number(latestYm.slice(5, 7)) / 3);
+      setBookMonth(latestYm);
+      setTaxPeriod(latestYm);
+      setPinvMonth(latestYm);
+      setBookYear(yr);
+      setBookQuarter(`Q${q}-${yr}`);
+      setVatQuarter(`Q${q}-${yr}`);
+      setBookFromDate(`${latestYm}-01`);
+      setBookToDate(getLastDayOfMonth(latestYm));
+      setPeriodAutoSynced(true);
+    }
+  }, [allJournalEntries, periodAutoSynced]);
 
   // State Import Sao kê Ngân hàng hàng loạt & Bank Reconcile Suite
   const [bankStatementRaw, setBankStatementRaw] = useState(
@@ -905,7 +931,11 @@ export default function LedgersAndTax() {
   // 1. Bảng Cân Đối Số Phát Sinh (Mẫu S06-DN)
   const trialBalanceRows = useMemo(() => {
     const openList = extractOpeningAccountsList(openingBalances);
-    const entries = Array.isArray(allJournalEntries) ? allJournalEntries : [];
+    const entries = (Array.isArray(allJournalEntries) ? allJournalEntries : []).filter((e) => {
+      if (!e) return false;
+      const st = String(e.doc_status || e.status || 'POSTED').toUpperCase();
+      return st !== 'DRAFT' && st !== 'PENDING' && st !== 'VOIDED';
+    });
     return effectiveCdpsAccounts.map((acc) => {
       const obDebit = openList
         .filter((o) => normalizeAccountForCdps(o.account_code || o.accountCode || o.code) === acc.code)
@@ -1975,26 +2005,52 @@ export default function LedgersAndTax() {
     };
   }, [bookPeriodType, bookMonth, bookQuarter, bookYear, bookFromDate, bookToDate]);
 
+  const postedJournalEntries = useMemo(() => {
+    return (Array.isArray(allJournalEntries) ? allJournalEntries : []).filter((e) => {
+      if (!e) return false;
+      const st = String(e.doc_status || e.status || 'POSTED').toUpperCase();
+      return st !== 'DRAFT' && st !== 'PENDING' && st !== 'VOIDED';
+    });
+  }, [allJournalEntries]);
+
+  const matchBookEntryStation = useCallback(
+    (e) => {
+      if (!bookStation || bookStation === 'ALL') return true;
+      const targetUpper = String(bookStation).toUpperCase();
+      const entryCode = String(e?.station_code || '').toUpperCase();
+      if (entryCode && entryCode === targetUpper) return true;
+      const matchedSt = (stations || []).find(
+        (s) =>
+          String(s.station_code || s.code || '').toUpperCase() === targetUpper ||
+          String(s.id) === String(bookStation)
+      );
+      if (matchedSt && e?.station_id && String(e.station_id) === String(matchedSt.id)) return true;
+      return false;
+    },
+    [bookStation, stations]
+  );
+
   const bookFilteredEntries = useMemo(() => {
-    const list = Array.isArray(allJournalEntries) ? allJournalEntries : [];
-    return list
+    return postedJournalEntries
       .filter((e) => {
-        const d = e.entry_date || '';
-        if (d < bookDateRange.start || d > bookDateRange.end) return false;
-        if (bookStation !== 'ALL' && e.station_code && e.station_code !== bookStation) return false;
-        return true;
+        const d = String(e.entry_date || e.date || '').slice(0, 10);
+        if (!d || d < bookDateRange.start || d > bookDateRange.end) return false;
+        return matchBookEntryStation(e);
       })
-      .sort((a, b) => (a.entry_date || '').localeCompare(b.entry_date || '') || (a.id || 0) - (b.id || 0));
-  }, [allJournalEntries, bookDateRange, bookStation]);
+      .sort(
+        (a, b) =>
+          String(a.entry_date || '').localeCompare(String(b.entry_date || '')) ||
+          String(a.voucher_no || a.id || '').localeCompare(String(b.voucher_no || b.id || ''))
+      );
+  }, [postedJournalEntries, bookDateRange, matchBookEntryStation]);
 
   const { bookCdpsRows, bookCdpsTotals } = useMemo(() => {
     const openList = extractOpeningAccountsList(openingBalances);
 
-    const priorEntries = (Array.isArray(allJournalEntries) ? allJournalEntries : []).filter((e) => {
-      const d = e.entry_date || '';
-      if (d >= bookDateRange.start) return false;
-      if (bookStation !== 'ALL' && e.station_code && e.station_code !== bookStation) return false;
-      return true;
+    const priorEntries = postedJournalEntries.filter((e) => {
+      const d = String(e.entry_date || e.date || '').slice(0, 10);
+      if (!d || d >= bookDateRange.start) return false;
+      return matchBookEntryStation(e);
     });
 
     let totalInitDebit = 0;
@@ -2067,7 +2123,7 @@ export default function LedgersAndTax() {
         closeCredit: totalCloseCredit,
       },
     };
-  }, [effectiveCdpsAccounts, openingBalances, allJournalEntries, bookDateRange, bookStation, bookFilteredEntries]);
+  }, [effectiveCdpsAccounts, openingBalances, postedJournalEntries, matchBookEntryStation, bookDateRange, bookFilteredEntries]);
 
   const { bookSoCaiRows, bookSoCaiTotals, bookSoCaiInitial } = useMemo(() => {
     const targetAcc = normalizeAccountForCdps(selectedBookAccount);
@@ -2174,11 +2230,12 @@ export default function LedgersAndTax() {
         role: 'CUSTOMER',
       })),
     ];
+    const scopedEntries = postedJournalEntries.filter(matchBookEntryStation);
     const partnerMap = computePartnerBalances(
       bookDateRange.start,
       bookDateRange.end,
       openingBalances,
-      allJournalEntries,
+      scopedEntries,
       mergedPartners
     );
     const computedRows = Object.values(partnerMap || {});
@@ -2224,7 +2281,7 @@ export default function LedgersAndTax() {
           closeCredit: Number(r.ap_close_credit || 0),
         }));
     }
-  }, [selectedPartnerSide, creditCustomers, partners, openingBalances, allJournalEntries, bookDateRange]);
+  }, [selectedPartnerSide, creditCustomers, partners, openingBalances, postedJournalEntries, matchBookEntryStation, bookDateRange]);
 
   const bookInventoryRows = useMemo(() => {
     // Tổng hợp Sổ NXT Kho Hàng Hóa (S10-DN) chuẩn TT99:
@@ -2249,8 +2306,8 @@ export default function LedgersAndTax() {
     const inRange = (rawDate) => {
       const d = String(rawDate || '').slice(0, 10);
       if (!d) return false;
-      if (bookDateRange?.fromDate && d < bookDateRange.fromDate) return false;
-      if (bookDateRange?.toDate && d > bookDateRange.toDate) return false;
+      if (bookDateRange?.start && d < bookDateRange.start) return false;
+      if (bookDateRange?.end && d > bookDateRange.end) return false;
       return true;
     };
     const matchBookStation = (row) => {
@@ -2640,53 +2697,79 @@ export default function LedgersAndTax() {
   // Ngưỡng thanh toán không dùng tiền mặt từ hệ thống (mặc định 5.000.000đ từ 01/07/2025)
   const nonCashThreshold = Number(systemConfig?.accountingTax?.nonCashPaymentThreshold || 5000000);
 
+  const partnerDisplayById = useMemo(() => {
+    const m = new Map();
+    (Array.isArray(partners) ? partners : []).forEach((p) => {
+      if (!p?.id) return;
+      const label = p.partner_name || p.name || p.partner_code || String(p.id);
+      m.set(String(p.id), p.partner_code ? `[${p.partner_code}] ${label}` : label);
+    });
+    (Array.isArray(creditCustomers) ? creditCustomers : []).forEach((c) => {
+      if (!c?.id || m.has(String(c.id))) return;
+      const label = c.company_name || c.customer_name || c.customer_code || String(c.id);
+      m.set(String(c.id), c.customer_code ? `[${c.customer_code}] ${label}` : label);
+    });
+    return m;
+  }, [partners, creditCustomers]);
+
+  const resolveEntryPartnerLabel = useCallback(
+    (e) => {
+      if (e?.partner_name) return e.partner_name;
+      if (e?.partner_id && partnerDisplayById.has(String(e.partner_id))) {
+        return partnerDisplayById.get(String(e.partner_id));
+      }
+      return e?.partner_id ? String(e.partner_id) : '';
+    },
+    [partnerDisplayById]
+  );
+
   // Danh sách đối tượng có phát sinh cho tài khoản S38 đã chọn
   const s38AvailablePartners = useMemo(() => {
-    const list = Array.isArray(allJournalEntries) ? allJournalEntries : [];
+    const targetAcc = normalizeAccountForCdps(selectedS38Account);
     const set = new Set();
-    list.forEach((e) => {
-      if (e.debit_account === selectedS38Account || e.credit_account === selectedS38Account) {
-        if (e.partner_name) set.add(e.partner_name);
-        else if (e.partner_id) set.add(e.partner_id);
+    postedJournalEntries.forEach((e) => {
+      if (
+        normalizeAccountForCdps(e.debit_account) === targetAcc ||
+        normalizeAccountForCdps(e.credit_account) === targetAcc
+      ) {
+        const label = resolveEntryPartnerLabel(e);
+        if (label) set.add(label);
       }
     });
     return Array.from(set).sort();
-  }, [allJournalEntries, selectedS38Account]);
+  }, [postedJournalEntries, selectedS38Account, resolveEntryPartnerLabel]);
 
-  // Số dư đầu kỳ cho Sổ Chi Tiết S38
+  // Số dư đầu kỳ cho Sổ Chi Tiết S38 (khớp 100% với CĐPS, đã cộng dồn priorEntries trước kỳ)
   const s38InitialBalance = useMemo(() => {
-    const openList = extractOpeningAccountsList(openingBalances);
     const targetAcc = normalizeAccountForCdps(selectedS38Account);
-    const matched = openList.filter(
-      (o) => normalizeAccountForCdps(o.account_code || o.accountCode || o.code) === targetAcc
-    );
-    const d = matched.reduce((s, o) => s + Number(o.opening_debit ?? o.debitOpening ?? 0), 0);
-    const c = matched.reduce((s, o) => s + Number(o.opening_credit ?? o.creditOpening ?? 0), 0);
-    const isDebitSide = ['1', '2', '6', '8'].some((prefix) => targetAcc.startsWith(prefix));
+    const cdpsRow = bookCdpsRows.find((r) => r.code === targetAcc);
+    const d = Number(cdpsRow?.initDebit || 0);
+    const c = Number(cdpsRow?.initCredit || 0);
+    const isDebitSide = d !== c ? d >= c : ['1', '2', '6', '8'].some((prefix) => targetAcc.startsWith(prefix));
     const balance = isDebitSide ? Math.max(0, d - c) : Math.max(0, c - d);
     return { debit: d, credit: c, balance, isDebitSide };
-  }, [openingBalances, selectedS38Account]);
+  }, [bookCdpsRows, selectedS38Account]);
 
   // Các dòng nghiệp vụ phát sinh của Sổ S38-DN
   const s38Rows = useMemo(() => {
-    const list = Array.isArray(allJournalEntries) ? allJournalEntries : [];
-    const isDebitNormal = ['1', '2', '6', '8'].some((prefix) => selectedS38Account.startsWith(prefix));
+    const targetAcc = normalizeAccountForCdps(selectedS38Account);
+    const isDebitNormal = ['1', '2', '6', '8'].some((prefix) => targetAcc.startsWith(prefix));
 
-    const filtered = list.filter((e) => {
-      const d = e.entry_date || '';
-      if (d < bookDateRange.start || d > bookDateRange.end) return false;
-      if (bookStation !== 'ALL' && e.station_code !== bookStation) return false;
+    const filtered = bookFilteredEntries.filter((e) => {
       if (s38PartnerFilter !== 'ALL') {
-        const p = e.partner_name || e.partner_id || '';
+        const p = resolveEntryPartnerLabel(e);
         if (p !== s38PartnerFilter) return false;
       }
-      return e.debit_account === selectedS38Account || e.credit_account === selectedS38Account;
-    }).sort((a, b) => (a.entry_date || '').localeCompare(b.entry_date || ''));
+      return (
+        normalizeAccountForCdps(e.debit_account) === targetAcc ||
+        normalizeAccountForCdps(e.credit_account) === targetAcc
+      );
+    });
 
     let currentBalance = s38InitialBalance.balance;
 
     return filtered.map((e) => {
-      const isDebit = e.debit_account === selectedS38Account;
+      const isDebit = normalizeAccountForCdps(e.debit_account) === targetAcc;
       const psDebit = isDebit ? Number(e.amount || 0) : 0;
       const psCredit = !isDebit ? Number(e.amount || 0) : 0;
       const contra = isDebit ? e.credit_account : e.debit_account;
@@ -2697,11 +2780,12 @@ export default function LedgersAndTax() {
         currentBalance += psCredit - psDebit;
       }
 
+      const resolvedPartner = resolveEntryPartnerLabel(e);
       return {
         id: e.id,
         date: e.entry_date,
         voucher_no: e.voucher_no,
-        partner_name: e.partner_name,
+        partner_name: resolvedPartner,
         partner_id: e.partner_id,
         description: e.description,
         contra,
@@ -2711,7 +2795,7 @@ export default function LedgersAndTax() {
         is_b4: Boolean(e.tax_non_deductible || e.is_tax_valid === false),
       };
     });
-  }, [allJournalEntries, selectedS38Account, bookDateRange, bookStation, s38PartnerFilter, s38InitialBalance]);
+  }, [bookFilteredEntries, selectedS38Account, s38PartnerFilter, s38InitialBalance, resolveEntryPartnerLabel]);
 
   // Tổng cộng phát sinh S38
   const s38Totals = useMemo(() => {
@@ -5147,11 +5231,15 @@ export default function LedgersAndTax() {
                   className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-[var(--radius-md)] text-xs font-bold text-slate-800"
                 >
                   <option value="ALL">Toàn Hệ Thống ({companyShortName})</option>
-                  {stations.map((s) => (
-                    <option key={s.id || s.code} value={s.code}>
-                      {s.code} - {s.name}
-                    </option>
-                  ))}
+                  {stations.map((s) => {
+                    const stCode = s.station_code || s.code || String(s.id);
+                    const stName = s.station_name || s.name || stCode;
+                    return (
+                      <option key={s.id || stCode} value={stCode}>
+                        {stCode} - {stName}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
@@ -5403,7 +5491,7 @@ export default function LedgersAndTax() {
                     onChange={(e) => setSelectedBookAccount(e.target.value)}
                     className="px-3 py-1.5 bg-white border border-slate-200 rounded-[var(--radius-md)] text-xs font-bold text-slate-800"
                   >
-                    {TT99_CHART_OF_ACCOUNTS.map((a) => (
+                    {effectiveCdpsAccounts.map((a) => (
                       <option key={a.code} value={a.code}>
                         TK {a.code} - {a.name}
                       </option>
@@ -5834,7 +5922,7 @@ export default function LedgersAndTax() {
                         <td className="px-4 py-2.5 font-medium text-slate-900">{a.name}</td>
                         <td className="px-3 py-2.5">
                           <span className={`px-2 py-0.5 rounded font-bold text-[11px] ${
-                            a.type === 'TSCĐ' ? 'bg-[var(--teal-soft)] text-[var(--teal)] border border-[var(--teal)]/30' : 'bg-purple-50 text-purple-700 border border-purple-200'
+                            String(a.type || '').startsWith('TSCĐ') ? 'bg-[var(--teal-soft)] text-[var(--teal)] border border-[var(--teal)]/30' : 'bg-purple-50 text-purple-700 border border-purple-200'
                           }`}>
                             {a.type}
                           </span>
