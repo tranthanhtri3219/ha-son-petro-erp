@@ -33,7 +33,8 @@ const INBOUND_DEBIT_OPTIONS = [
   { code: '6421', label: '6421 — Chi phí QLDN' },
   { code: '641', label: '641 — Chi phí bán hàng tại trạm' },
   { code: '242', label: '242 — Chi phí trả trước / CCDC' },
-  { code: '211', label: '211 — Tài sản cố định' },
+  { code: '211', label: '211 — Tài sản cố định hữu hình' },
+  { code: '213', label: '213 — TSCĐ vô hình / Phần mềm' },
 ];
 
 /**
@@ -249,10 +250,10 @@ export default function GdtBatchAutoPostModal({
           if (patch.debit_account === '1561') {
             next.posting_mode = 'INVENTORY_STOCK';
             next.tank_allocations = suggestTankAllocationsForInvoice(p.invoice, tankBaremTables, next.station_id);
-          } else if (patch.debit_account === '211') {
+          } else if (patch.debit_account === '211' || patch.debit_account === '213') {
             next.posting_mode = 'ASSET_OR_TOOL';
             next.asset_kind = 'ASSET';
-            next.useful_months = 60;
+            next.useful_months = patch.debit_account === '213' ? 36 : 60;
           } else if (patch.debit_account === '242') {
             next.posting_mode = 'ASSET_OR_TOOL';
             next.asset_kind = 'TOOL';

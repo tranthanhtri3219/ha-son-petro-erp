@@ -8,6 +8,7 @@ import {
 } from '../services/gdtInvoiceService';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import { getEffectiveChartOfAccounts } from '../utils/tt99CustomAccounts';
+import { matchFuelItem } from '../utils/fuelMatcher';
 
 const VAT_GROUPS = [
   {
@@ -70,7 +71,18 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
   const tctMeta = getTctStatusMeta(invoice?.tct_status);
   const blockedByTct = isTctStatusBlocked(invoice?.tct_status);
 
-  // Tự nhận diện hóa đơn Lãi vay ngân hàng (TK 635) để gợi ý đúng ngay khi mở Drawer
+  // Tự nhận diện hóa đơn xăng dầu (dù BVMT gộp sẵn = 0), lãi vay (635), trả trước/CCDC (242) hoặc TSCĐ (211/213)
+  const isFuelPurchaseInvoice = useMemo(() => {
+    if (!isInbound || !invoice) return false;
+    if (Number(invoice.env_tax_amount || 0) > 0) return true;
+    const items = Array.isArray(invoice.items) ? invoice.items : [];
+    return items.some((it) => {
+      const c = String(it?.code || it?.item_code || '').trim();
+      const n = String(it?.name || it?.item_name || '').trim();
+      return (c && matchFuelItem(c).is_fuel) || (n && matchFuelItem(n).is_fuel);
+    });
+  }, [isInbound, invoice]);
+
   const isBankInterestInvoice = useMemo(() => {
     if (!isInbound || !invoice) return false;
     const seller = String(invoice.seller_name || '').toLowerCase();
@@ -84,7 +96,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
 
   const [subTab, setSubTab] = useState('VOUCHER'); // 'VOUCHER' | 'STOCK' | 'TAX'
   const [postingMode, setPostingMode] = useState(() =>
-    isInbound && Number(invoice?.env_tax_amount || 0) > 0 ? 'INVENTORY_STOCK' : isInbound ? 'SERVICE_EXPENSE' : 'SALES_B2B'
+    isFuelPurchaseInvoice ? 'INVENTORY_STOCK' : isInbound ? 'SERVICE_EXPENSE' : 'SALES_B2B'
   );
   const [stationId, setStationId] = useState(() =>
     isBankInterestInvoice ? '' : invoice?.station_id || stations?.[0]?.id || ''
@@ -92,7 +104,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
   const [partnerId, setPartnerId] = useState('');
   const [debitAccount, setDebitAccount] = useState(() =>
     isInbound
-      ? Number(invoice?.env_tax_amount || 0) > 0
+      ? isFuelPurchaseInvoice
         ? '1561'
         : isBankInterestInvoice
         ? '635'

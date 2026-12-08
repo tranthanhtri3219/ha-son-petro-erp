@@ -25,7 +25,13 @@ const LOAN_INTEREST_RE =
   /LÃI VAY|LAI VAY|LÃI TIỀN VAY|LAI TIEN VAY|TIỀN LÃI NGÂN HÀNG|TIEN LAI NGAN HANG|INTEREST COLLECTION|LOAN INTEREST|LÃI TÍN DỤNG|LAI TIN DUNG|LÃI QUÁ HẠN|LAI QUA HAN|LÃI KHẾ ƯỚC|LAI KHE UOC|LÃI PHẢI TRẢ|LAI PHAI TRA/i;
 
 const UTILITY_SOFTWARE_RE =
-  /M-INVOICE|MINVOICE|HÓA ĐƠN ĐIỆN TỬ|HOA DON DIEN TU|CHỮ KÝ SỐ|CHU KY SO|PHẦN MỀM|PHAN MEM|VIETTEL|VNPT|FPT|MISA|ĐIỆN LỰC|DIEN LUC|CẤP NƯỚC|CAP NUOC|VIỄN THÔNG|VIEN THONG|INTERNET|CƯỚC|CUOC|PHÍ BẢO TRÌ|PHI BAO TRI/i;
+  /M-INVOICE|MINVOICE|HÓA ĐƠN ĐIỆN TỬ|HOA DON DIEN TU|CHỮ KÝ SỐ|CHU KY SO|PHẦN MỀM|PHAN MEM|BẢN QUYỀN|BAN QUYEN|VIETTEL|VNPT|FPT|MISA|ĐIỆN LỰC|DIEN LUC|CẤP NƯỚC|CAP NUOC|VIỄN THÔNG|VIEN THONG|INTERNET|CƯỚC|CUOC|PHÍ BẢO TRÌ|PHI BAO TRI/i;
+
+const SOFTWARE_LICENSE_RE =
+  /PHẦN MỀM|PHAN MEM|BẢN QUYỀN|BAN QUYEN|LICENSE|MISA|M-INVOICE|MINVOICE|CHỮ KÝ SỐ|CHU KY SO|HÓA ĐƠN ĐIỆN TỬ|HOA DON DIEN TU/i;
+
+const PREPAID_MULTI_PERIOD_RE =
+  /BẢO HIỂM|BAO HIEM|CHÁY NỔ|CHAY NO|THUÊ MẶT BẰNG|THUE MAT BANG|THUÊ CỬA HÀNG|THUE CUA HANG|THUÊ TRẠM|THUE TRAM|THUÊ ĐẤT|THUE DAT|CHỮ KÝ SỐ|CHU KY SO|PHẦN MỀM|PHAN MEM|BẢN QUYỀN|BAN QUYEN|GIA HẠN|GIA HAN/i;
 
 const RESTAURANT_HOSPITALITY_RE =
   /NHÀ HÀNG|NHA HANG|QUÁN ĂN|QUAN AN|ĂN UỐNG|AN UONG|TIẾP KHÁCH|TIEP KHACH|KHÁCH SẠN|KHACH SAN|CÀ PHÊ|CA PHE|\bCAFE\b|COFFEE|QUÀ BIẾU|QUA BIEU|ẨM THỰC|AM THUC/i;
@@ -275,7 +281,41 @@ export function classifyInboundInvoiceLocal(invoice, context = {}) {
     };
   }
 
-  // 5. Phần mềm, HĐĐT, điện nước, viễn thông -> TK 6427
+  // 5a. Phần mềm / Bản quyền >= 30 triệu -> TSCĐ vô hình 213 (REVIEW, bỏ tick sẵn để Kế toán duyệt số tháng)
+  if (subtotalAmt >= 30_000_000 && SOFTWARE_LICENSE_RE.test(fullText)) {
+    return {
+      ...base,
+      posting_mode: 'ASSET_OR_TOOL',
+      asset_kind: 'ASSET',
+      useful_months: 36,
+      debit_account: '213',
+      credit_account: '331',
+      confidence: 'REVIEW',
+      selected: false,
+      needsAi: false,
+      sourceRule: 'INTANGIBLE_213',
+      reason: 'Phần mềm / bản quyền ≥ 30 triệu → Gợi ý TSCĐ vô hình TK 213 (kiểm tra số tháng khấu hao).',
+    };
+  }
+
+  // 5b. Phần mềm / Chữ ký số / Bảo hiểm / Thuê mặt bằng trả trước nhiều kỳ từ 3 – < 30 triệu -> TK 242 (REVIEW)
+  if (subtotalAmt >= 3_000_000 && subtotalAmt < 30_000_000 && PREPAID_MULTI_PERIOD_RE.test(fullText)) {
+    return {
+      ...base,
+      posting_mode: 'ASSET_OR_TOOL',
+      asset_kind: 'TOOL',
+      useful_months: 12,
+      debit_account: '242',
+      credit_account: '331',
+      confidence: 'REVIEW',
+      selected: false,
+      needsAi: false,
+      sourceRule: 'PREPAID_242',
+      reason: 'Chi phí trả trước (phần mềm / bảo hiểm / chữ ký số / thuê trạm 3–30 triệu) → Gợi ý phân bổ TK 242 (12 tháng).',
+    };
+  }
+
+  // 5c. Phần mềm, HĐĐT, điện nước, viễn thông giá trị nhỏ (< 3 triệu hoặc dịch vụ định kỳ hàng tháng) -> TK 6427
   if (UTILITY_SOFTWARE_RE.test(fullText)) {
     return {
       ...base,
