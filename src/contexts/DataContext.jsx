@@ -158,6 +158,7 @@ import {
 } from '../services/adminComplianceService';
 import {
   postManualVoucherBundleRemote,
+  postBankStatementEntriesRemote,
   reverseVoucherRpc,
 } from '../services/voucherService';
 import {
@@ -2547,35 +2548,26 @@ export function DataProvider({ children }) {
     });
     if (newEntries.length > 0) {
       if (isSupabaseMode() && userProfile?.company_id) {
-        for (const item of newEntries) {
-          const isInflow = String(item.debit_account || '').startsWith('112');
-          await postManualVoucherBundleRemote({
-            companyId: userProfile.company_id,
-            stationId: null,
-            voucherType: isInflow ? 'BC' : 'BN',
-            voucherDate: item.entry_date,
-            voucherNo: item.voucher_no,
-            description: item.description,
-            sourceModule: item.source_module,
-            entries: [
-              {
-                debit_account: item.debit_account,
-                credit_account: item.credit_account,
-                amount: item.amount,
-                description: item.description,
-              },
-            ],
-            idempotencyKey: `bank-stmt:${item.voucher_no}:${item.entry_date}:${item.amount}`,
-          });
-        }
-        const nextRecIds = [...new Set([...(Array.isArray(bankReconciledIds) ? bankReconciledIds : []), ...newIds])];
-        setBankReconciledIds(nextRecIds);
-        await patchSystemConfigExtraRemote({
-          companyId: userProfile.company_id,
-          patch: { bank_reconciled_ids: nextRecIds },
-          userId: userProfile?.id || null,
+        const postRes = await postBankStatementEntriesRemote({
+          entries: newEntries,
+          bankAccount: bankAccCode,
+          sourceModule: `Sao kê ${bankName}`,
+          stations,
+          partners,
+          b2bCustomers: rawCustomers,
         });
-        await refreshAccountingPeriod({ silent: true });
+        if (postRes.postedEntries.length > 0) {
+          const postedIds = postRes.postedEntries.map((e) => e.id);
+          const nextRecIds = [...new Set([...(Array.isArray(bankReconciledIds) ? bankReconciledIds : []), ...postedIds])];
+          setBankReconciledIds(nextRecIds);
+          await patchSystemConfigExtraRemote({
+            companyId: userProfile.company_id,
+            patch: { bank_reconciled_ids: nextRecIds },
+            userId: userProfile?.id || null,
+          });
+          await refreshAccountingPeriod({ silent: true });
+        }
+        return postRes.postedEntries.length;
       } else {
         setManualJournalEntries((prev) => [...newEntries, ...prev]);
         setBankReconciledIds((prev) => [...new Set([...prev, ...newIds])]);
@@ -6160,9 +6152,9 @@ export function DataProvider({ children }) {
               )
             );
           }
-        } else if (matchType === 'POS_131' || matchType === 'POS_113') {
+        } else if (matchType === 'POS_131' || matchType === 'POS_113' || matchType === 'RETAIL_131') {
           debitAcc = bankAccount;
-          creditAcc = '131-POS';
+          creditAcc = '131';
         } else if (matchType === 'B2B_131') {
           debitAcc = bankAccount;
           creditAcc = '131';
@@ -6178,46 +6170,50 @@ export function DataProvider({ children }) {
         } else if (matchType === 'LOAN_INTEREST_635') {
           debitAcc = '635';
           creditAcc = bankAccount;
-        } else if (matchType === 'TAX_INSURANCE_338') {
-          debitAcc = '338';
+        } else if (matchType === 'TAX_INSURANCE_338' || matchType === 'INSURANCE_3383') {
+          debitAcc = '3383';
           creditAcc = bankAccount;
-        } else if (matchType === 'REQUEST_PAYMENT') {
-          debitAcc = erpRecord?.expense_account || '642';
+        } else if (matchType === 'REQUEST_PAYMENT' || matchType === 'BANK_FEE_6427') {
+          debitAcc = erpRecord?.expense_account || '6427';
           creditAcc = bankAccount;
         } else if (matchType === 'QR_M16_MATCH') {
-          // Kiểm tra xem đã có bút toán QR từ Ca M16 (shiftLogs) khớp ngày & số tiền chưa
           const hasExistingShiftQr = (Array.isArray(shiftLogs) ? shiftLogs : []).some((sh) => {
             const shQr = Number(sh.qr_transfer_collected ?? sh.customer_bank_transfer ?? 0);
             return shQr > 0 && Math.abs(shQr - amount) <= 1000 && (!sh.shift_date || !entryDate || sh.shift_date === entryDate);
           });
           if (hasExistingShiftQr) {
-            // Đã ghi Nợ 1121 / Có 5111 từ Ca M16 -> CHỈ đối khớp, KHÔNG sinh thêm bút toán trùng Nợ 1121 / Có 1121
             skipJournalEntry = true;
           } else {
             debitAcc = bankAccount;
-            creditAcc = '5111';
+            creditAcc = '131';
           }
         }
 
-        // Ưu tiên tài khoản đối ứng nếu dòng sao kê hoặc cặp đối khớp có chỉ định cụ thể (trừ trường hợp QR đã khớp)
+        // Ưu tiên tài khoản đối ứng do người dùng chỉnh sửa hoặc engine gợi ý
         if (!skipJournalEntry) {
           if (pair.suggestedDebit || bankRow.suggestedDebit) {
-            debitAcc = pair.suggestedDebit || bankRow.suggestedDebit;
+            debitAcc = String(pair.suggestedDebit || bankRow.suggestedDebit).trim();
           }
           const customCredit = pair.suggestedCredit || bankRow.suggestedCredit;
           if (customCredit && !(matchType === 'QR_M16_MATCH' && String(customCredit).startsWith('1121'))) {
-            creditAcc = customCredit;
+            creditAcc = String(customCredit).trim();
           }
+
+          const resolvedPartnerId = pair.partnerId || bankRow.partnerId || null;
+          const resolvedPartnerName = pair.partnerName || bankRow.partnerName || bankRow.counterparty || erpRecord?.name || '';
 
           newEntries.push({
             id: jeId,
+            row_id: bankRow.id || null,
             voucher_no: vNo,
             entry_date: entryDate,
             debit_account: debitAcc,
             credit_account: creditAcc,
             amount: amount,
             description: bankRow.description || `Đối khớp sao kê ${bankAccount} - ${vNo}`,
-            partner_name: bankRow.counterparty || erpRecord?.name || 'Ngân hàng',
+            partner_id: resolvedPartnerId,
+            partner_name: resolvedPartnerName,
+            is_internal_transfer: Boolean(pair.isInternalTransfer || bankRow.isInternalTransfer),
             source_module: 'BANK_RECONCILE',
             source_ref_id: bankRow.refNo || bankRow.id,
             reconciled: true,
@@ -6250,28 +6246,32 @@ export function DataProvider({ children }) {
       const nextReconciledIds = [...new Set([...(Array.isArray(bankReconciledIds) ? bankReconciledIds : []), ...newReconciledIds])];
 
       if (isSupabaseMode() && userProfile?.company_id) {
-        for (const item of newEntries) {
-          const isInflow = String(item.debit_account || '').startsWith('112');
-          await postManualVoucherBundleRemote({
-            companyId: userProfile.company_id,
-            stationId: null,
-            voucherType: isInflow ? 'BC' : 'BN',
-            voucherDate: item.entry_date,
-            voucherNo: item.voucher_no,
-            description: item.description,
-            sourceModule: 'BANK_RECONCILE',
-            partnerName: item.partner_name || null,
-            entries: [
-              {
-                debit_account: item.debit_account,
-                credit_account: item.credit_account,
-                amount: Math.round(Number(item.amount || 0)),
-                description: item.description,
-              },
-            ],
-            idempotencyKey: `bank-rec:${bankAccount}:${item.voucher_no}:${item.entry_date}:${Math.round(Number(item.amount || 0))}`,
-          });
+        const postRes = await postBankStatementEntriesRemote({
+          entries: newEntries,
+          bankAccount,
+          sourceModule: 'BANK_RECONCILE',
+          stations,
+          partners,
+          b2bCustomers: rawCustomers,
+        });
+
+        if (postRes.postedEntries.length === 0 && newEntries.length > 0) {
+          const firstErr = postRes.errors[0]?.error || 'Không thể ghi sổ các dòng sao kê vào Supabase.';
+          return {
+            success: false,
+            count: 0,
+            createdCount: 0,
+            errors: postRes.errors,
+            message: `Ghi sổ thất bại (${postRes.errors.length}/${newEntries.length} dòng lỗi): ${firstErr}`,
+          };
         }
+
+        const postedRowIds = postRes.postedEntries.map((e) => e.row_id).filter(Boolean);
+        const failedIds = postRes.errors.map((e) => {
+          const src = newEntries.find((it) => it.id === e.id);
+          return src?.row_id || e.id;
+        });
+
         setBankReconciledIds(nextReconciledIds);
         await patchSystemConfigExtraRemote({
           companyId: userProfile.company_id,
@@ -6279,11 +6279,35 @@ export function DataProvider({ children }) {
           userId: userProfile?.id || null,
         });
         await refreshAccountingPeriod({ silent: true });
-      } else {
-        setManualJournalEntries((prev) => [...(Array.isArray(prev) ? prev : []), ...newEntries]);
-        setVoucherVault((prev) => [...newVouchers, ...(Array.isArray(prev) ? prev : [])]);
-        setBankReconciledIds(nextReconciledIds);
+
+        logAuditEvent({
+          action: 'RECONCILE_BANK_BATCH',
+          action_name: 'Duyệt Đối khớp & Ghi sổ Hàng loạt Sao kê Ngân hàng',
+          module: 'TreasuryAndLoans',
+          actor: currentUser?.full_name || 'Kế toán',
+          details: `Ghi sổ thành công ${postRes.postedEntries.length}/${newEntries.length} giao dịch sao kê TK ${bankAccount} (${postRes.postedVoucherNos.join(', ')}).`,
+        });
+
+        const errNote =
+          postRes.errors.length > 0
+            ? ` (${postRes.errors.length} dòng lỗi giữ lại để kiểm tra: ${postRes.errors[0].error})`
+            : '';
+
+        return {
+          success: true,
+          count: postRes.postedEntries.length,
+          createdCount: postRes.postedEntries.length,
+          postedRowIds,
+          failedIds,
+          errors: postRes.errors,
+          vouchers: postRes.postedVoucherNos,
+          message: `Đã ghi sổ ${postRes.postedEntries.length}/${newEntries.length} chứng từ sao kê vào ${bankAccount}.${errNote}`,
+        };
       }
+
+      setManualJournalEntries((prev) => [...(Array.isArray(prev) ? prev : []), ...newEntries]);
+      setVoucherVault((prev) => [...newVouchers, ...(Array.isArray(prev) ? prev : [])]);
+      setBankReconciledIds(nextReconciledIds);
 
       logAuditEvent({
         action: 'RECONCILE_BANK_BATCH',
@@ -6297,11 +6321,13 @@ export function DataProvider({ children }) {
         success: true,
         count: matchedPairs.length,
         createdCount: newEntries.length,
+        postedRowIds: matchedPairs.map((p) => p.bankRow?.id).filter(Boolean),
+        failedIds: [],
         vouchers: newVouchers.map((v) => v.voucher_no),
-        message: `Đã đối khớp & ghi sổ thành công ${matchedPairs.length} giao dịch sao kê vào ${bankAccount}!`,
+        message: `Đã đối khớp & ghi sổ thành công ${matchedPairs.length} giao dịch sao kê vào ${bankAccount}.`,
       };
     },
-    [voucherVault, shiftLogs, bankReconciledIds, userProfile, numberToVietnameseWords, setShiftLogs, setManualJournalEntries, setVoucherVault, setBankReconciledIds, refreshAccountingPeriod, logAuditEvent]
+    [voucherVault, shiftLogs, bankReconciledIds, userProfile, stations, partners, rawCustomers, numberToVietnameseWords, setShiftLogs, setManualJournalEntries, setVoucherVault, setBankReconciledIds, refreshAccountingPeriod, logAuditEvent]
   );
 
   // Alias tương thích ngược cho runPeriodEndClosing

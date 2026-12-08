@@ -1341,6 +1341,9 @@ export default function LedgersAndTax() {
             partners,
             creditCustomers,
             stations,
+            purchaseInvoices,
+            salesInvoices,
+            allJournalEntries,
             isPayrollMonthAlreadyPaid,
           };
           const res = parseBankStatementFile(fileData, file.name, reconcileBankAccount, contextData);
@@ -1420,11 +1423,17 @@ export default function LedgersAndTax() {
         outflow: item.outflow,
         description: item.description,
         counterparty: item.counterparty,
+        partnerId: item.partnerId || null,
+        partnerName: item.partnerName || item.counterparty || '',
+        isInternalTransfer: Boolean(item.isInternalTransfer),
         suggestedDebit: item.suggestedDebit,
         suggestedCredit: item.suggestedCredit,
       },
       erpRecord: item.erpRecord,
       matchType: item.matchType,
+      partnerId: item.partnerId || null,
+      partnerName: item.partnerName || item.counterparty || '',
+      isInternalTransfer: Boolean(item.isInternalTransfer),
       suggestedDebit: item.suggestedDebit,
       suggestedCredit: item.suggestedCredit,
     }));

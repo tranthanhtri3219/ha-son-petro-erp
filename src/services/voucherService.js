@@ -570,7 +570,7 @@ const resolvePartnerUuid = (partnerRef, partnerName, partners = [], b2bCustomers
   const matchedPartner = (Array.isArray(partners) ? partners : []).find((p) => {
     const pCode = String(p.partner_code || p.code || '').trim().toUpperCase();
     const pTax = String(p.tax_code || '').trim().toUpperCase();
-    const pName = String(p.partner_name || p.full_name || p.company_name || '').trim().toUpperCase();
+    const pName = String(p.partner_name || p.full_name || p.company_name || p.name || '').trim().toUpperCase();
     return (key && (pCode === key || pTax === key)) || (nameKey && pName === nameKey);
   });
   if (matchedPartner?.id && VOUCHER_UUID_RE.test(String(matchedPartner.id))) {
@@ -665,4 +665,102 @@ export const postManualVoucherBundleRemote = async ({
     idempotency_key: idempotencyKey || null,
     lines: safeLines,
   });
+};
+
+/**
+ * Ghi sổ hàng loạt các dòng sao kê ngân hàng (BC / BN) qua `post_voucher_rpc`
+ * Có bắt lỗi từng dòng, gắn `partner_id` (131 / 331 / KHACH_LE) và chống ghi trùng bằng idempotency_key.
+ */
+export const postBankStatementEntriesRemote = async ({
+  entries = [],
+  bankAccount = '1121',
+  sourceModule = 'BANK_RECONCILE',
+  stations = [],
+  partners = [],
+  b2bCustomers = [],
+} = {}) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { postedEntries: [], postedVoucherNos: [], errors: [], mode: 'local' };
+  }
+
+  const postedEntries = [];
+  const postedVoucherNos = [];
+  const errors = [];
+
+  for (const item of Array.isArray(entries) ? entries : []) {
+    const debitAcc = String(item.debit_account || '').trim();
+    const creditAcc = String(item.credit_account || '').trim();
+    const amt = Math.round(Number(item.amount || 0));
+
+    if (!debitAcc || !creditAcc || amt <= 0) {
+      errors.push({
+        id: item.id,
+        description: item.description || item.voucher_no,
+        error: 'Thiếu TK Nợ/Có hoặc số tiền không hợp lệ (> 0).',
+      });
+      continue;
+    }
+
+    if (debitAcc === creditAcc) {
+      errors.push({
+        id: item.id,
+        description: item.description || item.voucher_no,
+        error: `TK Nợ (${debitAcc}) và TK Có (${creditAcc}) không được trùng nhau.`,
+      });
+      continue;
+    }
+
+    const isInflow = debitAcc === bankAccount || (debitAcc.startsWith('112') && !creditAcc.startsWith('112'));
+    const isInternal = Boolean(
+      item.is_internal_transfer ||
+        (debitAcc.startsWith('112') && creditAcc.startsWith('112')) ||
+        (debitAcc.startsWith('112') && creditAcc.startsWith('111')) ||
+        (debitAcc.startsWith('111') && creditAcc.startsWith('112'))
+    );
+    const refPart = String(item.source_ref_id || item.voucher_no || item.id || '').trim().slice(0, 60);
+    const descHash = String(item.description || '').trim().slice(0, 40);
+    const idempKey = `bank-stmt:${bankAccount}:${item.entry_date}:${debitAcc}:${creditAcc}:${amt}:${refPart || descHash}`;
+
+    const res = await postManualVoucherBundleRemote({
+      voucherType: isInflow ? 'BC' : 'BN',
+      voucherDate: item.entry_date,
+      description: item.description || `Sao kê ngân hàng ${bankAccount}`,
+      stationId: item.station_id || item.station_code || null,
+      partnerId: item.partner_id || null,
+      partnerName: item.partner_name || '',
+      isInternalTransfer: isInternal,
+      isAuto: false,
+      sourceModule: item.source_module || sourceModule,
+      sourceRefId: item.source_ref_id || null,
+      idempotencyKey: idempKey,
+      lines: [
+        {
+          debit_account: debitAcc,
+          credit_account: creditAcc,
+          amount: amt,
+          description: item.description || `Sao kê ngân hàng ${bankAccount}`,
+          station_id: item.station_id || item.station_code || null,
+          partner_id: item.partner_id || null,
+          partner_name: item.partner_name || '',
+        },
+      ],
+      stations,
+      partners,
+      b2bCustomers,
+    });
+
+    if (res?.error) {
+      errors.push({
+        id: item.id,
+        description: item.description || item.voucher_no,
+        error: typeof res.error === 'string' ? res.error : res.error?.message || 'Lỗi ghi sổ Supabase.',
+      });
+    } else {
+      const serverVoucherNo = res?.data?.voucher_no || item.voucher_no;
+      postedEntries.push({ ...item, voucher_no: serverVoucherNo });
+      postedVoucherNos.push(serverVoucherNo);
+    }
+  }
+
+  return { postedEntries, postedVoucherNos, errors, mode: 'supabase' };
 };

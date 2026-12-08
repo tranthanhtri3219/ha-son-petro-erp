@@ -1,13 +1,14 @@
 /**
  * bankStatementReconcileEngine.js
- * Bộ máy đọc file sao kê ngân hàng đa định dạng (.xlsx, .xls, .csv) & Tự động đối soát (Auto-Match)
- * Chuẩn hóa theo Thông tư 99/2025/TT-BTC cho Hà Sơn Petro - E-Office
+ * Bộ máy đọc sao kê ngân hàng đa định dạng (.xlsx, .xls, .csv) cho Shinhan Bank, ACB, MB Bank, VCB, BIDV, TCB & mẫu ERP
+ * Tự động dò dòng tiêu đề, tách Thu/Chi, đối chiếu NCC (331), KH B2B (131), Khách lẻ QR/POS (131 KHACH_LE),
+ * phát hiện chuyển tiền nội bộ và chống ghi sổ trùng theo Thông tư 99/2025/TT-BTC.
  */
 
 import * as XLSX from 'xlsx';
 import { getTodayVN } from './vnDate.js';
 
-// Mẫu 14 giao dịch thực chiến chuẩn Tháng 11/2026 (Khớp sao_ke_acb_11_2026.xlsx)
+// Mẫu 14 giao dịch chuẩn dùng cho môi trường test / tải mẫu nhanh
 export const STANDARD_TEST_BANK_STATEMENTS = [
   {
     stt: 1,
@@ -19,7 +20,7 @@ export const STANDARD_TEST_BANK_STATEMENTS = [
     outflow: 0,
     inflow: 150000000,
     balance: 950000000,
-    hintContra: 'Khớp QR M16 (không ghi trùng)',
+    hintContra: '131',
   },
   {
     stt: 2,
@@ -31,7 +32,7 @@ export const STANDARD_TEST_BANK_STATEMENTS = [
     outflow: 0,
     inflow: 200000000,
     balance: 1150000000,
-    hintContra: 'Khớp QR M16 (không ghi trùng)',
+    hintContra: '131',
   },
   {
     stt: 3,
@@ -43,7 +44,7 @@ export const STANDARD_TEST_BANK_STATEMENTS = [
     outflow: 0,
     inflow: 280000000,
     balance: 1430000000,
-    hintContra: '1111-CH01',
+    hintContra: '1111',
   },
   {
     stt: 4,
@@ -55,7 +56,7 @@ export const STANDARD_TEST_BANK_STATEMENTS = [
     outflow: 0,
     inflow: 380000000,
     balance: 1810000000,
-    hintContra: '1111-CH02',
+    hintContra: '1111',
   },
   {
     stt: 5,
@@ -79,7 +80,7 @@ export const STANDARD_TEST_BANK_STATEMENTS = [
     outflow: 0,
     inflow: 30000000,
     balance: 1990000000,
-    hintContra: '131-POS',
+    hintContra: '131',
   },
   {
     stt: 7,
@@ -175,555 +176,1192 @@ export const STANDARD_TEST_BANK_STATEMENTS = [
     outflow: 12160000,
     inflow: 0,
     balance: 903660500,
-    hintContra: '338',
+    hintContra: '3383',
   },
 ];
 
-/**
- * Chuẩn hóa số tiền từ chuỗi hoặc số
- */
-function parseCleanNumber(val) {
-  if (val === undefined || val === null || val === '') return 0;
-  if (typeof val === 'number') return isNaN(val) ? 0 : val;
-  const cleaned = String(val).replace(/,/g, '').replace(/\s/g, '').trim();
-  const num = Number(cleaned);
-  return isNaN(num) ? 0 : num;
+// ============================================================================
+// 1. CHUẨN HÓA CHUỖI, NGÀY, SỐ TIỀN
+// ============================================================================
+
+export function normalizeBankText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'D')
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s./-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const STOP_ORG_WORDS = new Set([
+  'CONG', 'TY', 'CTY', 'TNHH', 'MTV', 'CP', 'CO', 'PHAN', 'TRACH', 'NHIEM', 'HUU', 'HAN',
+  'MOT', 'THANH', 'VIEN', 'DOANH', 'NGHIEP', 'TU', 'NHAN', 'DNTN', 'THUONG', 'MAI', 'DICH',
+  'VU', 'SAN', 'XUAT', 'XAY', 'DUNG', 'VAN', 'TAI', 'TM', 'DV', 'SX', 'XD', 'VT', 'TMDV',
+  'CHI', 'NHANH', 'CN', 'VP', 'VAN', 'PHONG', 'DAI', 'DIEN', 'VIET', 'NAM', 'VN', 'THE',
+  'AND', 'LTD', 'CO', 'JSC', 'CORP', 'COMPANY', 'LIMITED', 'BANK', 'NGAN', 'HANG', 'TMCP',
+  'DAU', 'TU', 'PHAT', 'TRIEN', 'KINH', 'DOANH', 'TONG', 'CUA', 'TRAM', 'XANG', 'DAU',
+]);
+
+function extractDistinctiveTokens(orgName) {
+  const norm = normalizeBankText(orgName).replace(/[./-]/g, ' ');
+  return norm
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2 && !STOP_ORG_WORDS.has(tok) && !/^\d+$/.test(tok));
 }
 
 /**
- * Chuẩn hóa ngày về YYYY-MM-DD
+ * Phân tích số tiền chuẩn cho cả format Việt Nam (1.500.000 hoặc 1.500.000,00)
+ * và format quốc tế (1,500,000 hoặc 1,500,000.00), hỗ trợ số âm và dấu ngoặc kế toán (1,500,000).
  */
-function parseCleanDate(val) {
-  if (!val) return getTodayVN();
+export function parseCleanNumber(val) {
+  if (val === undefined || val === null || val === '') return 0;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+
+  let str = String(val).trim();
+  if (!str || str === '-' || str === '--') return 0;
+
+  let isNegative = false;
+  if (str.startsWith('(') && str.endsWith(')')) {
+    isNegative = true;
+    str = str.slice(1, -1).trim();
+  }
+  if (str.startsWith('-')) {
+    isNegative = true;
+    str = str.slice(1).trim();
+  } else if (str.startsWith('+')) {
+    str = str.slice(1).trim();
+  }
+
+  // Loại bỏ đơn vị tiền tệ và khoảng trắng
+  str = str.replace(/VND|VNĐ|₫|\s/gi, '');
+  if (!str) return 0;
+
+  const hasDot = str.includes('.');
+  const hasComma = str.includes(',');
+
+  if (hasDot && hasComma) {
+    // Dấu xuất hiện sau cùng là dấu thập phân
+    if (str.lastIndexOf(',') > str.lastIndexOf('.')) {
+      str = str.replace(/\./g, '').replace(',', '.');
+    } else {
+      str = str.replace(/,/g, '');
+    }
+  } else if (hasComma) {
+    // Nếu có đúng 1 dấu phẩy và sau nó là 1–2 chữ số (vd: 150000,50) -> thập phân; ngược lại là phân cách nghìn
+    const parts = str.split(',');
+    if (parts.length === 2 && parts[1].length <= 2) {
+      str = `${parts[0]}.${parts[1]}`;
+    } else {
+      str = str.replace(/,/g, '');
+    }
+  } else if (hasDot) {
+    const parts = str.split('.');
+    if (parts.length === 2 && parts[1].length <= 2) {
+      // thập phân (vd: 150000.00)
+    } else {
+      // phân cách nghìn kiểu VN (vd: 1.500.000)
+      str = str.replace(/\./g, '');
+    }
+  }
+
+  const num = Number(str);
+  if (!Number.isFinite(num)) return 0;
+  return isNegative ? -Math.abs(num) : num;
+}
+
+/**
+ * Chuẩn hóa ngày giao dịch về YYYY-MM-DD (hỗ trợ JS Date, Excel serial, DD/MM/YYYY, DD/MM/YYYY HH:mm:ss, DD-MM-YYYY, YYYY-MM-DD)
+ */
+export function parseCleanDate(val) {
+  if (!val && val !== 0) return '';
+
   if (val instanceof Date && !isNaN(val.getTime())) {
     const y = val.getFullYear();
     const m = String(val.getMonth() + 1).padStart(2, '0');
     const d = String(val.getDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
   }
-  const str = String(val).trim();
-  // YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
-  // DD/MM/YYYY
-  if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(str)) {
-    const parts = str.split('/');
-    const d = parts[0].padStart(2, '0');
-    const m = parts[1].padStart(2, '0');
-    const y = parts[2];
-    return `${y}-${m}-${d}`;
-  }
-  // DD-MM-YYYY
-  if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(str)) {
-    const parts = str.split('-');
-    const d = parts[0].padStart(2, '0');
-    const m = parts[1].padStart(2, '0');
-    const y = parts[2];
-    return `${y}-${m}-${d}`;
-  }
-  return getTodayVN();
-}
 
-/**
- * Trích xuất giá trị trường theo danh sách tên cột có thể có
- */
-function findRowValue(row, possibleNames) {
-  for (const name of possibleNames) {
-    if (row[name] !== undefined && row[name] !== null && String(row[name]).trim() !== '') {
-      return row[name];
-    }
-    const lowerName = name.toLowerCase();
-    for (const key of Object.keys(row)) {
-      if (key.trim().toLowerCase() === lowerName && row[key] !== undefined && row[key] !== null) {
-        return row[key];
-      }
+  // Excel serial date (thường từ năm 2000 trở lên: 36526 -> 73050)
+  if (typeof val === 'number' && val > 30000 && val < 80000) {
+    const utcDays = Math.floor(val - 25569);
+    const dt = new Date(utcDays * 86400 * 1000);
+    if (!isNaN(dt.getTime())) {
+      const y = dt.getUTCFullYear();
+      const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(dt.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
     }
   }
+
+  const raw = String(val).trim();
+  if (!raw) return '';
+
+  // Lấy phần ngày (bỏ phần giờ nếu có, vd "15/01/2026 08:32:10" hoặc "2026-01-15T08:00:00")
+  const datePart = raw.split(/[\sT]/)[0];
+
+  // YYYY-MM-DD hoặc YYYY/MM/DD
+  let m = datePart.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) {
+    return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  }
+
+  // DD/MM/YYYY hoặc DD-MM-YYYY hoặc DD.MM.YYYY
+  m = datePart.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (m) {
+    const d = Number(m[1]);
+    const mo = Number(m[2]);
+    // Phòng trường hợp MM/DD/YYYY nếu số thứ 2 > 12
+    if (mo > 12 && d <= 12) {
+      return `${m[3]}-${String(d).padStart(2, '0')}-${String(mo).padStart(2, '0')}`;
+    }
+    return `${m[3]}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  // DD/MM/YY
+  m = datePart.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2})$/);
+  if (m) {
+    return `20${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  }
+
   return '';
 }
 
+// ============================================================================
+// 2. NHẬN DIỆN NGÂN HÀNG & TỰ ĐỘNG DÒ DÒNG TIÊU ĐỀ (SHINHAN, ACB, MB, VCB, BIDV, TCB)
+// ============================================================================
+
+const HEADER_SYNONYMS = {
+  date: [
+    'NGAY GIAO DICH', 'NGAY GD', 'NGAY HIEU LUC', 'NGAY HACH TOAN', 'NGAY CHUNG TU',
+    'NGAY GIA TRI', 'NGAY', 'NGAY_GD', 'TRANSACTION DATE', 'TRANS DATE', 'TRANS. DATE',
+    'VALUE DATE', 'POSTING DATE', 'BOOKING DATE', 'TX DATE', 'DATE',
+  ],
+  refNo: [
+    'MA THAM CHIEU', 'SO THAM CHIEU', 'MA GIAO DICH', 'SO GIAO DICH', 'SO GD', 'SO BUT TOAN',
+    'SO CHUNG TU', 'MA BUT TOAN', 'SO HOA DON', 'MA DOI CHIEU', 'REF NO', 'REFNO', 'REF',
+    'REFERENCE NO', 'REFERENCE NUMBER', 'REFERENCE', 'TRANSACTION ID', 'TRANS ID', 'DOC NO',
+    'FT', 'TRACE NO', 'MADOICHIEU', 'MATHAMCHIEU', 'SOGD',
+  ],
+  counterparty: [
+    'DOI TAC / NGUOI NOP - NHAN', 'DOI TAC', 'NGUOI NOP - NHAN', 'NGUOI NOP / NHAN',
+    'NGUOI THU HUONG', 'TEN NGUOI THU HUONG', 'BEN THU HUONG', 'NGUOI CHUYEN',
+    'TEN NGUOI CHUYEN', 'TEN DOI TAC', 'TAI KHOAN DOI UNG', 'TEN TAI KHOAN DOI UNG',
+    'TEN TK DOI UNG', 'DOI TUONG', 'COUNTERPARTY', 'BENEFICIARY', 'BENEFICIARY NAME',
+    'SENDER', 'RECEIVER', 'DOITAC', 'NGUOI NHAN', 'NGUOI NOP',
+  ],
+  description: [
+    'NOI DUNG / DIEN GIAI', 'NOI DUNG GIAO DICH', 'NOI DUNG', 'DIEN GIAI', 'MO TA',
+    'CHI TIET GIAO DICH', 'CHI TIET', 'LY DO', 'DIENGIAI', 'TRANSACTION DETAILS',
+    'TRANSACTION DESCRIPTION', 'DESCRIPTION', 'DETAILS', 'REMARK', 'REMARKS',
+    'NARRATIVE', 'PARTICULARS', 'CONTENT',
+  ],
+  outflow: [
+    'GHI NO (TIEN RA)', 'SO TIEN GHI NO', 'PHAT SINH NO', 'GHI NO', 'TIEN RA',
+    'SO TIEN NO', 'RUT TIEN', 'CHI RA', 'NO', 'GHI_NO', 'WITHDRAWAL', 'WITHDRAW',
+    'DEBIT AMOUNT', 'DEBIT', 'DR AMOUNT', 'DR', 'OUTFLOW', 'PAYMENT',
+  ],
+  inflow: [
+    'GHI CO (TIEN VAO)', 'SO TIEN GHI CO', 'PHAT SINH CO', 'GHI CO', 'TIEN VAO',
+    'SO TIEN CO', 'GUI TIEN', 'THU VAO', 'CO', 'GHI_CO', 'DEPOSIT',
+    'CREDIT AMOUNT', 'CREDIT', 'CR AMOUNT', 'CR', 'INFLOW', 'RECEIPT',
+  ],
+  amount: [
+    'SO TIEN GIAO DICH', 'SO TIEN', 'SOTIEN', 'PHAT SINH', 'AMOUNT', 'TRANSACTION AMOUNT',
+  ],
+  type: [
+    'LOAI GIAO DICH', 'LOAI GD', 'LOAI', 'DR/CR', 'CR/DR', 'D/C', 'DEBIT/CREDIT', 'TYPE',
+  ],
+  balance: [
+    'SO DU (VND)', 'SO DU SAU GD', 'SO DU CUOI', 'SO DU', 'SODU',
+    'RUNNING BALANCE', 'CLOSING BALANCE', 'BALANCE',
+  ],
+  hintContra: [
+    'TK DOI UNG GOI Y', 'TK DOI UNG', 'TAI KHOAN DOI UNG KE TOAN', 'TK_DOI_UNG', 'DOI UNG',
+  ],
+};
+
+function matchHeaderKey(cellText) {
+  const norm = normalizeBankText(cellText);
+  if (!norm || norm.length > 60) return null;
+
+  // Ưu tiên khớp chính xác trước
+  for (const [field, list] of Object.entries(HEADER_SYNONYMS)) {
+    if (list.includes(norm)) return field;
+  }
+  // Khớp chứa từ khóa (tránh nhầm "NO" / "CO" quá ngắn với từ khác)
+  for (const [field, list] of Object.entries(HEADER_SYNONYMS)) {
+    for (const kw of list) {
+      if (kw.length >= 4 && norm.includes(kw)) {
+        // Không nhầm "TAI KHOAN DOI UNG" (counterparty) với "TK DOI UNG" (hintContra)
+        if (field === 'hintContra' && norm.includes('TAI KHOAN DOI UNG') && !norm.includes('KE TOAN')) continue;
+        // Không nhầm "NGAY" nằm trong "TU NGAY ... DEN NGAY"
+        if (field === 'date' && (norm.includes('TU NGAY') || norm.includes('DEN NGAY'))) continue;
+        return field;
+      }
+    }
+  }
+  return null;
+}
+
+export function detectBankFromText(text) {
+  const norm = normalizeBankText(text);
+  if (norm.includes('SHINHAN')) return { code: 'SHINHAN', accountCode: '1121.SHINHAN', label: 'Shinhan Bank' };
+  if (norm.includes('A CHAU') || /\bACB\b/.test(norm)) return { code: 'ACB', accountCode: '1121.ACB', label: 'Ngân hàng ACB' };
+  if (norm.includes('QUAN DOI') || norm.includes('MBBANK') || /\bMB\b/.test(norm) || norm.includes('MB BANK')) {
+    return { code: 'MB', accountCode: '1121.MB', label: 'MB Bank' };
+  }
+  if (norm.includes('VIETCOMBANK') || norm.includes('NGOAI THUONG') || /\bVCB\b/.test(norm)) {
+    return { code: 'VCB', accountCode: '1121.VCB', label: 'Vietcombank' };
+  }
+  if (norm.includes('BIDV') || norm.includes('DAU TU VA PHAT TRIEN')) {
+    return { code: 'BIDV', accountCode: '1121.BIDV', label: 'BIDV' };
+  }
+  if (norm.includes('TECHCOMBANK') || norm.includes('KY THUONG') || /\bTCB\b/.test(norm)) {
+    return { code: 'TCB', accountCode: '1121.TCB', label: 'Techcombank' };
+  }
+  return null;
+}
+
+function detectHeaderLayout(matrix) {
+  const maxScan = Math.min(matrix.length, 40);
+  let best = { score: 0, headerIdx: -1, dataStartIdx: 1, colMap: {} };
+
+  for (let r = 0; r < maxScan; r++) {
+    const row = Array.isArray(matrix[r]) ? matrix[r] : [];
+    const nextRow = Array.isArray(matrix[r + 1]) ? matrix[r + 1] : [];
+
+    // Xây dựng ánh xạ cột cho dòng r
+    const buildMap = (mergeNext) => {
+      const colMap = {};
+      const width = Math.max(row.length, mergeNext ? nextRow.length : 0);
+      for (let c = 0; c < width; c++) {
+        const topVal = String(row[c] ?? '').trim();
+        const subVal = mergeNext ? String(nextRow[c] ?? '').trim() : '';
+        const combined = subVal && subVal !== topVal ? `${topVal} ${subVal}`.trim() : topVal;
+        const field = (subVal && matchHeaderKey(subVal)) || matchHeaderKey(combined) || matchHeaderKey(topVal);
+        if (field && colMap[field] === undefined) {
+          colMap[field] = c;
+        }
+      }
+      return colMap;
+    };
+
+    const mapSingle = buildMap(false);
+    const scoreOf = (m) => {
+      let s = 0;
+      if (m.date !== undefined) s += 3;
+      if (m.description !== undefined) s += 3;
+      if (m.outflow !== undefined) s += 2;
+      if (m.inflow !== undefined) s += 2;
+      if (m.amount !== undefined) s += 2;
+      if (m.balance !== undefined) s += 1;
+      if (m.refNo !== undefined) s += 1;
+      if (m.counterparty !== undefined) s += 1;
+      return s;
+    };
+
+    let sSingle = scoreOf(mapSingle);
+    if (sSingle > best.score) {
+      best = { score: sSingle, headerIdx: r, dataStartIdx: r + 1, colMap: mapSingle };
+    }
+
+    // Kiểm tra trường hợp header 2 dòng gộp (rất hay gặp ở ACB / MB / Shinhan: "Phát sinh" -> "Nợ" | "Có")
+    if (r + 1 < maxScan) {
+      const nextDateVal = mapSingle.date !== undefined ? parseCleanDate(nextRow[mapSingle.date]) : '';
+      if (!nextDateVal) {
+        const mapMerged = buildMap(true);
+        const sMerged = scoreOf(mapMerged);
+        // Chỉ chọn merged nếu tìm thêm được cột outflow/inflow/description mà dòng đơn thiếu
+        if (
+          sMerged > sSingle &&
+          sMerged >= best.score &&
+          (mapMerged.outflow !== mapSingle.outflow || mapMerged.inflow !== mapSingle.inflow)
+        ) {
+          best = { score: sMerged, headerIdx: r, dataStartIdx: r + 2, colMap: mapMerged };
+        }
+      }
+    }
+  }
+
+  return best;
+}
+
+function isSummaryOrFooterRow(rowTextNorm) {
+  if (!rowTextNorm) return true;
+  const skipPrefixes = [
+    'TONG CONG', 'TONG PHAT SINH', 'CONG PHAT SINH', 'TOTAL', 'GRAND TOTAL',
+    'SO DU DAU KY', 'SO DU CUOI KY', 'OPENING BALANCE', 'CLOSING BALANCE',
+    'BEGINNING BALANCE', 'ENDING BALANCE', 'NGUOI LAP', 'KE TOAN TRUONG',
+    'GIAM DOC', 'KIEM SOAT VIEN', 'GHI CHU:', 'LUU Y:',
+  ];
+  return skipPrefixes.some((p) => rowTextNorm.startsWith(p) || rowTextNorm.includes(` ${p}`));
+}
+
+// ============================================================================
+// 3. BỘ ĐỐI CHIẾU 3 TẦNG: NCC (331) / KH B2B (131) / KHÁCH LẺ (KHACH_LE) / NỘI BỘ / TRÙNG
+// ============================================================================
+
+function findRetailPartner(partners = []) {
+  return (
+    (Array.isArray(partners) ? partners : []).find((p) => {
+      const code = normalizeBankText(p.partner_code || p.code || '');
+      const name = normalizeBankText(p.partner_name || p.name || p.company_name || '');
+      return code === 'KHACH_LE' || code === 'KH-LE' || name.includes('KHACH LE');
+    }) || null
+  );
+}
+
+function buildPartnerIndex(partners = [], creditCustomers = []) {
+  const map = new Map();
+  const addItem = (raw, defaultRole) => {
+    if (!raw) return;
+    const id = raw.partner_id || raw.id || null;
+    const name = String(raw.partner_name || raw.full_name || raw.name || raw.company_name || '').trim();
+    const code = String(raw.partner_code || raw.code || raw.customer_code || '').trim();
+    const taxCode = String(raw.tax_code || raw.taxCode || '').replace(/\D/g, '');
+    const role = String(raw.partner_type || raw.role_type || defaultRole || 'BOTH').toUpperCase();
+    if (!name && !code) return;
+    const key = id || `${code.toUpperCase()}_${normalizeBankText(name)}`;
+    const existing = map.get(key);
+    const tokens = extractDistinctiveTokens(name);
+    if (!existing) {
+      map.set(key, {
+        id,
+        name,
+        code,
+        taxCode,
+        role,
+        normName: normalizeBankText(name),
+        normCode: normalizeBankText(code),
+        tokens,
+      });
+    } else if (!existing.taxCode && taxCode) {
+      existing.taxCode = taxCode;
+    }
+  };
+  (Array.isArray(partners) ? partners : []).forEach((p) => addItem(p, p.partner_type || p.role_type || 'BOTH'));
+  (Array.isArray(creditCustomers) ? creditCustomers : []).forEach((c) => addItem(c, 'CUSTOMER'));
+  return Array.from(map.values());
+}
+
+function scorePartnerMatch(partner, textNorm, digitsOnly) {
+  if (!partner) return 0;
+  // 1. Khớp MST 10–13 chữ số
+  if (partner.taxCode && partner.taxCode.length >= 10 && digitsOnly.includes(partner.taxCode)) {
+    return 100;
+  }
+  // 2. Khớp mã đối tác (tối thiểu 4 ký tự, bỏ qua mã chung chung)
+  if (
+    partner.normCode &&
+    partner.normCode.length >= 4 &&
+    partner.normCode !== 'KHACH_LE' &&
+    new RegExp(`(^|[^A-Z0-9])${partner.normCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Z0-9]|$)`).test(textNorm)
+  ) {
+    return 96;
+  }
+  // 3. Khớp đầy đủ tên đã chuẩn hóa
+  if (partner.normName && partner.normName.length >= 6 && textNorm.includes(partner.normName)) {
+    return 95;
+  }
+  // 4. Khớp từ khóa đặc trưng tên công ty
+  const tokens = partner.tokens || [];
+  if (tokens.length === 0) return 0;
+  const matchedTokens = tokens.filter((tok) => {
+    if (tok.length <= 2) return false;
+    return new RegExp(`(^|[^A-Z0-9])${tok}([^A-Z0-9]|$)`).test(textNorm);
+  });
+  if (matchedTokens.length === 0) return 0;
+
+  const ratio = matchedTokens.length / tokens.length;
+  const longestMatch = Math.max(...matchedTokens.map((t) => t.length));
+
+  if (matchedTokens.length >= 3 || (matchedTokens.length >= 2 && ratio >= 0.6)) {
+    return 92;
+  }
+  if (matchedTokens.length === 2 && longestMatch >= 4) {
+    return 86;
+  }
+  if (matchedTokens.length === 1 && tokens.length === 1 && longestMatch >= 5) {
+    return 88;
+  }
+  if (matchedTokens.length === 1 && longestMatch >= 7) {
+    return 80;
+  }
+  return 0;
+}
+
+function findBestInvoiceMatch(invoices = [], amount, txDate, textNorm, preferDirection = 'PURCHASE') {
+  if (!Array.isArray(invoices) || invoices.length === 0 || amount <= 0) return null;
+
+  let best = null;
+  const txTime = txDate ? new Date(`${txDate}T00:00:00`).getTime() : NaN;
+
+  for (const inv of invoices) {
+    if (!inv || inv.doc_status === 'VOIDED' || inv.doc_status === 'REVERSED') continue;
+    const invTotal = Math.round(
+      Number(inv.total_amount ?? inv.total_payment ?? inv.grand_total ?? inv.amount ?? 0)
+    );
+    const invNo = String(inv.invoice_no || inv.invoice_number || '').trim();
+    const invNoClean = invNo.replace(/^0+/, '');
+    const partnerName = String(
+      preferDirection === 'PURCHASE'
+        ? inv.supplier_name || inv.seller_name || inv.partner_name || ''
+        : inv.customer_name || inv.buyer_name || inv.partner_name || ''
+    ).trim();
+    const partnerTax = String(
+      preferDirection === 'PURCHASE'
+        ? inv.supplier_tax_code || inv.seller_tax_code || inv.tax_code || ''
+        : inv.customer_tax_code || inv.buyer_tax_code || inv.tax_code || ''
+    ).replace(/\D/g, '');
+    const invDate = String(inv.invoice_date || inv.date || '').slice(0, 10);
+
+    let score = 0;
+    let reason = '';
+
+    // Khớp số hóa đơn trong nội dung (hỗ trợ cả có/không số 0 ở đầu, vd 0004155 hoặc 4155)
+    if (invNoClean.length >= 4 && new RegExp(`(^|[^0-9])0*${invNoClean}([^0-9]|$)`).test(textNorm)) {
+      score += 65;
+      reason = `Khớp số HĐ ${invNo}`;
+    }
+
+    // Khớp số tiền hóa đơn (chênh <= 1.000đ)
+    if (invTotal > 0 && Math.abs(invTotal - amount) <= 1000) {
+      // Kiểm tra ngày hóa đơn không nằm quá xa sau ngày thanh toán
+      const invTime = invDate ? new Date(`${invDate}T00:00:00`).getTime() : NaN;
+      const daysDiff = !isNaN(txTime) && !isNaN(invTime) ? (txTime - invTime) / 86400000 : 0;
+      if (daysDiff >= -7 && daysDiff <= 120) {
+        score += 45;
+        reason = reason ? `${reason} & khớp số tiền` : `Khớp đúng tiền HĐ ${invNo || ''}`.trim();
+      }
+    }
+
+    // Cộng điểm nếu tên/MST trên hóa đơn xuất hiện trong diễn giải
+    if (partnerTax.length >= 10 && textNorm.replace(/\D/g, '').includes(partnerTax)) {
+      score += 40;
+    } else if (partnerName) {
+      const toks = extractDistinctiveTokens(partnerName);
+      const hit = toks.filter((t) => t.length >= 3 && textNorm.includes(t));
+      if (hit.length >= 2 || (hit.length === 1 && hit[0].length >= 5)) {
+        score += 35;
+      }
+    }
+
+    if (score >= 45 && (!best || score > best.score)) {
+      best = {
+        score,
+        reason,
+        invoiceNo: invNo,
+        invoiceDate: invDate,
+        invoiceTotal: invTotal,
+        partnerId: inv.partner_id || inv.supplier_id || inv.customer_id || null,
+        partnerName,
+        partnerTax,
+      };
+    }
+  }
+
+  return best;
+}
+
+function detectDuplicateEntry(row, targetBankAccount, allJournalEntries = []) {
+  if (!Array.isArray(allJournalEntries) || allJournalEntries.length === 0) return null;
+  const amount = Math.round(Number(row.inflow > 0 ? row.inflow : row.outflow || 0));
+  if (amount <= 0) return null;
+  const isInflow = Number(row.inflow || 0) > 0;
+  const refNorm = normalizeBankText(row.refNo || '');
+  const descNorm = normalizeBankText(row.description || '').slice(0, 32);
+
+  for (const je of allJournalEntries) {
+    if (!je || je.doc_status === 'REVERSED' || je.doc_status === 'VOIDED') continue;
+    const jeAmt = Math.round(Number(je.amount || 0));
+    if (jeAmt !== amount) continue;
+    const jeBank = isInflow ? String(je.debit_account || '').trim() : String(je.credit_account || '').trim();
+    if (jeBank !== targetBankAccount && !(jeBank === '1121' && targetBankAccount.startsWith('1121'))) continue;
+    if (String(je.entry_date || '').slice(0, 10) !== String(row.date || '').slice(0, 10)) continue;
+
+    const jeDescNorm = normalizeBankText(je.description || '');
+    const jeRefNorm = normalizeBankText(je.source_ref_id || '');
+    if (
+      (refNorm && !refNorm.startsWith('REF-') && (jeRefNorm === refNorm || jeDescNorm.includes(refNorm))) ||
+      (descNorm.length >= 12 && jeDescNorm.includes(descNorm))
+    ) {
+      return je;
+    }
+  }
+  return null;
+}
+
+function detectInternalTransfer(textNorm, targetBankAccount, companyLegal = null, bankAccountsList = []) {
+  const ownNameTokens = extractDistinctiveTokens(companyLegal?.companyName || companyLegal?.name || 'HA SON PETRO');
+  const ownTax = String(companyLegal?.taxCode || companyLegal?.tax_code || '').replace(/\D/g, '');
+  const digitsOnly = textNorm.replace(/\D/g, '');
+
+  const hasExplicitKeyword =
+    textNorm.includes('NOI BO') ||
+    textNorm.includes('DIEU CHUYEN') ||
+    textNorm.includes('CHUYEN VON') ||
+    textNorm.includes('GIUA CAC TAI KHOAN');
+
+  const hasOwnCompanyName =
+    (ownTax.length >= 10 && digitsOnly.includes(ownTax)) ||
+    textNorm.includes('HA SON PETRO') ||
+    (ownNameTokens.length >= 2 && ownNameTokens.filter((t) => textNorm.includes(t)).length >= 2);
+
+  // Tìm xem có nhắc đến 1 tài khoản ngân hàng khác của chính công ty không
+  let otherOwnBank = null;
+  for (const acc of Array.isArray(bankAccountsList) ? bankAccountsList : []) {
+    if (!acc?.code || acc.code === targetBankAccount) continue;
+    const shortBank = acc.code.replace(/^1121[.-]?/, '').toUpperCase();
+    const accNo = String(acc.account_no || '').replace(/\D/g, '');
+    if (
+      (accNo.length >= 6 && digitsOnly.includes(accNo)) ||
+      (shortBank.length >= 2 && new RegExp(`(^|[^A-Z])${shortBank}([^A-Z]|$)`).test(textNorm))
+    ) {
+      otherOwnBank = acc.code;
+      break;
+    }
+  }
+
+  if (hasExplicitKeyword || (hasOwnCompanyName && otherOwnBank)) {
+    return {
+      isInternal: true,
+      contraBank: otherOwnBank || '1121',
+    };
+  }
+  return { isInternal: false, contraBank: null };
+}
+
 /**
- * Bộ quy tắc Auto-Match thông minh chuẩn TT99
+ * Bộ quy tắc đối chiếu & phân loại tự động chuẩn TT99/2025/TT-BTC
  */
 export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', contextData = {}) {
   const {
     partners = [],
     creditCustomers = [],
-    stations = [],
+    purchaseInvoices = [],
+    salesInvoices = [],
+    allJournalEntries = [],
+    companyLegal = null,
+    bankAccountsList = [],
     isPayrollMonthAlreadyPaid = false,
   } = contextData;
 
-  const inflow = Number(rawRow.inflow || 0);
-  const outflow = Number(rawRow.outflow || 0);
+  const inflow = Math.round(Number(rawRow.inflow || 0));
+  const outflow = Math.round(Number(rawRow.outflow || 0));
   const isInflow = inflow > 0;
+  const amount = isInflow ? inflow : outflow;
+
   const desc = String(rawRow.description || '').trim();
-  const descUpper = desc.toUpperCase();
   const cparty = String(rawRow.counterparty || '').trim();
-  const cpartyUpper = cparty.toUpperCase();
+  const combinedNorm = normalizeBankText(`${cparty} ${desc}`);
+  const descNorm = normalizeBankText(desc);
+  const cpartyNorm = normalizeBankText(cparty);
+  const digitsOnly = combinedNorm.replace(/\D/g, '');
   const hintContra = String(rawRow.hintContra || rawRow.contra_account || '').trim().toUpperCase();
 
-  // 1. TIỀN VÀO (INFLOW - BÁO CÓ BC)
+  const partnerIndex = buildPartnerIndex(partners, creditCustomers);
+  const retailPartner = findRetailPartner(partners);
+  const dupJe = detectDuplicateEntry(rawRow, targetBankAccount, allJournalEntries);
+
+  const finalize = (result) => ({
+    ...rawRow,
+    ...result,
+    inflow,
+    outflow,
+    type: isInflow ? 'IN' : outflow > 0 ? 'OUT' : 'OTHER',
+    bankAccount: targetBankAccount,
+    isDuplicate: Boolean(dupJe),
+    duplicateVoucherNo: dupJe?.voucher_no || null,
+    isInternalTransfer: Boolean(result.isInternalTransfer),
+    confidence: dupJe ? 'DUPLICATE' : result.confidence || 'MEDIUM',
+    partnerId: result.partnerId || null,
+    partnerName: result.partnerName || '',
+    matchedInvoiceNo: result.matchedInvoiceNo || '',
+  });
+
+  // 0. Kiểm tra chuyển tiền nội bộ giữa các tài khoản công ty (Shinhan <-> ACB <-> MB)
+  const internalCheck = detectInternalTransfer(combinedNorm, targetBankAccount, companyLegal, bankAccountsList);
+  if (internalCheck.isInternal && amount > 0) {
+    const otherBank = internalCheck.contraBank !== targetBankAccount ? internalCheck.contraBank : '1121';
+    return finalize({
+      matchType: 'INTERNAL_TRANSFER',
+      matchLabel: `Chuyển tiền nội bộ (${otherBank}) — Chỉ duyệt 1 bên sao kê để tránh trùng`,
+      erpRecord: { id: 'internal-transfer', name: 'Chuyển tiền nội bộ giữa các TK công ty', code: otherBank },
+      suggestedDebit: isInflow ? targetBankAccount : otherBank,
+      suggestedCredit: isInflow ? otherBank : targetBankAccount,
+      matchScore: 90,
+      confidence: 'MEDIUM',
+      isInternalTransfer: true,
+    });
+  }
+
+  // ==========================================================================
+  // 1. TIỀN VÀO (INFLOW - GIẤY BÁO CÓ BC)
+  // ==========================================================================
   if (isInflow) {
-    // 1.1 Khớp QR bán lẻ M16
+    // 1.1 Lãi tiền gửi không kỳ hạn / doanh thu tài chính (TK 515)
     if (
-      descUpper.includes('QR BAN LE') ||
-      descUpper.includes('KHÔNG GHI TRÙNG') ||
-      descUpper.includes('KHOP QR') ||
-      hintContra.includes('KHỚP QR') ||
-      hintContra.includes('M16')
+      descNorm.includes('LAI TIEN GUI') ||
+      descNorm.includes('LAI KHONG KY HAN') ||
+      descNorm.includes('TRA LAI TK') ||
+      descNorm.includes('INTEREST PAYMENT') ||
+      descNorm.includes('DEPOSIT INTEREST') ||
+      descNorm.includes('CREDIT INTEREST') ||
+      hintContra === '515'
     ) {
-      return {
-        ...rawRow,
-        type: 'IN',
-        matchType: 'QR_M16_MATCH',
-        matchLabel: 'Khớp Doanh Thu QR Bán Lẻ M16 (Không ghi trùng)',
-        erpRecord: {
-          id: 'qr-m16',
-          name: 'Doanh thu bán lẻ quét mã QR (VNPAY/VietQR) đã hạch toán theo Ca chốt M16',
-          code: 'QR-M16',
-        },
+      return finalize({
+        matchType: 'INTEREST_515',
+        matchLabel: 'Lãi tiền gửi ngân hàng (TK 515)',
+        erpRecord: { id: 'fin-rev-515', name: 'Lãi tiền gửi ngân hàng', code: '515' },
         suggestedDebit: targetBankAccount,
-        suggestedCredit: '5111',
-        matchScore: 100,
-      };
+        suggestedCredit: '515',
+        matchScore: 98,
+        confidence: 'HIGH',
+      });
     }
 
-    // 1.2 Ca bán hàng trạm nộp tiền (1111 -> 1121)
+    // 1.2 Giải ngân khế ước vay ngân hàng (TK 341)
+    if (
+      descNorm.includes('GIAI NGAN') ||
+      descNorm.includes('DISBURSEMENT') ||
+      (descNorm.includes('KHE UOC') && !descNorm.includes('THU NO')) ||
+      hintContra === '341'
+    ) {
+      return finalize({
+        matchType: 'LOAN_DISBURSE_341',
+        matchLabel: 'Nhận tiền giải ngân khế ước vay (TK 341)',
+        erpRecord: { id: 'loan-disburse', name: 'Giải ngân vay ngân hàng', code: '341' },
+        suggestedDebit: targetBankAccount,
+        suggestedCredit: '341',
+        matchScore: 96,
+        confidence: 'HIGH',
+      });
+    }
+
+    // 1.3 Cửa hàng trưởng / Trạm nộp tiền mặt vào ngân hàng (1111 -> 1121)
     const isShiftDeposit =
-      descUpper.includes('NOP TIEN') ||
-      descUpper.includes('CA BAN HANG') ||
-      descUpper.includes('TIEN MAT CA') ||
-      descUpper.includes('CHT') ||
-      cpartyUpper.includes('CHT') ||
-      cpartyUpper.includes('LE TRONG HUNG') ||
-      cpartyUpper.includes('LÊ TRỌNG HÙNG') ||
-      cpartyUpper.includes('NGUYEN VAN NAM') ||
-      cpartyUpper.includes('NGUYỄN VĂN NAM') ||
-      cpartyUpper.includes('TRAN VAN THINH') ||
-      cpartyUpper.includes('TRẦN VĂN THỊNH') ||
+      descNorm.includes('NOP TIEN MAT') ||
+      descNorm.includes('NOP TIEN CA') ||
+      descNorm.includes('CA BAN HANG') ||
+      descNorm.includes('TIEN MAT CA') ||
+      /\bCHT\b/.test(combinedNorm) ||
       hintContra.startsWith('1111');
 
     if (isShiftDeposit) {
-      let stCode = 'HSP-CH01';
-      let stName = 'Trạm Xăng Dầu Hà Sơn 01 (Tô Ký)';
-      let credAcc = '1111-CH01';
-
-      if (
-        descUpper.includes('CH02') ||
-        descUpper.includes('TRAM 02') ||
-        descUpper.includes('THIEN AN') ||
-        cpartyUpper.includes('NAM') ||
-        hintContra.includes('CH02')
-      ) {
-        stCode = 'HSP-CH02';
-        stName = 'Trạm Xăng Dầu Hà Sơn 02 (Thiên An)';
-        credAcc = '1111-CH02';
-      } else if (descUpper.includes('CH03') || hintContra.includes('CH03')) {
-        stCode = 'HSP-CH03';
-        stName = 'Trạm Xăng Dầu Hà Sơn 03 (Bình Chánh)';
-        credAcc = '1111-CH03';
-      } else if (descUpper.includes('CH04') || hintContra.includes('CH04')) {
-        stCode = 'HSP-CH04';
-        stName = 'Trạm Xăng Dầu Hà Sơn 04 (Củ Chi)';
-        credAcc = '1111-CH04';
-      }
-
-      return {
-        ...rawRow,
-        type: 'IN',
+      return finalize({
         matchType: 'SHIFT_DEPOSIT',
-        matchLabel: `Ca bán hàng trạm nộp tiền (${credAcc} -> ${targetBankAccount})`,
-        erpRecord: {
-          id: `shift-${stCode.toLowerCase()}`,
-          name: `${stName} - CHT nộp tiền ca`,
-          code: `CA-${stCode}`,
-          station_code: stCode,
-        },
+        matchLabel: 'Nộp tiền mặt quỹ / cửa hàng vào tài khoản NH (TK 1111)',
+        erpRecord: { id: 'cash-deposit-1111', name: 'Nộp tiền mặt vào ngân hàng', code: '1111' },
         suggestedDebit: targetBankAccount,
-        suggestedCredit: credAcc,
-        matchScore: 100,
-      };
+        suggestedCredit: hintContra.startsWith('1111') ? hintContra : '1111',
+        matchScore: 96,
+        confidence: 'HIGH',
+      });
     }
 
-    // 1.3 Thu tiền quẹt thẻ máy POS (131-POS -> 1121)
-    if (
-      descUpper.includes('POS') ||
-      descUpper.includes('QUET THE') ||
-      cpartyUpper.includes('POS') ||
-      hintContra.includes('131-POS')
-    ) {
-      return {
-        ...rawRow,
-        type: 'IN',
-        matchType: 'POS_131',
-        matchLabel: `Thu tiền quẹt thẻ máy POS (131-POS -> ${targetBankAccount})`,
-        erpRecord: {
-          id: 'pos-settlement',
-          name: 'Quyết toán doanh thu máy POS quẹt thẻ khách hàng tại trạm',
-          code: rawRow.refNo || 'POS-SETTLE',
-        },
-        suggestedDebit: targetBankAccount,
-        suggestedCredit: '131-POS',
-        matchScore: 100,
-      };
+    // 1.4 Đối chiếu Khách hàng B2B & Hóa đơn bán ra (TK 131)
+    let bestCust = null;
+    let bestCustScore = 0;
+    for (const p of partnerIndex) {
+      if (p.normCode === 'KHACH_LE') continue;
+      if (p.role === 'SUPPLIER') continue;
+      const s = scorePartnerMatch(p, combinedNorm, digitsOnly);
+      if (s > bestCustScore) {
+        bestCustScore = s;
+        bestCust = p;
+      }
     }
 
-    // 1.4 Khách hàng B2B chuyển khoản trả nợ (131 -> 1121)
-    const matchedCustomer = (partners || []).find((p) => {
-      const pName = (p.name || p.company_name || '').toUpperCase();
-      const pCode = (p.code || p.customer_code || '').toUpperCase();
-      const pTax = (p.tax_code || p.taxCode || '').replace(/\D/g, '');
-      return (
-        (pCode && (descUpper.includes(pCode) || cpartyUpper.includes(pCode))) ||
-        (pTax && pTax.length >= 10 && (descUpper.includes(pTax) || cpartyUpper.includes(pTax))) ||
-        (pName && pName.length > 5 && (descUpper.includes(pName) || cpartyUpper.includes(pName)))
+    const invMatch = findBestInvoiceMatch(salesInvoices, inflow, rawRow.date, combinedNorm, 'SALES');
+    if (invMatch && (!bestCust || bestCustScore < 90)) {
+      const invPartner = partnerIndex.find(
+        (p) =>
+          (invMatch.partnerId && p.id === invMatch.partnerId) ||
+          (invMatch.partnerTax && p.taxCode === invMatch.partnerTax) ||
+          (invMatch.partnerName && p.normName === normalizeBankText(invMatch.partnerName))
       );
-    }) || (creditCustomers || []).find((c) => {
-      const cCode = (c.customer_code || '').toUpperCase();
-      const cName = (c.company_name || '').toUpperCase();
-      return (
-        (cCode && (descUpper.includes(cCode) || cpartyUpper.includes(cCode))) ||
-        (cName && cName.length > 5 && (descUpper.includes(cName) || cpartyUpper.includes(cName)))
-      );
-    });
+      if (invPartner) {
+        bestCust = invPartner;
+        bestCustScore = Math.max(bestCustScore, invMatch.score);
+      }
+    }
 
-    if (matchedCustomer || descUpper.includes('THANH TOAN CONG NO') || descUpper.includes('TRA NO') || hintContra === '131') {
-      const custName = matchedCustomer?.name || matchedCustomer?.company_name || cparty || 'Khách hàng B2B';
-      const custCode = matchedCustomer?.code || matchedCustomer?.customer_code || '131-B2B';
-      return {
-        ...rawRow,
-        type: 'IN',
+    if (bestCust && bestCustScore >= 80) {
+      const invoiceTag = invMatch?.invoiceNo ? ` (${invMatch.reason})` : '';
+      return finalize({
         matchType: 'B2B_131',
-        matchLabel: `Khách hàng B2B chuyển khoản thanh toán nợ (TK 131)`,
-        erpRecord: {
-          id: matchedCustomer?.id || custCode,
-          name: custName,
-          code: custCode,
-        },
+        matchLabel: `Thu công nợ KH B2B: ${bestCust.name}${invoiceTag}`,
+        erpRecord: { id: bestCust.id || bestCust.code, name: bestCust.name, code: bestCust.code || '131' },
+        partnerId: bestCust.id || null,
+        partnerName: bestCust.name,
+        matchedInvoiceNo: invMatch?.invoiceNo || '',
         suggestedDebit: targetBankAccount,
         suggestedCredit: '131',
-        matchScore: matchedCustomer ? 100 : 90,
-      };
+        matchScore: bestCustScore,
+        confidence: bestCustScore >= 90 ? 'HIGH' : 'MEDIUM',
+      });
     }
 
-    // 1.5 Mặc định Tiền vào khác: Lãi tiền gửi / Doanh thu tài chính (TK 515)
-    return {
-      ...rawRow,
-      type: 'IN',
-      matchType: 'OTHER_IN',
-      matchLabel: `Thu lãi tiền gửi / Doanh thu tài chính (TK 515)`,
+    // 1.5 Tiền vào VietQR / POS / Khách lẻ chuyển khoản -> Có 131 gắn KHACH_LE
+    const isExplicitRetailQrOrPos =
+      descNorm.includes('VIETQR') ||
+      descNorm.includes('VNPAY') ||
+      descNorm.includes('QR') ||
+      descNorm.includes('POS') ||
+      descNorm.includes('QUET THE') ||
+      descNorm.includes('NAPAS') ||
+      descNorm.includes('BAN LE') ||
+      cpartyNorm.includes('POS') ||
+      cpartyNorm.includes('QR');
+
+    if (isExplicitRetailQrOrPos || hintContra === '131' || hintContra === '131-POS') {
+      return finalize({
+        matchType: 'RETAIL_131',
+        matchLabel: 'Thu tiền khách lẻ QR / POS / chuyển khoản (Có 131 — KHACH_LE)',
+        erpRecord: {
+          id: retailPartner?.id || 'KHACH_LE',
+          name: retailPartner?.partner_name || retailPartner?.name || 'Khách lẻ tại trạm',
+          code: 'KHACH_LE',
+        },
+        partnerId: retailPartner?.id || null,
+        partnerName: retailPartner?.partner_name || retailPartner?.name || 'Khách lẻ tại trạm',
+        suggestedDebit: targetBankAccount,
+        suggestedCredit: '131',
+        matchScore: 95,
+        confidence: 'HIGH',
+      });
+    }
+
+    // 1.6 Tiền vào chưa xác định rõ (mặc định gợi ý Có 131 KHACH_LE nhưng gắn cờ Cần kiểm tra)
+    return finalize({
+      matchType: 'UNCLASSIFIED_IN',
+      matchLabel: 'Tiền vào chưa rõ đối tượng — kiểm tra KH B2B hoặc Khách lẻ (131)',
       erpRecord: {
-        id: 'fin-rev',
-        name: desc || 'Lãi tiền gửi ngân hàng phát sinh trong kỳ',
-        code: rawRow.refNo || 'TK-515',
+        id: retailPartner?.id || 'KHACH_LE',
+        name: cparty || retailPartner?.partner_name || 'Khách lẻ tại trạm',
+        code: 'KHACH_LE',
       },
+      partnerId: retailPartner?.id || null,
+      partnerName: retailPartner?.partner_name || retailPartner?.name || 'Khách lẻ tại trạm',
       suggestedDebit: targetBankAccount,
-      suggestedCredit: '515',
-      matchScore: 85,
-    };
+      suggestedCredit: '131',
+      matchScore: 65,
+      confidence: 'MEDIUM',
+    });
   }
 
-  // 2. TIỀN RA (OUTFLOW - BÁO NỢ BN / ỦY NHIỆM CHI)
+  // ==========================================================================
+  // 2. TIỀN RA (OUTFLOW - GIẤY BÁO NỢ BN / ỦY NHIỆM CHI)
+  // ==========================================================================
   if (outflow > 0) {
-    // 2.1 Chi lương CBNV (TK 334)
+    // 2.1 Phí dịch vụ ngân hàng / phí chuyển khoản / SMS (TK 6427)
     if (
-      descUpper.includes('#UNC-LUONG') ||
-      descUpper.includes('LUONG') ||
-      descUpper.includes('TIEN LUONG') ||
-      cpartyUpper.includes('CAN BO NHAN VIEN') ||
-      cpartyUpper.includes('NHAN VIEN') ||
-      hintContra === '334'
+      descNorm.includes('PHI CHUYEN KHOAN') ||
+      descNorm.includes('PHI GIAO DICH') ||
+      descNorm.includes('PHI GD') ||
+      descNorm.includes('PHI DICH VU') ||
+      descNorm.includes('PHI QUAN LY') ||
+      descNorm.includes('PHI DUY TRI') ||
+      descNorm.includes('PHI SMS') ||
+      descNorm.includes('THU PHI') ||
+      descNorm.includes('VAT PHI') ||
+      descNorm.includes('BANK FEE') ||
+      descNorm.includes('SERVICE FEE') ||
+      descNorm.includes('TRANSFER FEE') ||
+      descNorm.includes('REMITTANCE FEE') ||
+      descNorm.includes('SMS FEE') ||
+      descNorm.includes('CHARGE') ||
+      hintContra === '6427' ||
+      hintContra === '6428'
     ) {
-      return {
-        ...rawRow,
-        type: 'OUT',
-        matchType: 'PAYROLL_334',
-        matchLabel: `Thanh toán bảng lương người lao động (TK 334)`,
-        erpRecord: {
-          id: 'payroll-monthly',
-          name: 'Bảng thanh toán lương CBNV Công ty Tháng 11/2026',
-          code: '#UNC-LUONG',
-        },
-        suggestedDebit: '334',
+      return finalize({
+        matchType: 'BANK_FEE_6427',
+        matchLabel: 'Phí dịch vụ ngân hàng / phí chuyển khoản (TK 6427)',
+        erpRecord: { id: 'bank-fee-6427', name: 'Phí dịch vụ ngân hàng', code: '6427' },
+        suggestedDebit: hintContra === '6428' ? '6428' : '6427',
         suggestedCredit: targetBankAccount,
-        matchScore: 100,
-        isDoublePayWarning: isPayrollMonthAlreadyPaid,
-      };
+        matchScore: 98,
+        confidence: 'HIGH',
+      });
     }
 
-    // 2.2 Nộp BHXH, BHYT, BHTN (TK 338)
+    // 2.2 Trả lãi vay ngân hàng (TK 635)
     if (
-      descUpper.includes('BHXH') ||
-      descUpper.includes('BHYT') ||
-      descUpper.includes('BHTN') ||
-      cpartyUpper.includes('KHO BAC') ||
-      cpartyUpper.includes('BAO HIEM XA HOI') ||
+      descNorm.includes('LAI VAY') ||
+      descNorm.includes('THU LAI') ||
+      descNorm.includes('TRA LAI') ||
+      descNorm.includes('TRICH LAI') ||
+      descNorm.includes('LOAN INTEREST') ||
+      descNorm.includes('INTEREST REPAYMENT') ||
+      descNorm.includes('HDTD') ||
+      hintContra === '635'
+    ) {
+      return finalize({
+        matchType: 'LOAN_INTEREST_635',
+        matchLabel: 'Chi phí lãi vay ngân hàng (TK 635)',
+        erpRecord: { id: 'loan-int-635', name: 'Chi phí lãi vay ngân hàng', code: '635' },
+        suggestedDebit: '635',
+        suggestedCredit: targetBankAccount,
+        matchScore: 98,
+        confidence: 'HIGH',
+      });
+    }
+
+    // 2.3 Trả nợ gốc vay ngân hàng (TK 341)
+    if (
+      (descNorm.includes('NO GOC') ||
+        descNorm.includes('GOC VAY') ||
+        descNorm.includes('THU GOC') ||
+        descNorm.includes('TRA GOC') ||
+        descNorm.includes('KHE UOC') ||
+        descNorm.includes('KUNN') ||
+        descNorm.includes('PRINCIPAL') ||
+        hintContra === '341') &&
+      !descNorm.includes('LAI VAY')
+    ) {
+      return finalize({
+        matchType: 'LOAN_PRINCIPAL_341',
+        matchLabel: 'Trả nợ gốc khế ước vay ngân hàng (TK 341)',
+        erpRecord: { id: 'loan-prin-341', name: 'Trả gốc vay ngân hàng', code: '341' },
+        suggestedDebit: '341',
+        suggestedCredit: targetBankAccount,
+        matchScore: 98,
+        confidence: 'HIGH',
+      });
+    }
+
+    // 2.4 Chi lương CBNV (TK 334)
+    if (
+      descNorm.includes('#UNC-LUONG') ||
+      descNorm.includes('TRA LUONG') ||
+      descNorm.includes('CHI LUONG') ||
+      descNorm.includes('TIEN LUONG') ||
+      descNorm.includes('PAYROLL') ||
+      descNorm.includes('SALARY') ||
+      hintContra === '334'
+    ) {
+      return finalize({
+        matchType: 'PAYROLL_334',
+        matchLabel: 'Chi trả lương cán bộ nhân viên (TK 334)',
+        erpRecord: { id: 'payroll-334', name: 'Thanh toán lương CBNV', code: '334' },
+        suggestedDebit: '334',
+        suggestedCredit: targetBankAccount,
+        matchScore: 96,
+        confidence: 'HIGH',
+        isDoublePayWarning: isPayrollMonthAlreadyPaid,
+      });
+    }
+
+    // 2.5 Nộp BHXH / BHYT / BHTN (TK 3383)
+    if (
+      descNorm.includes('BHXH') ||
+      descNorm.includes('BHYT') ||
+      descNorm.includes('BHTN') ||
+      combinedNorm.includes('BAO HIEM XA HOI') ||
       hintContra === '338' ||
       hintContra === '3383'
     ) {
-      return {
-        ...rawRow,
-        type: 'OUT',
-        matchType: 'TAX_INSURANCE_338',
-        matchLabel: `Nộp BHXH, BHYT, BHTN cho cơ quan nhà nước (TK 338)`,
-        erpRecord: {
-          id: 'ins-bhxh',
-          name: 'Kho bạc Nhà nước / Cơ quan Bảo hiểm Xã hội',
-          code: 'BHXH-TT99',
-        },
-        suggestedDebit: '338',
-        suggestedCredit: targetBankAccount,
-        matchScore: 100,
-      };
-    }
-
-    // 2.3 Trích thu lãi vay ngân hàng (TK 635)
-    if (
-      descUpper.includes('THU LAI VAY') ||
-      descUpper.includes('TRA LAI VAY') ||
-      descUpper.includes('LAI VAY') ||
-      descUpper.includes('TRICH LAI') ||
-      descUpper.includes('HDTD-') ||
-      hintContra === '635'
-    ) {
-      return {
-        ...rawRow,
-        type: 'OUT',
-        matchType: 'LOAN_INTEREST_635',
-        matchLabel: `Trích thu nợ lãi vay ngân hàng (Nợ 635 / Có ${targetBankAccount})`,
-        erpRecord: {
-          id: 'loan-int',
-          name: desc || 'Chi phí lãi vay hợp lệ thuế phát sinh trong kỳ',
-          code: rawRow.refNo || 'LAI-635',
-        },
-        suggestedDebit: '635',
-        suggestedCredit: targetBankAccount,
-        matchScore: 100,
-      };
-    }
-
-    // 2.4 Trích nợ gốc vay ngân hàng (TK 341)
-    if (
-      (descUpper.includes('THU NO GOC') ||
-        descUpper.includes('TRA NO GOC') ||
-        descUpper.includes('TRICH NO GOC') ||
-        descUpper.includes('KHE UOC') ||
-        descUpper.includes('KU-') ||
-        descUpper.includes('KUNN-') ||
-        hintContra === '341') &&
-      !descUpper.includes('LAI VAY') &&
-      !descUpper.includes('THU LAI')
-    ) {
-      return {
-        ...rawRow,
-        type: 'OUT',
-        matchType: 'LOAN_PRINCIPAL_341',
-        matchLabel: `Trích nợ gốc vay ngân hàng (Nợ 341 / Có ${targetBankAccount})`,
-        erpRecord: {
-          id: 'loan-prin',
-          name: desc || 'Khế ước nhận nợ vay ngân hàng',
-          code: rawRow.refNo || 'VAY-341',
-        },
-        suggestedDebit: '341',
-        suggestedCredit: targetBankAccount,
-        matchScore: 100,
-      };
-    }
-
-    // 2.5 Thanh toán Nhà Cung Cấp đầu vào (TK 331)
-    const matchedSupplier = (partners || []).find((p) => {
-      const pName = (p.name || p.company_name || '').toUpperCase();
-      const pTax = (p.tax_code || p.taxCode || '').replace(/\D/g, '');
-      return (
-        (pTax && pTax.length >= 10 && (descUpper.includes(pTax) || cpartyUpper.includes(pTax))) ||
-        (pName && pName.length > 5 && (descUpper.includes(pName) || cpartyUpper.includes(pName)))
-      );
-    });
-
-    const isCommonSupplier =
-      matchedSupplier ||
-      descUpper.includes('PETROLIMEX') ||
-      cpartyUpper.includes('PETROLIMEX') ||
-      descUpper.includes('PVOIL') ||
-      cpartyUpper.includes('PVOIL') ||
-      descUpper.includes('CASTROL') ||
-      cpartyUpper.includes('CASTROL') ||
-      descUpper.includes('DIEN LUC') ||
-      cpartyUpper.includes('DIEN LUC') ||
-      descUpper.includes('TOA NHA') ||
-      cpartyUpper.includes('TOA NHA') ||
-      descUpper.includes('PHAN MEM') ||
-      cpartyUpper.includes('PHAN MEM') ||
-      descUpper.includes('HOANG GIA') ||
-      hintContra === '331';
-
-    if (isCommonSupplier) {
-      const suppName = matchedSupplier?.name || matchedSupplier?.company_name || cparty || 'Nhà cung cấp';
-      return {
-        ...rawRow,
-        type: 'OUT',
-        matchType: 'SUPPLIER_331',
-        matchLabel: `Thanh toán công nợ mua hàng / dịch vụ đầu vào (TK 331)`,
-        erpRecord: {
-          id: matchedSupplier?.id || 'supp-331',
-          name: suppName,
-          code: matchedSupplier?.code || rawRow.refNo || 'NCC-331',
-        },
-        suggestedDebit: '331',
+      return finalize({
+        matchType: 'INSURANCE_3383',
+        matchLabel: 'Nộp BHXH, BHYT, BHTN (TK 3383)',
+        erpRecord: { id: 'ins-3383', name: 'Cơ quan Bảo hiểm Xã hội', code: '3383' },
+        suggestedDebit: '3383',
         suggestedCredit: targetBankAccount,
         matchScore: 98,
-      };
+        confidence: 'HIGH',
+      });
     }
 
-    // 2.6 Đề nghị thanh toán chi phí trạm (TK 641 / 642)
+    // 2.6 Nộp thuế NSNN (TK 33311 / 3334 / 3338)
     if (
-      descUpper.includes('#UNC-') ||
-      descUpper.includes('DE NGHI CHI') ||
-      descUpper.includes('PCCC') ||
-      descUpper.includes('CHI PHI') ||
-      hintContra === '641' ||
-      hintContra === '642'
+      descNorm.includes('NOP THUE') ||
+      descNorm.includes('THUE GTGT') ||
+      descNorm.includes('THUE TNDN') ||
+      descNorm.includes('THUE MON BAI') ||
+      descNorm.includes('THUE TNCN') ||
+      descNorm.includes('NSNN') ||
+      combinedNorm.includes('KHO BAC NHA NUOC') ||
+      combinedNorm.includes('TONG CUC THUE') ||
+      hintContra.startsWith('333')
     ) {
-      const expAcc = hintContra === '641' || descUpper.includes('TRAM') ? '641' : '642';
-      return {
-        ...rawRow,
-        type: 'OUT',
-        matchType: 'REQUEST_PAYMENT',
-        matchLabel: `Thanh toán chi phí vận hành trạm / quản lý (TK ${expAcc})`,
-        erpRecord: {
-          id: 'exp-req',
-          name: desc || 'Chi phí đã được phê duyệt thanh toán',
-          code: rawRow.refNo || 'EXP-TT',
-          expense_account: expAcc,
-        },
-        suggestedDebit: expAcc,
+      const taxAcc = hintContra.startsWith('333')
+        ? hintContra
+        : descNorm.includes('TNDN')
+          ? '3334'
+          : descNorm.includes('TNCN')
+            ? '3335'
+            : descNorm.includes('MON BAI')
+              ? '3338'
+              : '33311';
+      return finalize({
+        matchType: 'TAX_333',
+        matchLabel: `Nộp thuế ngân sách Nhà nước (TK ${taxAcc})`,
+        erpRecord: { id: `tax-${taxAcc}`, name: 'Kho bạc Nhà nước / Cơ quan Thuế', code: taxAcc },
+        suggestedDebit: taxAcc,
+        suggestedCredit: targetBankAccount,
+        matchScore: 94,
+        confidence: 'MEDIUM',
+      });
+    }
+
+    // 2.7 Đối chiếu Nhà cung cấp & Hóa đơn đầu vào (TK 331)
+    let bestSupp = null;
+    let bestSuppScore = 0;
+    for (const p of partnerIndex) {
+      if (p.normCode === 'KHACH_LE') continue;
+      if (p.role === 'CUSTOMER') continue;
+      const s = scorePartnerMatch(p, combinedNorm, digitsOnly);
+      if (s > bestSuppScore) {
+        bestSuppScore = s;
+        bestSupp = p;
+      }
+    }
+
+    const pInvMatch = findBestInvoiceMatch(purchaseInvoices, outflow, rawRow.date, combinedNorm, 'PURCHASE');
+    if (pInvMatch && (!bestSupp || bestSuppScore < 90)) {
+      const invSupp = partnerIndex.find(
+        (p) =>
+          (pInvMatch.partnerId && p.id === pInvMatch.partnerId) ||
+          (pInvMatch.partnerTax && p.taxCode === pInvMatch.partnerTax) ||
+          (pInvMatch.partnerName && p.normName === normalizeBankText(pInvMatch.partnerName))
+      );
+      if (invSupp) {
+        bestSupp = invSupp;
+        bestSuppScore = Math.max(bestSuppScore, pInvMatch.score);
+      }
+    }
+
+    if (bestSupp && bestSuppScore >= 80) {
+      const invoiceTag = pInvMatch?.invoiceNo ? ` (${pInvMatch.reason})` : '';
+      return finalize({
+        matchType: 'SUPPLIER_331',
+        matchLabel: `Thanh toán NCC: ${bestSupp.name}${invoiceTag}`,
+        erpRecord: { id: bestSupp.id || bestSupp.code, name: bestSupp.name, code: bestSupp.code || '331' },
+        partnerId: bestSupp.id || null,
+        partnerName: bestSupp.name,
+        matchedInvoiceNo: pInvMatch?.invoiceNo || '',
+        suggestedDebit: '331',
+        suggestedCredit: targetBankAccount,
+        matchScore: bestSuppScore,
+        confidence: bestSuppScore >= 90 ? 'HIGH' : 'MEDIUM',
+      });
+    }
+
+    if (
+      hintContra === '331' ||
+      descNorm.includes('PETROLIMEX') ||
+      descNorm.includes('PVOIL') ||
+      descNorm.includes('DIEN LUC') ||
+      descNorm.includes('THANH TOAN TIEN HANG') ||
+      descNorm.includes('THANH TOAN HD') ||
+      descNorm.includes('TT HD')
+    ) {
+      return finalize({
+        matchType: 'SUPPLIER_331',
+        matchLabel: 'Thanh toán Nhà cung cấp (TK 331) — vui lòng chọn đúng đối tượng NCC',
+        erpRecord: { id: 'supp-331', name: cparty || 'Nhà cung cấp', code: '331' },
+        partnerId: null,
+        partnerName: cparty || '',
+        suggestedDebit: '331',
+        suggestedCredit: targetBankAccount,
+        matchScore: 78,
+        confidence: 'MEDIUM',
+      });
+    }
+
+    // 2.8 Rút tiền mặt về quỹ công ty (1121 -> 1111)
+    if (descNorm.includes('RUT TIEN MAT') || descNorm.includes('CASH WITHDRAW') || hintContra.startsWith('1111')) {
+      return finalize({
+        matchType: 'CASH_WITHDRAW_1111',
+        matchLabel: 'Rút tiền gửi ngân hàng nhập quỹ tiền mặt (TK 1111)',
+        erpRecord: { id: 'cash-withdraw-1111', name: 'Rút tiền mặt về quỹ', code: '1111' },
+        suggestedDebit: hintContra.startsWith('1111') ? hintContra : '1111',
         suggestedCredit: targetBankAccount,
         matchScore: 95,
-      };
+        confidence: 'HIGH',
+      });
     }
 
-    // 2.7 Mặc định Chi phí khác (TK 642)
-    return {
-      ...rawRow,
-      type: 'OUT',
-      matchType: 'OTHER_OUT',
-      matchLabel: `Phí quản lý tài khoản / Phí dịch vụ ngân hàng (TK 642)`,
-      erpRecord: {
-        id: 'bank-fee',
-        name: desc || 'Phí duy trì tài khoản / phí giao dịch ngân hàng',
-        code: rawRow.refNo || 'FEE-642',
-      },
-      suggestedDebit: '642',
+    // 2.9 Khoản chi chưa rõ -> gắn cờ LOW để kế toán kiểm tra & chọn TK / NCC
+    return finalize({
+      matchType: 'UNCLASSIFIED_OUT',
+      matchLabel: 'Khoản chi chưa rõ — kiểm tra lại TK Nợ (331 / 6427 / 641 / 141)',
+      erpRecord: { id: 'unknown-out', name: cparty || desc || 'Khoản chi ngân hàng', code: '6427' },
+      suggestedDebit: hintContra || '6427',
       suggestedCredit: targetBankAccount,
-      matchScore: 85,
-    };
+      matchScore: 55,
+      confidence: 'LOW',
+    });
   }
 
-  // Fallback nếu không có số tiền
-  return {
-    ...rawRow,
-    type: 'OTHER',
+  return finalize({
     matchType: 'OTHER',
     matchLabel: 'Giao dịch chưa xác định',
     erpRecord: { id: 'unknown', name: desc, code: rawRow.refNo },
     suggestedDebit: targetBankAccount,
-    suggestedCredit: '1111-CH01',
-    matchScore: 50,
-  };
+    suggestedCredit: '131',
+    matchScore: 40,
+    confidence: 'LOW',
+  });
 }
 
-/**
- * Phân tích file sao kê ngân hàng (.xlsx, .xls, .csv)
- * Trả về mảng các dòng sao kê kèm theo đối khớp thông minh
- */
-export function parseBankStatementFile(fileData, fileName, targetBankAccount = '1121.ACB', contextData = {}) {
+// ============================================================================
+// 4. PARSER CHÍNH: ĐỌC THẲNG FILE EXCEL / CSV TỪ SHINHAN, ACB, MB, VCB, BIDV & MẪU ERP
+// ============================================================================
+
+export function parseBankStatementFile(fileData, fileName = '', targetBankAccount = '1121.ACB', contextData = {}) {
   try {
     let workbook;
-    if (typeof fileData === 'string' && fileName.endsWith('.csv')) {
-      workbook = XLSX.read(fileData, { type: 'string', cellDates: true });
+    const isCsv = String(fileName || '').toLowerCase().endsWith('.csv');
+    if (typeof fileData === 'string' && isCsv) {
+      workbook = XLSX.read(fileData, { type: 'string', cellDates: true, raw: false });
+    } else if (fileData instanceof ArrayBuffer || ArrayBuffer.isView(fileData)) {
+      workbook = XLSX.read(fileData, { type: 'array', cellDates: true });
     } else {
       workbook = XLSX.read(fileData, { type: 'binary', cellDates: true });
     }
 
     const sheetName =
-      workbook.SheetNames.find((s) => s.toLowerCase().includes('sao_ke') || s.toLowerCase().includes('statement')) ||
-      workbook.SheetNames[0];
+      workbook.SheetNames.find(
+        (s) =>
+          normalizeBankText(s).includes('SAO_KE') ||
+          normalizeBankText(s).includes('SAO KE') ||
+          normalizeBankText(s).includes('STATEMENT') ||
+          normalizeBankText(s).includes('HISTORY') ||
+          normalizeBankText(s).includes('TRANSACTION')
+      ) || workbook.SheetNames[0];
 
     const worksheet = workbook.Sheets[sheetName];
     if (!worksheet) {
-      throw new Error('Không tìm thấy bảng tính hợp lệ trong file!');
+      throw new Error('Không tìm thấy bảng tính hợp lệ trong file.');
     }
 
-    const rawRows = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
-    if (!Array.isArray(rawRows) || rawRows.length === 0) {
-      throw new Error('File sao kê trống hoặc không có dòng dữ liệu nào!');
+    const matrix = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '', raw: true });
+    if (!Array.isArray(matrix) || matrix.length === 0) {
+      throw new Error('File sao kê trống hoặc không có dòng dữ liệu nào.');
     }
 
+    // Nhận diện ngân hàng từ tên file + 15 dòng đầu tiêu đề
+    const preambleText = [
+      fileName,
+      ...matrix.slice(0, 15).map((r) => (Array.isArray(r) ? r.join(' ') : '')),
+    ].join(' ');
+    const detectedBank = detectBankFromText(preambleText);
+
+    // Tự động dò dòng tiêu đề bảng
+    const layout = detectHeaderLayout(matrix);
+    if (layout.headerIdx < 0 || layout.score < 5) {
+      throw new Error(
+        'Không nhận diện được các cột chuẩn (Ngày giao dịch, Diễn giải, Ghi Nợ / Ghi Có hoặc Số tiền). Vui lòng kiểm tra file sao kê hoặc dùng mẫu Excel.'
+      );
+    }
+
+    const { colMap, dataStartIdx } = layout;
     const parsedItems = [];
-    rawRows.forEach((r, idx) => {
-      // 1. Tìm các cột
-      const rawDate = findRowValue(r, ['Ngày giao dịch', 'Ngày GD', 'Ngày', 'Ngay', 'Date', 'Booking Date', 'NGAY_GD']);
-      const refNo = findRowValue(r, ['Mã tham chiếu', 'Số tham chiếu', 'Mã giao dịch', 'RefNo', 'MaThamChieu', 'SoGD', 'Số GD', 'MaDoiChieu', 'STT']) || `REF-${Date.now()}-${idx + 1}`;
-      const cparty = findRowValue(r, ['Đối tác / Người nộp - nhận', 'Đối tác', 'Người nộp - nhận', 'Người nộp / nhận', 'Người nhận', 'DoiTac', 'Counterparty', 'Tên đối tác', 'Beneficiary']);
-      const desc = findRowValue(r, ['Nội dung / Diễn giải', 'Nội dung', 'Diễn giải', 'DienGiai', 'Description', 'Details', 'Remark']);
-      const hintContra = findRowValue(r, ['TK Đối ứng gợi ý', 'TK Đối ứng', 'Đối ứng', 'TK_DOI_UNG', 'TK Đối ứng']);
+    let lastValidDate = '';
+    let lastBalance = 0;
 
-      // 2. Tìm số tiền vào/ra
-      let outflow = parseCleanNumber(findRowValue(r, ['Ghi Nợ (Tiền ra)', 'Ghi Nợ', 'Tiền ra', 'Nợ', 'Debit', 'Outflow', 'GHI_NO']));
-      let inflow = parseCleanNumber(findRowValue(r, ['Ghi Có (Tiền vào)', 'Ghi Có', 'Tiền vào', 'Có', 'Credit', 'Inflow', 'GHI_CO']));
+    for (let r = dataStartIdx; r < matrix.length; r++) {
+      const row = Array.isArray(matrix[r]) ? matrix[r] : [];
+      const rowJoinedNorm = normalizeBankText(row.join(' '));
+      if (!rowJoinedNorm || isSummaryOrFooterRow(rowJoinedNorm)) continue;
 
-      // Hỗ trợ định dạng mẫu template CSV: Ngay,SoTien,Loai,DienGiai,MaDoiChieu,DoiTac
-      const amount = parseCleanNumber(findRowValue(r, ['SoTien', 'Số Tiền', 'Amount']));
-      const typeStr = String(findRowValue(r, ['Loai', 'Loại', 'Type'])).toUpperCase();
-      if (amount > 0 && outflow === 0 && inflow === 0) {
-        if (typeStr === 'IN' || typeStr === 'CÓ' || typeStr === 'CREDIT') {
-          inflow = amount;
-        } else {
-          outflow = amount;
+      const rawDateVal = colMap.date !== undefined ? row[colMap.date] : '';
+      const parsedDate = parseCleanDate(rawDateVal);
+      if (parsedDate) lastValidDate = parsedDate;
+
+      const refVal = colMap.refNo !== undefined ? String(row[colMap.refNo] ?? '').trim() : '';
+      const cpartyVal = colMap.counterparty !== undefined ? String(row[colMap.counterparty] ?? '').trim() : '';
+      const descVal = colMap.description !== undefined ? String(row[colMap.description] ?? '').trim() : '';
+      const hintContraVal = colMap.hintContra !== undefined ? String(row[colMap.hintContra] ?? '').trim() : '';
+      const balVal = colMap.balance !== undefined ? parseCleanNumber(row[colMap.balance]) : 0;
+
+      let outflow = colMap.outflow !== undefined ? Math.abs(parseCleanNumber(row[colMap.outflow])) : 0;
+      let inflow = colMap.inflow !== undefined ? Math.abs(parseCleanNumber(row[colMap.inflow])) : 0;
+
+      // Hỗ trợ sao kê 1 cột số tiền (âm = chi / dương = thu, hoặc kết hợp cột Loại DR/CR)
+      if (outflow === 0 && inflow === 0 && colMap.amount !== undefined) {
+        const signedAmt = parseCleanNumber(row[colMap.amount]);
+        const typeStr = colMap.type !== undefined ? normalizeBankText(row[colMap.type]) : '';
+        if (signedAmt !== 0) {
+          if (typeStr) {
+            if (
+              typeStr === 'IN' ||
+              typeStr === 'CO' ||
+              typeStr === 'CR' ||
+              typeStr === 'CREDIT' ||
+              typeStr === 'THU' ||
+              typeStr === 'C' ||
+              typeStr === '+'
+            ) {
+              inflow = Math.abs(signedAmt);
+            } else {
+              outflow = Math.abs(signedAmt);
+            }
+          } else if (signedAmt > 0) {
+            inflow = signedAmt;
+          } else {
+            outflow = Math.abs(signedAmt);
+          }
         }
       }
 
-      // Nếu cả 2 đều bằng 0 thì bỏ qua dòng rác/tiêu đề phụ
-      if (inflow <= 0 && outflow <= 0) return;
+      // Bỏ qua dòng không phát sinh tiền (tiêu đề phụ / dòng trống)
+      if (inflow <= 0 && outflow <= 0) continue;
+
+      // Nếu không có ngày hợp lệ ở dòng hiện tại và không phải dòng hợp lệ, bỏ qua dòng tổng cộng cuối bảng
+      const txDate = parsedDate || lastValidDate || getTodayVN();
+      if (balVal > 0) lastBalance = balVal;
 
       const cleanedRow = {
-        id: `rec-stmt-${Date.now()}-${idx + 1}`,
-        stt: idx + 1,
-        date: parseCleanDate(rawDate),
-        refNo: String(refNo).trim(),
+        id: `rec-stmt-${Date.now()}-${r}`,
+        stt: parsedItems.length + 1,
+        date: txDate,
+        refNo: refVal || `SK-${parsedItems.length + 1}`,
         bankAccount: targetBankAccount,
-        counterparty: String(cparty).trim() || 'Giao dịch ngân hàng',
-        description: String(desc).trim() || 'Giao dịch sao kê tài khoản ngân hàng',
-        outflow,
-        inflow,
-        balance: parseCleanNumber(findRowValue(r, ['Số dư (VND)', 'Số dư', 'SoDu', 'Balance'])),
-        hintContra: String(hintContra).trim(),
+        counterparty: cpartyVal,
+        description: descVal || cpartyVal || 'Giao dịch sao kê ngân hàng',
+        outflow: Math.round(outflow),
+        inflow: Math.round(inflow),
+        balance: Math.round(balVal),
+        hintContra: hintContraVal,
       };
 
-      // Tự động phân tích & đối khớp
       const matched = matchBankStatementRow(cleanedRow, targetBankAccount, contextData);
       parsedItems.push(matched);
-    });
+    }
+
+    if (parsedItems.length === 0) {
+      throw new Error('Đã tìm thấy bảng dữ liệu nhưng không có dòng giao dịch nào phát sinh số tiền > 0.');
+    }
 
     return {
       success: true,
       sheetName,
+      detectedBank,
+      headerRowIndex: layout.headerIdx + 1,
+      detectedColumns: colMap,
+      lastBalance: Math.round(lastBalance),
       totalRows: parsedItems.length,
       items: parsedItems,
     };
   } catch (err) {
     return {
       success: false,
-      error: err.message || 'Lỗi khi đọc file sao kê ngân hàng',
+      error: err.message || 'Lỗi khi đọc file sao kê ngân hàng.',
     };
   }
 }
 
 /**
- * Tải file Excel mẫu đối soát (.XLSX) chuẩn ACB/VCB
+ * Tải file Excel mẫu đối soát (.XLSX) chuẩn TT99
  */
 export function downloadStatementTemplateExcel(bankAccount = '1121.ACB') {
   const sampleData = STANDARD_TEST_BANK_STATEMENTS.map((item) => ({
-    'STT': item.stt,
+    STT: item.stt,
     'Ngày giao dịch': item.date,
     'Mã tham chiếu': item.refNo.replace('ACB', bankAccount.replace('1121.', '')),
     'Tài khoản trích/nhận': bankAccount,
@@ -736,7 +1374,6 @@ export function downloadStatementTemplateExcel(bankAccount = '1121.ACB') {
   }));
 
   const ws = XLSX.utils.json_to_sheet(sampleData);
-  // Đặt độ rộng cột
   ws['!cols'] = [
     { wch: 6 },
     { wch: 14 },
@@ -761,15 +1398,11 @@ export function downloadStatementTemplateExcel(bankAccount = '1121.ACB') {
 export function downloadStatementTemplateCSV(bankAccount = '1121.ACB') {
   const csvContent =
     'Ngay,SoTien,Loai,DienGiai,MaDoiChieu,DoiTac\n' +
-    '2026-11-18,280000000,IN,CHT CH01 Le Trong Hung nop tien mat ca ban hang HSP-CH01,ACB-20261118-003,LE TRONG HUNG\n' +
-    '2026-11-18,380000000,IN,CHT CH02 Nguyen Van Nam nop tien mat ca ban hang HSP-CH02,ACB-20261118-004,NGUYEN VAN NAM\n' +
-    '2026-11-18,150000000,IN,Cty VT Thanh Phat MST 0301111111 CK thanh toan cong no tien xang dau,ACB-20261118-005,CTY TNHH VT THANH PHAT\n' +
-    '2026-11-18,30000000,IN,Thanh toan giao dich may POS quet the khach hang cac tram,ACB-20261118-006,ACB POS SETTLEMENT\n' +
-    '2026-11-18,1000000000,OUT,UNC thanh toan tien xang dau Petrolimex KV2 theo HD 1C26TPL,ACB-20261118-007,PETROLIMEX KV2\n' +
-    '2026-11-18,20000000,OUT,THU NO GOC KHE UOC VAY ACB KUNN-ACB-2026-01,ACB-20261118-008,NGAN HANG ACB\n' +
-    '2026-11-18,1500000,OUT,THU LAI VAY THANG 11 KHE UOC VAY ACB,ACB-20261118-009,NGAN HANG ACB\n' +
-    '2026-11-28,33979500,OUT,#UNC-LUONG Chi tra tien luong thang 11/2026 chuyen khoan qua ACB,ACB-20261128-013,CAN BO NHAN VIEN\n' +
-    '2026-11-28,12160000,OUT,Nop BHXH-BHYT-BHTN thang 11/2026 theo thong bao co quan BHXH,ACB-20261128-014,KHO BAC NHA NUOC';
+    '2026-01-15,150000000,IN,Cty VT Thanh Phat MST 0301111111 CK thanh toan cong no tien xang dau,FT260150001,CTY TNHH VT THANH PHAT\n' +
+    '2026-01-15,30000000,IN,Thanh toan giao dich VietQR POS khach le tai tram,FT260150002,KHACH LE VIETQR\n' +
+    '2026-01-18,320000000,OUT,UNC thanh toan tien xang dau Petrolimex KV2 theo HD 1C26TPL,FT260180003,PETROLIMEX KV2\n' +
+    '2026-01-25,16382268,OUT,Thu lai vay thang 01/2026 khe uoc vay ngan hang,FT260250004,SHINHAN BANK\n' +
+    '2026-01-25,11000,OUT,Phi dich vu chuyen khoan ngan hang,FT260250005,SHINHAN BANK';
 
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
