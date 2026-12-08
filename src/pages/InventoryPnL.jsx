@@ -38,7 +38,7 @@ export default function InventoryPnL({ setActiveTab }) {
 
   const [subTab, setSubTab] = useState('FUEL_PNL'); // FUEL_PNL, LUBE_XNT, CPNB_XNT
   const [stationFilter, setStationFilter] = useState('ALL');
-  const [periodMonth, setPeriodMonth] = useState(() => getCurrentMonthVN()); // 'YYYY-MM' | 'ALL'
+  const [periodMonth, setPeriodMonth] = useState('ALL'); // Mặc định 'ALL' (Cả năm) để luôn thấy ngay hóa đơn nhập/xuất của các tháng quá khứ (VD: 2026-01)
   const [allocationMethod, setAllocationMethod] = useState(
     officeCostAllocationConfig?.method || 'REVENUE'
   ); // 'LITERS' | 'REVENUE' | 'CUSTOM_PCT'

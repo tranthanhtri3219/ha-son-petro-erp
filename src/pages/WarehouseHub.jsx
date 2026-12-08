@@ -1,0 +1,1015 @@
+import React, { useMemo, useState } from 'react';
+import { useAuth } from '../contexts/AuthContext';
+import { useData } from '../contexts/DataContext';
+import { sameStationId } from '../services/stationInfrastructureService';
+import { STANDARD_FUELS } from '../utils/fuelMatcher';
+import { normalizeFuelKey } from '../utils/cogsEngine';
+import {
+  normalizeInvoiceLineItems,
+  buildInvoiceItemSummary,
+} from '../utils/invoiceItemNormalizer';
+import { getTodayVN, formatDateVN } from '../utils/vnDate';
+import VoucherPreviewModal from '../components/VoucherPreviewModal';
+
+const formatVND = (val) => Math.round(Number(val || 0)).toLocaleString('vi-VN');
+const formatLiters = (val) =>
+  Number(val || 0).toLocaleString('vi-VN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+
+/**
+ * WarehouseHub — Phân hệ Kho hàng & Quản lý Phiếu Nhập/Xuất kho (TK 1561 • Chuẩn TT99/2025/TT-BTC)
+ * 4 tab: Tồn kho NXT | Phiếu Nhập Kho (PNK) | Phiếu Xuất Kho (PXK) | Thẻ kho chi tiết (S10-DN)
+ */
+export default function WarehouseHub({ setActiveTab }) {
+  const { userProfile } = useAuth();
+  const roleCode = userProfile?.role_code || 'SALES';
+  const {
+    stations = [],
+    purchaseInvoices = [],
+    salesInvoices = [],
+    tankDeliveries = [],
+    shiftLogs = [],
+    openingBalances = {},
+    itemsCatalog = [],
+    allJournalEntries = [],
+    lubeInventory = [],
+  } = useData();
+
+  const isAuthorized = ['DIRECTOR', 'ACCOUNTANT', 'STATION_MGR'].includes(roleCode);
+
+  const [subTab, setSubTab] = useState('NXT'); // 'NXT' | 'PNK' | 'PXK' | 'STOCK_CARD'
+  const [periodMonth, setPeriodMonth] = useState('ALL'); // Mặc định 'ALL' (Cả năm) để mở ra thấy ngay hóa đơn mọi tháng
+  const [stationFilter, setStationFilter] = useState('ALL');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [selectedFuelCode, setSelectedFuelCode] = useState('DO_005S');
+  const [previewDoc, setPreviewDoc] = useState(null);
+
+  const inPeriod = (rawDate) => {
+    if (!periodMonth || periodMonth === 'ALL') return true;
+    return String(rawDate || '').startsWith(periodMonth);
+  };
+
+  const matchStation = (row) => {
+    if (stationFilter === 'ALL') return true;
+    if (!row?.station_id && !row?.station_code) return true;
+    if (row?.station_id && sameStationId(row.station_id, stationFilter)) return true;
+    const st = stations.find((s) => sameStationId(s.id, stationFilter));
+    if (st && row?.station_code && String(row.station_code).toUpperCase() === String(st.station_code || '').toUpperCase()) {
+      return true;
+    }
+    return false;
+  };
+
+  const stationCodeById = useMemo(() => {
+    const m = new Map();
+    (stations || []).forEach((s) => m.set(String(s.id), s.station_code || s.station_name || 'CH'));
+    return m;
+  }, [stations]);
+
+  // Map TK Nợ từ Sổ cái để nhận diện chính xác hóa đơn nhập kho (1561/152/153)
+  const voucherDebitMap = useMemo(() => {
+    const m = new Map();
+    (allJournalEntries || []).forEach((je) => {
+      if (!je?.voucher_id) return;
+      const dr = String(je.debit_account || '').trim();
+      if (!dr || dr.startsWith('133')) return;
+      if (!m.has(String(je.voucher_id))) m.set(String(je.voucher_id), dr);
+    });
+    return m;
+  }, [allJournalEntries]);
+
+  // 1. Danh sách Phiếu Nhập Kho (PNK) từ Hóa đơn mua vào INVENTORY_STOCK + Phiếu nhập bồn tank_deliveries
+  const pnkRows = useMemo(() => {
+    const list = [];
+    const seenPiIds = new Set();
+    const seenInvNos = new Set();
+
+    (Array.isArray(purchaseInvoices) ? purchaseInvoices : []).forEach((inv) => {
+      if (!inv) return;
+      const status = String(inv.status || '').toUpperCase();
+      if (status === 'REVERSED' || status === 'VOIDED' || status === 'DRAFT') return;
+      const pm = String(inv.posting_mode || '').toUpperCase();
+      const drAcc =
+        inv.target_account ||
+        inv.debit_account ||
+        (inv.voucher_id ? voucherDebitMap.get(String(inv.voucher_id)) : '') ||
+        (pm === 'INVENTORY_STOCK' ? '1561' : '');
+      const isStock = pm ? pm === 'INVENTORY_STOCK' : /^(156|152|153)/.test(String(drAcc));
+      if (!isStock) return;
+      if (!inPeriod(inv.invoice_date || inv.created_at) || !matchStation(inv)) return;
+
+      const subPlusEnv = Math.round(Number(inv.subtotal_amount ?? inv.pre_tax_amount ?? 0) + Number(inv.env_tax_amount || 0));
+      const lineItems = normalizeInvoiceLineItems(inv, {
+        fallbackDesc: inv.description || inv.seller_name || 'Hàng hóa nhập kho',
+        fallbackAmount: subPlusEnv || Number(inv.total_amount || 0),
+        itemsCatalog,
+      });
+      const totalLiters = lineItems.reduce((s, l) => s + Number(l.raw_qty || 0), 0);
+      const stCode = inv.station_code || stationCodeById.get(String(inv.station_id)) || 'VP';
+
+      seenPiIds.add(String(inv.id));
+      if (inv.invoice_no) seenInvNos.add(String(inv.invoice_no).trim());
+
+      list.push({
+        id: `PI-${inv.id}`,
+        source: 'HĐ Mua vào 1561',
+        voucher_no: `PNK-${String(inv.invoice_no || inv.id).slice(-6)}`,
+        date: (inv.invoice_date || inv.created_at || '').slice(0, 10),
+        invoice_ref: `${inv.invoice_serial ? `${inv.invoice_serial}/` : ''}${inv.invoice_no || ''}`,
+        partner_name: inv.seller_name || 'Nhà cung cấp',
+        partner_tax_code: inv.seller_tax_code || '',
+        station_id: inv.station_id || null,
+        station_code: stCode,
+        debit_account: drAcc || '1561',
+        item_summary: buildInvoiceItemSummary(lineItems, 'Hàng hóa nhập kho'),
+        line_items: lineItems,
+        total_qty: Number(totalLiters.toFixed(2)),
+        amount: subPlusEnv || Math.round(Number(inv.total_amount || 0)),
+      });
+    });
+
+    // Bổ sung các phiếu nhập bồn chưa có hóa đơn purchase_invoice tương ứng
+    (Array.isArray(tankDeliveries) ? tankDeliveries : []).forEach((d) => {
+      if (!d) return;
+      if (d.purchase_invoice_id && seenPiIds.has(String(d.purchase_invoice_id))) return;
+      if (d.invoice_no && seenInvNos.has(String(d.invoice_no).trim())) return;
+      const dDate = (d.delivery_date || d.invoice_date || d.created_at || '').slice(0, 10);
+      if (!inPeriod(dDate) || !matchStation(d)) return;
+
+      const fuelKey = normalizeFuelKey(d.item_code || d.fuel_code || d.fuel_type);
+      const fuelName = STANDARD_FUELS[fuelKey]?.fuel_name || d.fuel_name || d.item_code || 'Xăng dầu nhập bồn';
+      const liters = Number(d.actual_liters ?? d.liters ?? 0);
+      const amt = Math.round(Number(d.amount ?? d.pre_tax_amount ?? liters * Number(d.unit_price || 0)));
+      const unitPrice = Number(d.unit_price || (liters > 0 ? amt / liters : 0));
+      const stCode = d.station_code || stationCodeById.get(String(d.station_id)) || 'CH';
+
+      list.push({
+        id: `TD-${d.id}`,
+        source: 'Nhập xe bồn',
+        voucher_no: `PNK-${String(d.invoice_no || d.id).slice(-6)}`,
+        date: dDate,
+        invoice_ref: d.invoice_no ? `HĐ ${d.invoice_no}` : 'Phiếu đo bồn',
+        partner_name: d.supplier_name || 'Nhà cung cấp xăng dầu',
+        partner_tax_code: '',
+        station_id: d.station_id || null,
+        station_code: stCode,
+        debit_account: '1561',
+        item_summary: `${fuelName} (${formatLiters(liters)} Lít)`,
+        line_items: [
+          {
+            line_no: 1,
+            item_code: fuelKey || d.item_code || '',
+            item_name: fuelName,
+            fuel_type: fuelKey,
+            is_fuel: Boolean(STANDARD_FUELS[fuelKey]),
+            unit: 'Lít',
+            doc_qty: liters || 1,
+            actual_qty: liters || 1,
+            raw_qty: liters,
+            unit_price: Math.round(unitPrice),
+            exact_unit_price: unitPrice,
+            amount: amt,
+          },
+        ],
+        total_qty: Number(liters.toFixed(2)),
+        amount: amt,
+      });
+    });
+
+    return list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }, [purchaseInvoices, tankDeliveries, voucherDebitMap, itemsCatalog, stationCodeById, periodMonth, stationFilter]);
+
+  // 2. Danh sách Phiếu Xuất Kho (PXK) từ Hóa đơn bán ra (sales_invoices)
+  const pxkRows = useMemo(() => {
+    const list = [];
+    (Array.isArray(salesInvoices) ? salesInvoices : []).forEach((inv) => {
+      if (!inv) return;
+      const status = String(inv.status || '').toUpperCase();
+      if (status === 'REVERSED' || status === 'VOIDED' || status === 'DRAFT') return;
+      const sDate = (inv.invoice_date || inv.created_at || '').slice(0, 10);
+      if (!inPeriod(sDate) || !matchStation(inv)) return;
+
+      const subPlusEnv = Math.round(Number(inv.subtotal_amount ?? inv.pre_tax_amount ?? 0) + Number(inv.env_tax_amount || 0));
+      const lineItems = normalizeInvoiceLineItems(inv, {
+        fallbackDesc: inv.buyer_name || 'Xăng dầu xuất bán',
+        fallbackAmount: subPlusEnv || Number(inv.total_amount || 0),
+        itemsCatalog,
+      });
+      const totalLiters = lineItems.reduce((s, l) => s + Number(l.raw_qty || 0), 0);
+      const stCode = inv.station_code || stationCodeById.get(String(inv.station_id)) || 'CH';
+
+      list.push({
+        id: `SI-${inv.id}`,
+        source: inv.buyer_tax_code ? 'HĐ Bán ra B2B' : 'HĐ Bán lẻ ngày',
+        voucher_no: `PXK-${String(inv.invoice_no || inv.id).slice(-6)}`,
+        date: sDate,
+        invoice_ref: `${inv.invoice_serial ? `${inv.invoice_serial}/` : ''}${inv.invoice_no || ''}`,
+        partner_name: inv.buyer_name || 'Khách lẻ tại trạm',
+        partner_tax_code: inv.buyer_tax_code || '',
+        station_id: inv.station_id || null,
+        station_code: stCode,
+        item_summary: buildInvoiceItemSummary(lineItems, 'Xăng dầu xuất bán'),
+        line_items: lineItems,
+        total_qty: Number(totalLiters.toFixed(2)),
+        revenue_amount: subPlusEnv || Math.round(Number(inv.total_amount || 0)),
+        total_amount: Math.round(Number(inv.total_amount || 0)),
+      });
+    });
+
+    return list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }, [salesInvoices, itemsCatalog, stationCodeById, periodMonth, stationFilter]);
+
+  // 3. Tổng hợp Sổ Nhập – Xuất – Tồn theo từng mặt hàng xăng dầu (TK 1561 + Giá vốn BQGQ)
+  const activeShiftsInPeriod = useMemo(
+    () =>
+      (Array.isArray(shiftLogs) ? shiftLogs : []).filter(
+        (s) => inPeriod(s.date || s.shift_date) && matchStation(s)
+      ),
+    [shiftLogs, periodMonth, stationFilter]
+  );
+
+  const nxtSummary = useMemo(() => {
+    const invOpen = Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : [];
+    const inboundMoves = [];
+    pnkRows.forEach((pnk) => {
+      pnk.line_items.forEach((it) => {
+        const fk = normalizeFuelKey(it.fuel_type || it.item_code);
+        if (!fk || !STANDARD_FUELS[fk] || Number(it.raw_qty || 0) <= 0) return;
+        inboundMoves.push({
+          fuel_type: fk,
+          qty: Number(it.raw_qty || 0),
+          amount: Number(it.amount || 0),
+        });
+      });
+    });
+
+    const outboundMoves = [];
+    if (activeShiftsInPeriod.length > 0) {
+      activeShiftsInPeriod.forEach((sh) => {
+        const readings = Array.isArray(sh.pumpReadings || sh.nozzle_readings || sh.readings)
+          ? sh.pumpReadings || sh.nozzle_readings || sh.readings
+          : [];
+        readings.forEach((pr) => {
+          if (pr.is_internal) return;
+          const fk = normalizeFuelKey(pr.item_code || pr.fuel_type || pr.fuel_code);
+          if (!fk || !STANDARD_FUELS[fk]) return;
+          const q = Math.max(
+            0,
+            Number(
+              pr.sold_liters ??
+                pr.total_liters ??
+                pr.volume_liters ??
+                Number(pr.closing_meter ?? pr.mech_close ?? 0) - Number(pr.opening_meter ?? pr.mech_open ?? 0)
+            )
+          );
+          if (q > 0) outboundMoves.push({ fuel_type: fk, qty: q, rev: Number(pr.revenue || pr.amount || 0) });
+        });
+      });
+    } else {
+      pxkRows.forEach((pxk) => {
+        pxk.line_items.forEach((it) => {
+          const fk = normalizeFuelKey(it.fuel_type || it.item_code);
+          if (!fk || !STANDARD_FUELS[fk] || Number(it.raw_qty || 0) <= 0) return;
+          outboundMoves.push({ fuel_type: fk, qty: Number(it.raw_qty || 0), rev: Number(it.amount || 0) });
+        });
+      });
+    }
+
+    const rows = Object.keys(STANDARD_FUELS).map((code) => {
+      const openRows = invOpen.filter((i) => normalizeFuelKey(i.item_code || i.fuel_code) === code);
+      const openQty = openRows.reduce((s, i) => s + Number(i.opening_qty || 0), 0);
+      const openVal = openRows.reduce((s, i) => s + Number(i.opening_value || 0), 0);
+
+      const inList = inboundMoves.filter((m) => m.fuel_type === code);
+      const inQty = inList.reduce((s, m) => s + m.qty, 0);
+      const inVal = inList.reduce((s, m) => s + m.amount, 0);
+
+      const outList = outboundMoves.filter((m) => m.fuel_type === code);
+      const outQty = outList.reduce((s, m) => s + m.qty, 0);
+      const salesRev = outList.reduce((s, m) => s + m.rev, 0);
+
+      const availQty = openQty + inQty;
+      const availVal = openVal + inVal;
+      const bqgqCost = availQty > 0 && availVal > 0 ? availVal / availQty : 0;
+      const outCogs = bqgqCost > 0 ? Math.round(outQty * bqgqCost) : 0;
+      const closingQty = Number((availQty - outQty).toFixed(2));
+      const closingVal = bqgqCost > 0 ? Math.round(closingQty * bqgqCost) : 0;
+
+      return {
+        code,
+        name: STANDARD_FUELS[code]?.fuel_name || code,
+        openQty: Number(openQty.toFixed(2)),
+        openVal: Math.round(openVal),
+        inQty: Number(inQty.toFixed(2)),
+        inVal: Math.round(inVal),
+        outQty: Number(outQty.toFixed(2)),
+        salesRev: Math.round(salesRev),
+        bqgqCost: Math.round(bqgqCost),
+        outCogs,
+        closingQty,
+        closingVal,
+        missingCost: outQty > 0 && bqgqCost <= 0,
+      };
+    });
+
+    const totals = rows.reduce(
+      (acc, r) => {
+        acc.openQty += r.openQty;
+        acc.openVal += r.openVal;
+        acc.inQty += r.inQty;
+        acc.inVal += r.inVal;
+        acc.outQty += r.outQty;
+        acc.outCogs += r.outCogs;
+        acc.closingQty += r.closingQty;
+        acc.closingVal += r.closingVal;
+        return acc;
+      },
+      { openQty: 0, openVal: 0, inQty: 0, inVal: 0, outQty: 0, outCogs: 0, closingQty: 0, closingVal: 0 }
+    );
+
+    const outboundSource =
+      activeShiftsInPeriod.length > 0
+        ? 'Chốt ca M16'
+        : outboundMoves.length > 0
+          ? 'Hóa đơn bán ra (HĐĐT)'
+          : 'Chưa phát sinh xuất';
+
+    return { rows, totals, outboundSource };
+  }, [openingBalances, pnkRows, pxkRows, activeShiftsInPeriod]);
+
+  // 4. Thẻ kho chi tiết (S10-DN) cho 1 mặt hàng đang chọn
+  const stockCardRows = useMemo(() => {
+    const invOpen = Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : [];
+    const openQty = invOpen
+      .filter((i) => normalizeFuelKey(i.item_code || i.fuel_code) === selectedFuelCode)
+      .reduce((s, i) => s + Number(i.opening_qty || 0), 0);
+
+    const events = [];
+    pnkRows.forEach((pnk) => {
+      pnk.line_items.forEach((it) => {
+        if (normalizeFuelKey(it.fuel_type || it.item_code) !== selectedFuelCode) return;
+        if (Number(it.raw_qty || 0) <= 0) return;
+        events.push({
+          id: `${pnk.id}-${it.line_no}`,
+          date: pnk.date,
+          type: 'IN',
+          voucher_no: pnk.voucher_no,
+          ref: pnk.invoice_ref,
+          station_code: pnk.station_code,
+          desc: `Nhập kho từ ${pnk.partner_name}`,
+          in_qty: Number(it.raw_qty || 0),
+          out_qty: 0,
+          unit_price: it.unit_price || 0,
+          amount: it.amount || 0,
+        });
+      });
+    });
+
+    pxkRows.forEach((pxk) => {
+      pxk.line_items.forEach((it) => {
+        if (normalizeFuelKey(it.fuel_type || it.item_code) !== selectedFuelCode) return;
+        if (Number(it.raw_qty || 0) <= 0) return;
+        events.push({
+          id: `${pxk.id}-${it.line_no}`,
+          date: pxk.date,
+          type: 'OUT',
+          voucher_no: pxk.voucher_no,
+          ref: pxk.invoice_ref,
+          station_code: pxk.station_code,
+          desc: `Xuất bán cho ${pxk.partner_name}`,
+          in_qty: 0,
+          out_qty: Number(it.raw_qty || 0),
+          unit_price: it.unit_price || 0,
+          amount: it.amount || 0,
+        });
+      });
+    });
+
+    events.sort((a, b) => {
+      const cmp = (a.date || '').localeCompare(b.date || '');
+      if (cmp !== 0) return cmp;
+      return a.type === 'IN' ? -1 : 1;
+    });
+
+    let running = openQty;
+    const withBalance = events.map((ev) => {
+      running = Number((running + ev.in_qty - ev.out_qty).toFixed(2));
+      return { ...ev, balance_qty: running };
+    });
+
+    return { openQty: Number(openQty.toFixed(2)), events: withBalance, closingQty: Number(running.toFixed(2)) };
+  }, [openingBalances, pnkRows, pxkRows, selectedFuelCode]);
+
+  const filteredPnkRows = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return pnkRows;
+    return pnkRows.filter(
+      (r) =>
+        (r.voucher_no || '').toLowerCase().includes(q) ||
+        (r.invoice_ref || '').toLowerCase().includes(q) ||
+        (r.partner_name || '').toLowerCase().includes(q) ||
+        (r.item_summary || '').toLowerCase().includes(q)
+    );
+  }, [pnkRows, searchTerm]);
+
+  const filteredPxkRows = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return pxkRows;
+    return pxkRows.filter(
+      (r) =>
+        (r.voucher_no || '').toLowerCase().includes(q) ||
+        (r.invoice_ref || '').toLowerCase().includes(q) ||
+        (r.partner_name || '').toLowerCase().includes(q) ||
+        (r.item_summary || '').toLowerCase().includes(q)
+    );
+  }, [pxkRows, searchTerm]);
+
+  const openPrintPNK = (row) => {
+    setPreviewDoc({
+      voucherData: {
+        voucher_no: row.voucher_no,
+        voucher_type: 'PNK',
+        voucher_date: row.date || getTodayVN(),
+        station_id: row.station_code || 'VP',
+        partner_name: row.partner_name,
+        partner_tax_code: row.partner_tax_code,
+        reason: row.item_summary,
+        debit_account: row.debit_account || '1561',
+        credit_account: '331',
+        amount: row.amount,
+        source_ref_id: `HĐ ${row.invoice_ref}`,
+        items: row.line_items.map((it) => ({
+          item_code: it.item_code || '',
+          item_name: it.item_name,
+          unit: it.unit || 'Lít',
+          doc_qty: it.doc_qty || 1,
+          actual_qty: it.actual_qty || it.doc_qty || 1,
+          unit_price: it.unit_price || 0,
+          amount: it.amount || 0,
+        })),
+      },
+    });
+  };
+
+  const openPrintPXK = (row) => {
+    setPreviewDoc({
+      voucherData: {
+        voucher_no: row.voucher_no,
+        voucher_type: 'PXK',
+        voucher_date: row.date || getTodayVN(),
+        station_id: row.station_code || 'CH',
+        partner_name: row.partner_name,
+        partner_tax_code: row.partner_tax_code,
+        reason: row.item_summary,
+        debit_account: '131',
+        credit_account: '5111',
+        amount: row.revenue_amount,
+        source_ref_id: `HĐĐT ${row.invoice_ref}`,
+        items: row.line_items.map((it) => ({
+          item_code: it.item_code || '',
+          item_name: it.item_name,
+          unit: it.unit || 'Lít',
+          doc_qty: it.doc_qty || 1,
+          actual_qty: it.actual_qty || it.doc_qty || 1,
+          unit_price: it.unit_price || 0,
+          amount: it.amount || 0,
+        })),
+      },
+    });
+  };
+
+  if (!isAuthorized) {
+    return (
+      <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-8 text-center max-w-lg mx-auto my-12">
+        <div className="w-12 h-12 bg-amber-50 text-amber-600 rounded-xl flex items-center justify-center mx-auto mb-4 text-2xl">
+          <i className="ph ph-shield-warning" />
+        </div>
+        <h2 className="text-lg font-semibold text-slate-800 mb-2">403 — Phân quyền hạn chế</h2>
+        <p className="text-xs text-slate-500 mb-5">
+          Phân hệ Kho hàng &amp; Phiếu Nhập/Xuất chỉ dành cho Ban Giám đốc, Kế toán và Cửa hàng trưởng.
+        </p>
+        <button
+          type="button"
+          onClick={() => setActiveTab?.('dashboard')}
+          className="px-4 py-2 rounded-xl text-xs font-semibold bg-teal-600 text-white hover:bg-teal-700 cursor-pointer"
+        >
+          Về Tổng quan
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Header gọn 1 hàng theo chuẩn Soft Minimalism */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <h1 className="text-xl font-bold text-slate-800">Kho hàng &amp; Phiếu Nhập / Xuất</h1>
+          <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-semibold bg-[#E8F7F4] text-[#0D9488]">
+            TK 1561 • TT99
+          </span>
+          <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-medium bg-slate-100 text-slate-600">
+            Xuất kho: {nxtSummary.outboundSource}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setActiveTab?.('tanks')}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-slate-200/80 text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <i className="ph ph-drop-half-bottom mr-1.5" />
+            Đo bồn &amp; Hao hụt
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab?.('accounting_gl')}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#0D9488] text-white hover:bg-teal-700 cursor-pointer"
+          >
+            <i className="ph ph-calculator mr-1.5" />
+            Chạy Giá vốn BQGQ (632/1561)
+          </button>
+        </div>
+      </div>
+
+      {/* 4 Thẻ KPI Pastel */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+        <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-5 flex items-center gap-4">
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-xl shrink-0">
+            <i className="ph ph-arrow-down-left" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs text-slate-500">Tổng Nhập kho</div>
+            <div className="text-xl font-bold text-slate-800 tabular-nums">
+              {formatLiters(nxtSummary.totals.inQty)} L
+            </div>
+            <div className="text-xs text-emerald-600 font-medium tabular-nums">
+              {formatVND(nxtSummary.totals.inVal)} ₫
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-5 flex items-center gap-4">
+          <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center text-xl shrink-0">
+            <i className="ph ph-arrow-up-right" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs text-slate-500">Tổng Xuất bán</div>
+            <div className="text-xl font-bold text-slate-800 tabular-nums">
+              {formatLiters(nxtSummary.totals.outQty)} L
+            </div>
+            <div className="text-xs text-amber-600 font-medium tabular-nums">
+              GV BQGQ: {formatVND(nxtSummary.totals.outCogs)} ₫
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-5 flex items-center gap-4">
+          <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center text-xl shrink-0">
+            <i className="ph ph-package" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs text-slate-500">Tồn kho cuối sổ sách</div>
+            <div className={`text-xl font-bold tabular-nums ${nxtSummary.totals.closingQty < 0 ? 'text-rose-600' : 'text-slate-800'}`}>
+              {formatLiters(nxtSummary.totals.closingQty)} L
+            </div>
+            <div className="text-xs text-blue-600 font-medium tabular-nums">
+              {formatVND(nxtSummary.totals.closingVal)} ₫
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-5 flex items-center gap-4">
+          <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center text-xl shrink-0">
+            <i className="ph ph-files" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs text-slate-500">Phiếu Kho trong kỳ</div>
+            <div className="text-xl font-bold text-slate-800 tabular-nums">
+              {pnkRows.length} PNK / {pxkRows.length} PXK
+            </div>
+            <div className="text-xs text-purple-600 font-medium">
+              {periodMonth === 'ALL' ? 'Toàn bộ năm hiện tại' : `Tháng ${periodMonth}`}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Thanh lọc & Segmented Control */}
+      <div className="bg-white rounded-2xl px-5 py-3 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-slate-100/80 p-1 rounded-xl inline-flex flex-wrap gap-1">
+          {[
+            { id: 'NXT', label: 'Tồn kho NXT (1561)' },
+            { id: 'PNK', label: `Phiếu Nhập Kho (${pnkRows.length})` },
+            { id: 'PXK', label: `Phiếu Xuất Kho (${pxkRows.length})` },
+            { id: 'STOCK_CARD', label: 'Thẻ kho S10-DN' },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setSubTab(t.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                subTab === t.id
+                  ? 'bg-white text-slate-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPeriodMonth('ALL')}
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer ${
+              periodMonth === 'ALL'
+                ? 'bg-[#E8F7F4] text-[#0D9488]'
+                : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            Cả năm
+          </button>
+          <input
+            type="month"
+            value={periodMonth === 'ALL' ? '' : periodMonth}
+            onChange={(e) => setPeriodMonth(e.target.value || 'ALL')}
+            className="px-2.5 py-1.5 rounded-xl text-xs bg-slate-50 border border-slate-200/80 text-slate-700 font-medium"
+          />
+          <select
+            value={stationFilter}
+            onChange={(e) => setStationFilter(e.target.value)}
+            className="px-2.5 py-1.5 rounded-xl text-xs bg-slate-50 border border-slate-200/80 text-slate-700 font-medium"
+          >
+            <option value="ALL">Tất cả trạm</option>
+            {(stations || []).map((st) => (
+              <option key={st.id} value={st.id}>
+                {st.station_code} — {st.station_name}
+              </option>
+            ))}
+          </select>
+          {(subTab === 'PNK' || subTab === 'PXK') && (
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Tìm số phiếu, HĐ, mặt hàng..."
+              className="px-3 py-1.5 rounded-xl text-xs bg-slate-50 border border-slate-200/80 text-slate-700 w-48"
+            />
+          )}
+        </div>
+      </div>
+
+      {/* TAB 1: TỒN KHO NXT (1561) */}
+      {subTab === 'NXT' && (
+        <div className="space-y-5">
+          <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-5">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-sm font-bold text-slate-800">
+                Bảng Tổng Hợp Nhập – Xuất – Tồn Xăng Dầu (TK 1561)
+              </h2>
+              <span className="text-xs text-slate-500">
+                Kỳ: <strong className="text-slate-700">{periodMonth === 'ALL' ? 'Cả năm' : periodMonth}</strong>
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-slate-400 text-xs font-medium border-b border-slate-100">
+                    <th className="text-left pb-3">Mặt hàng</th>
+                    <th className="text-right pb-3 tabular-nums">Đơn giá BQGQ</th>
+                    <th className="text-right pb-3 tabular-nums">Tồn đầu kỳ</th>
+                    <th className="text-right pb-3 tabular-nums">Nhập trong kỳ</th>
+                    <th className="text-right pb-3 tabular-nums">Xuất bán</th>
+                    <th className="text-right pb-3 tabular-nums">Tồn cuối sổ sách</th>
+                    <th className="text-right pb-3">Thẻ kho</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {nxtSummary.rows.map((r) => (
+                    <tr key={r.code} className="hover:bg-slate-50/70">
+                      <td className="py-3.5 pr-3">
+                        <div className="font-semibold text-slate-800">{r.name}</div>
+                        <div className="text-[11px] font-mono text-slate-400">{r.code}</div>
+                      </td>
+                      <td className="py-3.5 px-2 text-right tabular-nums">
+                        {r.bqgqCost > 0 ? (
+                          <span className="font-semibold text-[#0D9488]">{formatVND(r.bqgqCost)} đ/L</span>
+                        ) : r.missingCost ? (
+                          <span className="text-[11px] font-medium px-2 py-0.5 rounded-lg bg-amber-50 text-amber-700">
+                            Thiếu tồn đầu / nhập
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-2 text-right tabular-nums">
+                        <div className="font-medium text-slate-700">{formatLiters(r.openQty)} L</div>
+                        <div className="text-xs text-slate-400">{formatVND(r.openVal)} ₫</div>
+                      </td>
+                      <td className="py-3.5 px-2 text-right tabular-nums">
+                        <div className="font-semibold text-emerald-600">+{formatLiters(r.inQty)} L</div>
+                        <div className="text-xs text-slate-400">{formatVND(r.inVal)} ₫</div>
+                      </td>
+                      <td className="py-3.5 px-2 text-right tabular-nums">
+                        <div className="font-semibold text-slate-800">-{formatLiters(r.outQty)} L</div>
+                        <div className="text-xs text-slate-400">
+                          {r.outCogs > 0 ? `GV: ${formatVND(r.outCogs)} ₫` : `DT: ${formatVND(r.salesRev)} ₫`}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-2 text-right tabular-nums">
+                        <div className={`font-bold ${r.closingQty < 0 ? 'text-rose-600' : 'text-slate-800'}`}>
+                          {formatLiters(r.closingQty)} L
+                        </div>
+                        <div className="text-xs text-slate-500">{formatVND(r.closingVal)} ₫</div>
+                      </td>
+                      <td className="py-3.5 pl-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedFuelCode(r.code);
+                            setSubTab('STOCK_CARD');
+                          }}
+                          className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#E8F7F4] text-[#0D9488] hover:bg-teal-100 cursor-pointer"
+                        >
+                          Xem thẻ kho
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {Array.isArray(lubeInventory) && lubeInventory.length > 0 && (
+            <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-5">
+              <h2 className="text-sm font-bold text-slate-800 mb-4">Tồn kho Dầu nhớt &amp; Hàng phụ trợ</h2>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-slate-400 text-xs font-medium border-b border-slate-100">
+                      <th className="text-left pb-3">Mặt hàng</th>
+                      <th className="text-center pb-3">ĐVT</th>
+                      <th className="text-right pb-3 tabular-nums">Tồn đầu</th>
+                      <th className="text-right pb-3 tabular-nums">Nhập</th>
+                      <th className="text-right pb-3 tabular-nums">Xuất</th>
+                      <th className="text-right pb-3 tabular-nums">Tồn cuối</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {lubeInventory.map((item) => (
+                      <tr key={item.id}>
+                        <td className="py-3 font-medium text-slate-800">{item.lube_name}</td>
+                        <td className="py-3 text-center text-slate-500">{item.unit_name}</td>
+                        <td className="py-3 text-right tabular-nums">{formatLiters(item.opening_qty)}</td>
+                        <td className="py-3 text-right tabular-nums text-emerald-600">+{formatLiters(item.imported_qty)}</td>
+                        <td className="py-3 text-right tabular-nums">-{formatLiters(item.sold_qty)}</td>
+                        <td className="py-3 text-right tabular-nums font-bold text-slate-800">{formatLiters(item.closing_qty)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: PHIẾU NHẬP KHO (PNK) */}
+      {subTab === 'PNK' && (
+        <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-sm font-bold text-slate-800">Danh sách Phiếu Nhập Kho (Mẫu 01-VT)</h2>
+            <span className="text-xs text-slate-500">
+              Chỉ hiển thị hóa đơn Nhập kho (1561/152/153) &amp; Nhập xe bồn — không lẫn chi phí dịch vụ
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-slate-400 text-xs font-medium border-b border-slate-100">
+                  <th className="text-left pb-3">Ngày / Số PNK</th>
+                  <th className="text-left pb-3">Nhà cung cấp &amp; HĐ gốc</th>
+                  <th className="text-left pb-3">Mặt hàng chi tiết</th>
+                  <th className="text-left pb-3">Kho / Trạm</th>
+                  <th className="text-right pb-3 tabular-nums">Số lượng</th>
+                  <th className="text-right pb-3 tabular-nums">Giá trị nhập</th>
+                  <th className="text-right pb-3">In ấn</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredPnkRows.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 pr-3 whitespace-nowrap">
+                      <div className="font-mono font-bold text-slate-800">{row.voucher_no}</div>
+                      <div className="text-xs text-slate-400">{formatDateVN(row.date)}</div>
+                    </td>
+                    <td className="py-3 px-2 max-w-[240px]">
+                      <div className="font-medium text-slate-800 truncate">{row.partner_name}</div>
+                      <div className="text-xs text-slate-400 font-mono">
+                        HĐ: {row.invoice_ref} • {row.source}
+                      </div>
+                    </td>
+                    <td className="py-3 px-2 max-w-[260px]">
+                      <div className="font-medium text-teal-800">{row.item_summary}</div>
+                    </td>
+                    <td className="py-3 px-2 text-xs font-mono text-slate-600">{row.station_code}</td>
+                    <td className="py-3 px-2 text-right tabular-nums font-semibold text-emerald-600">
+                      +{formatLiters(row.total_qty)} L
+                    </td>
+                    <td className="py-3 px-2 text-right tabular-nums font-bold text-slate-800">
+                      {formatVND(row.amount)} ₫
+                    </td>
+                    <td className="py-3 pl-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() => openPrintPNK(row)}
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#E8F7F4] text-[#0D9488] hover:bg-teal-100 cursor-pointer"
+                      >
+                        <i className="ph ph-printer mr-1" />
+                        In PNK
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {filteredPnkRows.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-xs text-slate-400">
+                      Chưa có Phiếu Nhập Kho nào trong kỳ đã chọn. Hãy hạch toán hóa đơn xăng dầu (TK 1561) tại Sổ sách &amp; HĐĐT.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: PHIẾU XUẤT KHO (PXK) */}
+      {subTab === 'PXK' && (
+        <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-sm font-bold text-slate-800">Danh sách Phiếu Xuất Kho (Mẫu 02-VT)</h2>
+            <span className="text-xs text-slate-500">Tự động liên kết từ Hóa đơn bán ra đã hạch toán</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-slate-400 text-xs font-medium border-b border-slate-100">
+                  <th className="text-left pb-3">Ngày / Số PXK</th>
+                  <th className="text-left pb-3">Khách hàng &amp; HĐ gốc</th>
+                  <th className="text-left pb-3">Mặt hàng xuất bán</th>
+                  <th className="text-left pb-3">Kho / Trạm</th>
+                  <th className="text-right pb-3 tabular-nums">Số lượng xuất</th>
+                  <th className="text-right pb-3 tabular-nums">Doanh thu chưa VAT</th>
+                  <th className="text-right pb-3">In ấn</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredPxkRows.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 pr-3 whitespace-nowrap">
+                      <div className="font-mono font-bold text-slate-800">{row.voucher_no}</div>
+                      <div className="text-xs text-slate-400">{formatDateVN(row.date)}</div>
+                    </td>
+                    <td className="py-3 px-2 max-w-[240px]">
+                      <div className="font-medium text-slate-800 truncate">{row.partner_name}</div>
+                      <div className="text-xs text-slate-400 font-mono">
+                        HĐ: {row.invoice_ref} • {row.source}
+                      </div>
+                    </td>
+                    <td className="py-3 px-2 max-w-[260px]">
+                      <div className="font-medium text-slate-700">{row.item_summary}</div>
+                    </td>
+                    <td className="py-3 px-2 text-xs font-mono text-slate-600">{row.station_code}</td>
+                    <td className="py-3 px-2 text-right tabular-nums font-semibold text-amber-600">
+                      -{formatLiters(row.total_qty)} L
+                    </td>
+                    <td className="py-3 px-2 text-right tabular-nums font-bold text-slate-800">
+                      {formatVND(row.revenue_amount)} ₫
+                    </td>
+                    <td className="py-3 pl-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() => openPrintPXK(row)}
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+                      >
+                        <i className="ph ph-printer mr-1" />
+                        In PXK
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {filteredPxkRows.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-xs text-slate-400">
+                      Chưa có Phiếu Xuất Kho nào trong kỳ đã chọn.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: THẺ KHO CHI TIẾT S10-DN */}
+      {subTab === 'STOCK_CARD' && (
+        <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div className="flex items-center gap-3 flex-wrap">
+              <h2 className="text-sm font-bold text-slate-800">Thẻ Kho Chi Tiết VTHH (Mẫu S10-DN)</h2>
+              <select
+                value={selectedFuelCode}
+                onChange={(e) => setSelectedFuelCode(e.target.value)}
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#E8F7F4] text-[#0D9488] border border-teal-200"
+              >
+                {Object.entries(STANDARD_FUELS).map(([code, meta]) => (
+                  <option key={code} value={code}>
+                    {meta.fuel_name} ({code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="text-xs text-slate-600 tabular-nums">
+              Tồn đầu: <strong>{formatLiters(stockCardRows.openQty)} L</strong> • Tồn cuối:{' '}
+              <strong className={stockCardRows.closingQty < 0 ? 'text-rose-600' : 'text-[#0D9488]'}>
+                {formatLiters(stockCardRows.closingQty)} L
+              </strong>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-slate-400 text-xs font-medium border-b border-slate-100">
+                  <th className="text-left pb-3">Ngày</th>
+                  <th className="text-left pb-3">Số phiếu</th>
+                  <th className="text-left pb-3">Diễn giải</th>
+                  <th className="text-right pb-3 tabular-nums">Nhập (L)</th>
+                  <th className="text-right pb-3 tabular-nums">Xuất (L)</th>
+                  <th className="text-right pb-3 tabular-nums">Tồn lũy kế (L)</th>
+                  <th className="text-right pb-3 tabular-nums">Giá trị</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                <tr className="bg-slate-50/70">
+                  <td className="py-2.5 text-xs text-slate-400">—</td>
+                  <td className="py-2.5 text-xs font-mono text-slate-400">DK</td>
+                  <td className="py-2.5 font-medium text-slate-600">Số dư tồn kho đầu kỳ</td>
+                  <td className="py-2.5 text-right tabular-nums text-slate-400">—</td>
+                  <td className="py-2.5 text-right tabular-nums text-slate-400">—</td>
+                  <td className="py-2.5 text-right tabular-nums font-bold text-slate-800">
+                    {formatLiters(stockCardRows.openQty)}
+                  </td>
+                  <td className="py-2.5 text-right tabular-nums text-slate-400">—</td>
+                </tr>
+                {stockCardRows.events.map((ev) => (
+                  <tr key={ev.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 text-xs text-slate-500 whitespace-nowrap">{formatDateVN(ev.date)}</td>
+                    <td className="py-3 font-mono text-xs font-bold text-slate-700 whitespace-nowrap">
+                      {ev.voucher_no}
+                    </td>
+                    <td className="py-3 text-slate-700">
+                      <div>{ev.desc}</div>
+                      <div className="text-[11px] text-slate-400 font-mono">
+                        HĐ: {ev.ref} • {ev.station_code}
+                      </div>
+                    </td>
+                    <td className="py-3 text-right tabular-nums font-semibold text-emerald-600">
+                      {ev.in_qty > 0 ? `+${formatLiters(ev.in_qty)}` : '—'}
+                    </td>
+                    <td className="py-3 text-right tabular-nums font-semibold text-amber-600">
+                      {ev.out_qty > 0 ? `-${formatLiters(ev.out_qty)}` : '—'}
+                    </td>
+                    <td className={`py-3 text-right tabular-nums font-bold ${ev.balance_qty < 0 ? 'text-rose-600' : 'text-slate-800'}`}>
+                      {formatLiters(ev.balance_qty)}
+                    </td>
+                    <td className="py-3 text-right tabular-nums text-slate-700">{formatVND(ev.amount)} ₫</td>
+                  </tr>
+                ))}
+                {stockCardRows.events.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-xs text-slate-400">
+                      Chưa có phát sinh Nhập / Xuất cho mặt hàng này trong kỳ đã chọn.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {previewDoc && (
+        <VoucherPreviewModal
+          isOpen={Boolean(previewDoc)}
+          voucherData={previewDoc.voucherData}
+          onClose={() => setPreviewDoc(null)}
+        />
+      )}
+    </div>
+  );
+}

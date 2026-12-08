@@ -122,6 +122,12 @@ export const NAV_GROUPS = [
         icon: 'ph-storefront',
         roles: ['DIRECTOR', 'ACCOUNTANT', 'SALES'],
       },
+      {
+        id: 'warehouse_hub',
+        label: 'Kho hàng',
+        icon: 'ph-warehouse',
+        roles: ['DIRECTOR', 'ACCOUNTANT', 'STATION_MGR'],
+      },
     ],
   },
   {

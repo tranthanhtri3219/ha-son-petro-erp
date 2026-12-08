@@ -32,6 +32,7 @@ const TreasuryAndLoans = lazy(() => import('./pages/TreasuryAndLoans'));
 const CashFund = lazy(() => import('./pages/CashFund'));
 const PurchasingHub = lazy(() => import('./pages/PurchasingHub'));
 const SalesHub = lazy(() => import('./pages/SalesHub'));
+const WarehouseHub = lazy(() => import('./pages/WarehouseHub'));
 const ExecutiveReports = lazy(() => import('./pages/ExecutiveReports'));
 const UsersManagement = lazy(() => import('./pages/UsersManagement'));
 const AuditLogs = lazy(() => import('./pages/AuditLogs'));
@@ -62,6 +63,8 @@ const ROUTE_ALIASES = {
   audit_trail: 'audit_logs',
   vault: 'accountant_vault',
   accountant_vault: 'accountant_vault',
+  warehouse: 'warehouse_hub',
+  kho: 'warehouse_hub',
 };
 
 function Workspace() {
@@ -254,6 +257,7 @@ function Workspace() {
           {activeTab === 'cash_fund' && <CashFund setActiveTab={setActiveTab} />}
           {activeTab === 'purchasing_hub' && <PurchasingHub setActiveTab={setActiveTab} />}
           {activeTab === 'sales_hub' && <SalesHub setActiveTab={setActiveTab} />}
+          {activeTab === 'warehouse_hub' && <WarehouseHub setActiveTab={setActiveTab} />}
           {activeTab === 'requests' && <Requests searchQuery={searchQuery} />}
           {activeTab === 'shifts' && <ShiftLogs searchQuery={searchQuery} setActiveTab={setActiveTab} />}
           {activeTab === 'credits' && <CreditManagement searchQuery={searchQuery} />}
