@@ -333,40 +333,50 @@ export function parseCleanDate(val) {
 // 2. NHẬN DIỆN NGÂN HÀNG & TỰ ĐỘNG DÒ DÒNG TIÊU ĐỀ (SHINHAN, ACB, MB, VCB, BIDV, TCB)
 // ============================================================================
 
+const SEQUENCE_HEADER_RE = /^(STT|NO\.?|SEQ\.?|INDEX|TT|#)$/i;
+
 const HEADER_SYNONYMS = {
   date: [
     'NGAY GIAO DICH', 'NGAY GD', 'NGAY HIEU LUC', 'NGAY HACH TOAN', 'NGAY CHUNG TU',
     'NGAY GIA TRI', 'NGAY', 'NGAY_GD', 'TRANSACTION DATE', 'TRANS DATE', 'TRANS. DATE',
-    'VALUE DATE', 'POSTING DATE', 'BOOKING DATE', 'TX DATE', 'DATE',
+    'TR. DATE', 'TR DATE', 'TRAN DATE', 'VALUE DATE', 'POSTING DATE', 'BOOKING DATE',
+    'TX DATE', 'DATE', 'TRADING DATE', 'EFFECTIVE DATE',
   ],
   refNo: [
     'MA THAM CHIEU', 'SO THAM CHIEU', 'MA GIAO DICH', 'SO GIAO DICH', 'SO GD', 'SO BUT TOAN',
-    'SO CHUNG TU', 'MA BUT TOAN', 'SO HOA DON', 'MA DOI CHIEU', 'REF NO', 'REFNO', 'REF',
-    'REFERENCE NO', 'REFERENCE NUMBER', 'REFERENCE', 'TRANSACTION ID', 'TRANS ID', 'DOC NO',
-    'FT', 'TRACE NO', 'MADOICHIEU', 'MATHAMCHIEU', 'SOGD',
+    'SO CHUNG TU', 'MA BUT TOAN', 'MA DOI CHIEU', 'REF NO', 'REF. NO', 'REFNO', 'REF',
+    'REFERENCE NO', 'REFERENCE NUMBER', 'REFERENCE', 'TRANSACTION ID', 'TRANS ID', 'TR. NO',
+    'DOC NO', 'DOCUMENT NO', 'FT', 'TRACE NO', 'MADOICHIEU', 'MATHAMCHIEU', 'SOGD',
   ],
   counterparty: [
     'DOI TAC / NGUOI NOP - NHAN', 'DOI TAC', 'NGUOI NOP - NHAN', 'NGUOI NOP / NHAN',
     'NGUOI THU HUONG', 'TEN NGUOI THU HUONG', 'BEN THU HUONG', 'NGUOI CHUYEN',
-    'TEN NGUOI CHUYEN', 'TEN DOI TAC', 'TAI KHOAN DOI UNG', 'TEN TAI KHOAN DOI UNG',
-    'TEN TK DOI UNG', 'DOI TUONG', 'COUNTERPARTY', 'BENEFICIARY', 'BENEFICIARY NAME',
-    'SENDER', 'RECEIVER', 'DOITAC', 'NGUOI NHAN', 'NGUOI NOP',
+    'TEN NGUOI CHUYEN', 'TEN DOI TAC', 'TEN TAI KHOAN DOI UNG', 'TEN TK DOI UNG',
+    'TAI KHOAN DOI UNG', 'NGAN HANG DOI UNG', 'TEN NGUOI GUI', 'TEN NGUOI NHAN',
+    'DOI TUONG', 'COUNTERPARTY', 'BENEFICIARY', 'BENEFICIARY NAME', 'REMITTER',
+    'SENDER', 'RECEIVER', 'SENDER/RECEIVER', 'ACCOUNT NAME', 'DOITAC', 'NGUOI NHAN', 'NGUOI NOP',
   ],
   description: [
-    'NOI DUNG / DIEN GIAI', 'NOI DUNG GIAO DICH', 'NOI DUNG', 'DIEN GIAI', 'MO TA',
-    'CHI TIET GIAO DICH', 'CHI TIET', 'LY DO', 'DIENGIAI', 'TRANSACTION DETAILS',
-    'TRANSACTION DESCRIPTION', 'DESCRIPTION', 'DETAILS', 'REMARK', 'REMARKS',
-    'NARRATIVE', 'PARTICULARS', 'CONTENT',
+    'NOI DUNG / DIEN GIAI', 'NOI DUNG GIAO DICH', 'NOI DUNG CHUYEN KHOAN', 'NOI DUNG CHUYEN TIEN',
+    'NOI DUNG CK', 'NOI DUNG THANH TOAN', 'NOI DUNG', 'DIEN GIAI', 'MO TA GIAO DICH', 'MO TA',
+    'CHI TIET GIAO DICH', 'CHI TIET', 'THONG TIN GIAO DICH', 'THONG TIN BO SUNG', 'GHI CHU',
+    'LY DO', 'DIENGIAI', 'TRANSACTION DETAILS', 'TRANSACTION DETAIL', 'TRANSACTION DESCRIPTION',
+    'TRANSACTION CONTENT', 'TRANSACTION REMARK', 'TR. DETAIL', 'TR DETAIL', 'TR. CONTENT',
+    'DESCRIPTION/REMARK', 'DESCRIPTION', 'DETAILS', 'DETAIL', 'REMARK', 'REMARKS', 'MEMO',
+    'SUMMARY', 'BRIEF', 'CONTENTS', 'CONTENT', 'NARRATIVE', 'NARRATION', 'PARTICULARS',
+    'EXPLANATION', 'PAYMENT DETAILS', 'NOTES', 'NOTE',
   ],
   outflow: [
     'GHI NO (TIEN RA)', 'SO TIEN GHI NO', 'PHAT SINH NO', 'GHI NO', 'TIEN RA',
-    'SO TIEN NO', 'RUT TIEN', 'CHI RA', 'NO', 'GHI_NO', 'WITHDRAWAL', 'WITHDRAW',
-    'DEBIT AMOUNT', 'DEBIT', 'DR AMOUNT', 'DR', 'OUTFLOW', 'PAYMENT',
+    'SO TIEN NO', 'SO TIEN RUT', 'RUT TIEN', 'CHI RA', 'PHAT SINH CHI', 'CHI',
+    'GHI_NO', 'WITHDRAWAL', 'WITHDRAW', 'WITHDRAWAL AMOUNT', 'DEBIT AMOUNT',
+    'DEBIT', 'DR AMOUNT', 'DR', 'OUTFLOW', 'PAYMENT', 'PAY OUT', 'PAYOUT', 'PAID OUT',
   ],
   inflow: [
     'GHI CO (TIEN VAO)', 'SO TIEN GHI CO', 'PHAT SINH CO', 'GHI CO', 'TIEN VAO',
-    'SO TIEN CO', 'GUI TIEN', 'THU VAO', 'CO', 'GHI_CO', 'DEPOSIT',
-    'CREDIT AMOUNT', 'CREDIT', 'CR AMOUNT', 'CR', 'INFLOW', 'RECEIPT',
+    'SO TIEN CO', 'SO TIEN GUI', 'GUI TIEN', 'THU VAO', 'PHAT SINH THU', 'THU',
+    'GHI_CO', 'DEPOSIT', 'DEPOSIT AMOUNT', 'CREDIT AMOUNT', 'CREDIT',
+    'CR AMOUNT', 'CR', 'INFLOW', 'RECEIPT', 'PAY IN', 'PAID IN',
   ],
   amount: [
     'SO TIEN GIAO DICH', 'SO TIEN', 'SOTIEN', 'PHAT SINH', 'AMOUNT', 'TRANSACTION AMOUNT',
@@ -375,8 +385,8 @@ const HEADER_SYNONYMS = {
     'LOAI GIAO DICH', 'LOAI GD', 'LOAI', 'DR/CR', 'CR/DR', 'D/C', 'DEBIT/CREDIT', 'TYPE',
   ],
   balance: [
-    'SO DU (VND)', 'SO DU SAU GD', 'SO DU CUOI', 'SO DU', 'SODU',
-    'RUNNING BALANCE', 'CLOSING BALANCE', 'BALANCE',
+    'SO DU (VND)', 'SO DU SAU GD', 'SO DU SAU GIAO DICH', 'SO DU CUOI', 'SO DU', 'SODU',
+    'RUNNING BALANCE', 'CLOSING BALANCE', 'CURRENT BALANCE', 'AFTER BALANCE', 'BALANCE',
   ],
   hintContra: [
     'TK DOI UNG GOI Y', 'TK DOI UNG', 'TAI KHOAN DOI UNG KE TOAN', 'TK_DOI_UNG', 'DOI UNG',
@@ -384,21 +394,30 @@ const HEADER_SYNONYMS = {
 };
 
 function matchHeaderKey(cellText) {
-  const norm = normalizeBankText(cellText);
-  if (!norm || norm.length > 60) return null;
+  const rawTrim = String(cellText || '').trim();
+  if (!rawTrim || rawTrim.length > 70) return null;
+
+  // Bỏ qua tuyệt đối các cột số thứ tự (STT, No., No, Seq, #) để không bao giờ nhận nhầm là Ghi Nợ
+  if (SEQUENCE_HEADER_RE.test(rawTrim)) return null;
+
+  // Chỉ nhận 1 chữ đơn "Nợ" / "Có" khi chuỗi gốc có dấu tiếng Việt thực sự
+  if (/^nợ(\s*\(.*\))?$/i.test(rawTrim)) return 'outflow';
+  if (/^có(\s*\(.*\))?$/i.test(rawTrim)) return 'inflow';
+
+  const norm = normalizeBankText(rawTrim);
+  if (!norm || norm.length > 65) return null;
 
   // Ưu tiên khớp chính xác trước
   for (const [field, list] of Object.entries(HEADER_SYNONYMS)) {
     if (list.includes(norm)) return field;
   }
-  // Khớp chứa từ khóa (tránh nhầm "NO" / "CO" quá ngắn với từ khác)
+  // Khớp chứa từ khóa (từ khóa đủ dài >= 4 ký tự để tránh nhận nhầm)
   for (const [field, list] of Object.entries(HEADER_SYNONYMS)) {
     for (const kw of list) {
       if (kw.length >= 4 && norm.includes(kw)) {
-        // Không nhầm "TAI KHOAN DOI UNG" (counterparty) với "TK DOI UNG" (hintContra)
         if (field === 'hintContra' && norm.includes('TAI KHOAN DOI UNG') && !norm.includes('KE TOAN')) continue;
-        // Không nhầm "NGAY" nằm trong "TU NGAY ... DEN NGAY"
         if (field === 'date' && (norm.includes('TU NGAY') || norm.includes('DEN NGAY'))) continue;
+        if (field === 'refNo' && (norm.includes('ACCOUNT NO') || norm.includes('SO TAI KHOAN') || norm.includes('SO TK'))) continue;
         return field;
       }
     }
@@ -1212,7 +1231,106 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
 // 4. PARSER CHÍNH: ĐỌC THẲNG FILE EXCEL / CSV TỪ SHINHAN, ACB, MB, VCB, BIDV & MẪU ERP
 // ============================================================================
 
-export function parseBankStatementFile(fileData, fileName = '', targetBankAccount = '1121.ACB', contextData = {}) {
+function isSequentialIndexColumn(matrix, colIdx, startRow) {
+  if (colIdx === undefined || colIdx < 0) return false;
+  const vals = [];
+  for (let r = startRow; r < Math.min(matrix.length, startRow + 15); r++) {
+    const raw = matrix[r]?.[colIdx];
+    if (raw === '' || raw === null || raw === undefined) continue;
+    const n = parseCleanNumber(raw);
+    if (n > 0 && Number.isInteger(n)) vals.push(n);
+    if (vals.length >= 6) break;
+  }
+  if (vals.length < 4) return false;
+  let monotonicStepOne = true;
+  for (let i = 1; i < vals.length; i++) {
+    if (vals[i] - vals[i - 1] !== 1) {
+      monotonicStepOne = false;
+      break;
+    }
+  }
+  return monotonicStepOne && vals[0] <= 5;
+}
+
+function inferMissingColumnsFromData(matrix, layout) {
+  const colMap = { ...(layout.colMap || {}) };
+  const startRow = layout.dataStartIdx || 1;
+  const headerRow = Array.isArray(matrix[layout.headerIdx]) ? matrix[layout.headerIdx] : [];
+  const subHeaderRow =
+    layout.dataStartIdx === layout.headerIdx + 2 && Array.isArray(matrix[layout.headerIdx + 1])
+      ? matrix[layout.headerIdx + 1]
+      : [];
+
+  // 1. Không bao giờ lấy cột STT tăng dần 1,2,3... làm cột tiền
+  if (isSequentialIndexColumn(matrix, colMap.outflow, startRow)) delete colMap.outflow;
+  if (isSequentialIndexColumn(matrix, colMap.inflow, startRow)) delete colMap.inflow;
+  if (isSequentialIndexColumn(matrix, colMap.amount, startRow)) delete colMap.amount;
+
+  const sampleRows = matrix.slice(startRow, Math.min(matrix.length, startRow + 30));
+  const width = Math.max(headerRow.length, subHeaderRow.length, ...sampleRows.map((r) => (Array.isArray(r) ? r.length : 0)));
+  const usedCols = new Set(Object.values(colMap).filter((v) => v !== undefined && v !== null));
+
+  // 2. Nếu thiếu cột Nội dung / Diễn giải, tự dò cột văn bản dài nhất (không phải ngày / số tiền / mã ngắn)
+  let descHasData = false;
+  if (colMap.description !== undefined) {
+    descHasData = sampleRows.some((r) => String(r?.[colMap.description] ?? '').trim().length >= 4);
+  }
+  if (colMap.description === undefined || !descHasData) {
+    let bestCol = -1;
+    let bestAvgLen = 0;
+    for (let c = 0; c < width; c++) {
+      if (usedCols.has(c) && c !== colMap.description) continue;
+      let totalLen = 0;
+      let textCount = 0;
+      let numericLikeCount = 0;
+      for (const r of sampleRows) {
+        const s = String(r?.[c] ?? '').trim();
+        if (!s) continue;
+        if (parseCleanDate(s) || /^[\d.,+\-()\s]+$/.test(s)) {
+          numericLikeCount += 1;
+          continue;
+        }
+        // Có chứa chữ cái -> ứng viên cột diễn giải
+        if (/[A-Za-zÀ-ỹ]/.test(s)) {
+          totalLen += s.length;
+          textCount += 1;
+        }
+      }
+      if (textCount >= 2 && textCount >= numericLikeCount) {
+        const avgLen = totalLen / textCount;
+        if (avgLen > bestAvgLen && avgLen >= 8) {
+          bestAvgLen = avgLen;
+          bestCol = c;
+        }
+      }
+    }
+    if (bestCol >= 0) {
+      colMap.description = bestCol;
+      usedCols.add(bestCol);
+    }
+  }
+
+  // 3. Xây danh sách tên cột gốc của file để người dùng có thể đối chiếu / chỉnh tay nếu cần
+  const columnHeaders = [];
+  for (let c = 0; c < width; c++) {
+    const top = String(headerRow[c] ?? '').trim();
+    const sub = String(subHeaderRow[c] ?? '').trim();
+    const label = sub && sub !== top ? `${top} — ${sub}`.trim() : top || `Cột ${c + 1}`;
+    const sampleCell = sampleRows.find((r) => String(r?.[c] ?? '').trim() !== '')?.[c];
+    const sample = sampleCell !== undefined && sampleCell !== null ? String(sampleCell).trim().slice(0, 42) : '';
+    columnHeaders.push({ index: c, label, sample });
+  }
+
+  return { colMap, columnHeaders };
+}
+
+export function parseBankStatementFile(
+  fileData,
+  fileName = '',
+  targetBankAccount = '1121.ACB',
+  contextData = {},
+  columnOverrides = null
+) {
   try {
     let workbook;
     const isCsv = String(fileName || '').toLowerCase().endsWith('.csv');
@@ -1253,13 +1371,28 @@ export function parseBankStatementFile(fileData, fileName = '', targetBankAccoun
 
     // Tự động dò dòng tiêu đề bảng
     const layout = detectHeaderLayout(matrix);
-    if (layout.headerIdx < 0 || layout.score < 5) {
+    if (layout.headerIdx < 0 || layout.score < 4) {
       throw new Error(
         'Không nhận diện được các cột chuẩn (Ngày giao dịch, Diễn giải, Ghi Nợ / Ghi Có hoặc Số tiền). Vui lòng kiểm tra file sao kê hoặc dùng mẫu Excel.'
       );
     }
 
-    const { colMap, dataStartIdx } = layout;
+    const inferred = inferMissingColumnsFromData(matrix, layout);
+    const colMap = { ...inferred.colMap };
+    const columnHeaders = inferred.columnHeaders;
+
+    // Áp dụng ghi đè cột nếu người dùng chỉnh trên thanh ánh xạ cột
+    if (columnOverrides && typeof columnOverrides === 'object') {
+      for (const [k, v] of Object.entries(columnOverrides)) {
+        if (v === '' || v === null || v === undefined || Number(v) < 0) {
+          delete colMap[k];
+        } else {
+          colMap[k] = Number(v);
+        }
+      }
+    }
+
+    const { dataStartIdx } = layout;
     const parsedItems = [];
     let lastValidDate = '';
     let lastBalance = 0;
@@ -1312,10 +1445,10 @@ export function parseBankStatementFile(fileData, fileName = '', targetBankAccoun
       // Bỏ qua dòng không phát sinh tiền (tiêu đề phụ / dòng trống)
       if (inflow <= 0 && outflow <= 0) continue;
 
-      // Nếu không có ngày hợp lệ ở dòng hiện tại và không phải dòng hợp lệ, bỏ qua dòng tổng cộng cuối bảng
       const txDate = parsedDate || lastValidDate || getTodayVN();
       if (balVal > 0) lastBalance = balVal;
 
+      const fullRawMemo = descVal || cpartyVal || '';
       const cleanedRow = {
         id: `rec-stmt-${Date.now()}-${r}`,
         stt: parsedItems.length + 1,
@@ -1323,7 +1456,8 @@ export function parseBankStatementFile(fileData, fileName = '', targetBankAccoun
         refNo: refVal || `SK-${parsedItems.length + 1}`,
         bankAccount: targetBankAccount,
         counterparty: cpartyVal,
-        description: descVal || cpartyVal || 'Giao dịch sao kê ngân hàng',
+        rawDescription: fullRawMemo,
+        description: fullRawMemo || 'Giao dịch sao kê ngân hàng',
         outflow: Math.round(outflow),
         inflow: Math.round(inflow),
         balance: Math.round(balVal),
@@ -1344,6 +1478,7 @@ export function parseBankStatementFile(fileData, fileName = '', targetBankAccoun
       detectedBank,
       headerRowIndex: layout.headerIdx + 1,
       detectedColumns: colMap,
+      columnHeaders,
       lastBalance: Math.round(lastBalance),
       totalRows: parsedItems.length,
       items: parsedItems,

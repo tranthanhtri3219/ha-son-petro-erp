@@ -105,6 +105,8 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
   const [selectedStmtIds, setSelectedStmtIds] = useState([]);
   const [stmtFilter, setStmtFilter] = useState('ALL'); // 'ALL' | 'REVIEW' | 'HIGH' | 'IN' | 'OUT' | 'DUP'
   const [stmtMeta, setStmtMeta] = useState(null);
+  const [uploadedStmtFile, setUploadedStmtFile] = useState(null);
+  const [showColMapper, setShowColMapper] = useState(false);
   const [isPostingStmt, setIsPostingStmt] = useState(false);
   const [showManualStmtPaste, setShowManualStmtPaste] = useState(false);
   const [manualStmtText, setManualStmtText] = useState('');
@@ -825,6 +827,80 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     return rows;
   }, [importedStmtRows, stmtFilter]);
 
+  const runParseStatement = (rawData, fileName, overrides = null, preferredBankAcc = null) => {
+    const baseCtx = {
+      partners,
+      creditCustomers,
+      stations,
+      purchaseInvoices,
+      salesInvoices,
+      allJournalEntries,
+      companyLegal: systemConfig?.companyLegal || null,
+      bankAccountsList,
+    };
+
+    let targetAcc = preferredBankAcc || effectiveReconcileBankAcc;
+    let res = parseBankStatementFile(rawData, fileName, targetAcc, baseCtx, overrides);
+
+    if (!overrides && res.success && res.detectedBank?.code) {
+      const bankCode = res.detectedBank.code.toUpperCase();
+      const matchedBank = perBankBalances.find((b) => {
+        const c = String(b.code || '').toUpperCase();
+        const l = String(b.label || '').toUpperCase();
+        return (
+          c === String(res.detectedBank.accountCode || '').toUpperCase() ||
+          c.includes(bankCode) ||
+          l.includes(bankCode) ||
+          (bankCode === 'SHINHAN' && (c.includes('SHB') || l.includes('SHINHAN')))
+        );
+      });
+      if (matchedBank && matchedBank.code !== targetAcc) {
+        targetAcc = matchedBank.code;
+        setReconcileBankAcc(matchedBank.code);
+        res = parseBankStatementFile(rawData, fileName, targetAcc, baseCtx, overrides);
+      }
+    }
+
+    if (res.success && Array.isArray(res.items) && res.items.length > 0) {
+      setImportedStmtRows(res.items);
+      setStmtFilter('ALL');
+      setStmtMeta({
+        fileName,
+        detectedBankLabel: res.detectedBank?.label || null,
+        headerRowIndex: res.headerRowIndex || 1,
+        detectedColumns: res.detectedColumns || {},
+        columnHeaders: res.columnHeaders || [],
+        lastBalance: res.lastBalance || 0,
+      });
+      // Tự mở thanh cấu hình cột nếu file không nhận diện được cột diễn giải
+      if (!overrides) {
+        setShowColMapper(res.detectedColumns?.description === undefined);
+      }
+      if (res.lastBalance > 0) {
+        setStatementClosingInput(res.lastBalance);
+      }
+      const autoIds = res.items
+        .filter((it) => !it.isDuplicate && !it.isInternalTransfer)
+        .map((it) => it.id);
+      setSelectedStmtIds(autoIds);
+
+      const dupNum = res.items.filter((it) => it.isDuplicate).length;
+      const reviewNum = res.items.filter(
+        (it) => !it.isDuplicate && (it.confidence !== 'HIGH' || it.isInternalTransfer)
+      ).length;
+      setSettleSuccessMsg(
+        `Đã đọc ${res.items.length} giao dịch từ "${fileName}" vào ${targetAcc}${
+          res.detectedBank ? ` (${res.detectedBank.label})` : ''
+        }.${reviewNum > 0 ? ` Có ${reviewNum} dòng cần kiểm tra trước khi duyệt.` : ''}${
+          dupNum > 0 ? ` Đã bỏ chọn sẵn ${dupNum} dòng trùng.` : ''
+        }`
+      );
+      setTimeout(() => setSettleSuccessMsg(''), 8000);
+    } else {
+      notifyUiError(res.error || 'Không đọc được dòng giao dịch nào từ file sao kê.');
+    }
+  };
+
   const handleImportStatementExcelHere = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -834,65 +910,8 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     reader.onload = (evt) => {
       try {
         const rawData = evt.target?.result;
-        const baseCtx = {
-          partners,
-          creditCustomers,
-          stations,
-          purchaseInvoices,
-          salesInvoices,
-          allJournalEntries,
-          companyLegal: systemConfig?.companyLegal || null,
-          bankAccountsList,
-        };
-
-        let targetAcc = effectiveReconcileBankAcc;
-        let res = parseBankStatementFile(rawData, file.name, targetAcc, baseCtx);
-
-        // Nếu nhận diện được đúng ngân hàng trong file (Shinhan / ACB / MB / VCB...) có trong danh mục TK, tự chuyển sang đúng TK đó
-        if (res.success && res.detectedBank?.accountCode) {
-          const matchedBank = perBankBalances.find(
-            (b) =>
-              b.code.toUpperCase() === res.detectedBank.accountCode.toUpperCase() ||
-              b.code.toUpperCase().includes(res.detectedBank.code)
-          );
-          if (matchedBank && matchedBank.code !== targetAcc) {
-            targetAcc = matchedBank.code;
-            setReconcileBankAcc(matchedBank.code);
-            res = parseBankStatementFile(rawData, file.name, targetAcc, baseCtx);
-          }
-        }
-
-        if (res.success && Array.isArray(res.items) && res.items.length > 0) {
-          setImportedStmtRows(res.items);
-          setStmtFilter('ALL');
-          setStmtMeta({
-            fileName: file.name,
-            detectedBankLabel: res.detectedBank?.label || null,
-            headerRowIndex: res.headerRowIndex || 1,
-            lastBalance: res.lastBalance || 0,
-          });
-          if (res.lastBalance > 0) {
-            setStatementClosingInput(res.lastBalance);
-          }
-          // Tự chọn các dòng hợp lệ (bỏ tick sẵn dòng trùng đã ghi sổ và dòng chuyển nội bộ để tránh ghi 2 lần)
-          const autoIds = res.items
-            .filter((it) => !it.isDuplicate && !it.isInternalTransfer)
-            .map((it) => it.id);
-          setSelectedStmtIds(autoIds);
-
-          const dupNum = res.items.filter((it) => it.isDuplicate).length;
-          const reviewNum = res.items.filter((it) => !it.isDuplicate && (it.confidence !== 'HIGH' || it.isInternalTransfer)).length;
-          setSettleSuccessMsg(
-            `Đã đọc ${res.items.length} giao dịch từ "${file.name}" vào ${targetAcc}${
-              res.detectedBank ? ` (${res.detectedBank.label})` : ''
-            }.${reviewNum > 0 ? ` Có ${reviewNum} dòng cần kiểm tra trước khi duyệt.` : ''}${
-              dupNum > 0 ? ` Đã bỏ chọn sẵn ${dupNum} dòng trùng.` : ''
-            }`
-          );
-          setTimeout(() => setSettleSuccessMsg(''), 8000);
-        } else {
-          notifyUiError(res.error || 'Không đọc được dòng giao dịch nào từ file sao kê.');
-        }
+        setUploadedStmtFile({ data: rawData, fileName: file.name });
+        runParseStatement(rawData, file.name, null);
       } catch (err) {
         notifyUiError('Lỗi đọc sao kê: ' + err.message);
       }
@@ -900,6 +919,17 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     if (isCsv) reader.readAsText(file, 'utf-8');
     else reader.readAsArrayBuffer(file);
     e.target.value = '';
+  };
+
+  const handleRemapStatementColumn = (fieldKey, colIndexVal) => {
+    if (!uploadedStmtFile || !stmtMeta) return;
+    const nextMap = { ...(stmtMeta.detectedColumns || {}) };
+    if (colIndexVal === '' || colIndexVal === null || Number(colIndexVal) < 0) {
+      delete nextMap[fieldKey];
+    } else {
+      nextMap[fieldKey] = Number(colIndexVal);
+    }
+    runParseStatement(uploadedStmtFile.data, uploadedStmtFile.fileName, nextMap, effectiveReconcileBankAcc);
   };
 
   const handleManualStmtPasteSubmit = async (e) => {
@@ -1779,12 +1809,28 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
+                    {Array.isArray(stmtMeta?.columnHeaders) && stmtMeta.columnHeaders.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowColMapper((v) => !v)}
+                        className={`px-3 py-1.5 border rounded-[var(--radius-md)] text-xs font-semibold inline-flex items-center gap-1.5 ${
+                          showColMapper
+                            ? 'bg-slate-800 text-white border-slate-800'
+                            : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <i className="ph ph-columns" />
+                        <span>Cột đọc file</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
                         setImportedStmtRows([]);
                         setSelectedStmtIds([]);
                         setStmtMeta(null);
+                        setUploadedStmtFile(null);
+                        setShowColMapper(false);
                       }}
                       className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-600 rounded-[var(--radius-md)] text-xs font-semibold"
                     >
@@ -1801,6 +1847,51 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                     </button>
                   </div>
                 </div>
+
+                {/* Bảng ánh xạ cột Excel (chỉnh trực tiếp nếu ngân hàng đặt tên cột đặc thù) */}
+                {showColMapper && Array.isArray(stmtMeta?.columnHeaders) && stmtMeta.columnHeaders.length > 0 && (
+                  <div className="p-3.5 rounded-[var(--radius-md)] bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800">
+                        Ánh xạ cột từ file &ldquo;{stmtMeta.fileName}&rdquo;
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        Đổi chọn cột nếu ngân hàng dùng tên cột riêng — bảng bên dưới sẽ tự đọc lại ngay lập tức
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                      {[
+                        { key: 'date', label: 'Ngày giao dịch' },
+                        { key: 'description', label: 'Nội dung gốc' },
+                        { key: 'outflow', label: 'Tiền ra (Ghi Nợ)' },
+                        { key: 'inflow', label: 'Tiền vào (Ghi Có)' },
+                        { key: 'counterparty', label: 'Đối tác (nếu có)' },
+                        { key: 'balance', label: 'Số dư cuối' },
+                      ].map((f) => (
+                        <div key={f.key}>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">{f.label}</label>
+                          <select
+                            value={
+                              stmtMeta.detectedColumns?.[f.key] !== undefined
+                                ? String(stmtMeta.detectedColumns[f.key])
+                                : ''
+                            }
+                            onChange={(e) => handleRemapStatementColumn(f.key, e.target.value)}
+                            className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-[11px] text-slate-800 outline-none focus:border-teal-600"
+                          >
+                            <option value="">-- Không dùng --</option>
+                            {stmtMeta.columnHeaders.map((col) => (
+                              <option key={col.index} value={String(col.index)}>
+                                {col.label}
+                                {col.sample ? ` (${col.sample.slice(0, 22)})` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Thanh tổng hợp đối chiếu số liệu đang chọn */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 p-3 rounded-[var(--radius-md)] bg-slate-50/90 border border-slate-200/70 text-xs">
@@ -1955,14 +2046,27 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                                 )}
                               </td>
                               <td className="p-2 align-top">
-                                <input
-                                  type="text"
+                                <textarea
+                                  rows={2}
                                   value={row.description || ''}
                                   onChange={(e) =>
                                     handleUpdateImportedStmtField(row.id, { description: e.target.value })
                                   }
-                                  className="w-full px-2 py-1 border border-transparent hover:border-slate-200 focus:border-teal-500 focus:bg-white rounded text-xs font-medium text-slate-900 bg-transparent outline-none"
+                                  className="w-full px-2 py-1 border border-transparent hover:border-slate-200 focus:border-teal-500 focus:bg-white rounded text-xs font-medium text-slate-900 bg-transparent outline-none resize-none leading-snug"
                                 />
+                                {row.counterparty &&
+                                  !String(row.description || '')
+                                    .toUpperCase()
+                                    .includes(String(row.counterparty).toUpperCase().slice(0, 12)) && (
+                                    <div className="text-[11px] text-slate-600 px-2 mt-0.5">
+                                      <span className="text-slate-400">Đối tác sao kê:</span> {row.counterparty}
+                                    </div>
+                                  )}
+                                {row.rawDescription && row.rawDescription !== row.description && (
+                                  <div className="text-[11px] text-slate-500 px-2 mt-0.5 break-words">
+                                    <span className="text-slate-400">Gốc sao kê:</span> {row.rawDescription}
+                                  </div>
+                                )}
                                 <div className="flex flex-wrap items-center gap-1.5 mt-1 px-2">
                                   <span
                                     className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${statusBadge.cls}`}
