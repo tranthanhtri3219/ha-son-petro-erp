@@ -17,10 +17,43 @@ import { validateRequiredMonthKey } from './ledgerGuards.js';
 
 export function normalizeFuelKey(raw = '') {
   const s = String(raw || '').trim().toUpperCase().replace(/-/g, '_');
-  if (s === 'DO_0001S' || s === 'DO0001S' || s === 'DO0001SV' || s === 'DAU0001S' || s === 'DAU0001SV' || s === 'DAU_0001S') return 'DO_0001S';
-  if (s === 'DO_005S' || s === 'DO005S' || s === 'DO005' || s === 'DO005SII' || s === 'DAU_DO' || s === 'DAUDO') return 'DO_005S';
-  if (s === 'RON95_III' || s === 'RON95' || s === 'RON95III' || s === 'XANG_A95' || s === 'XANG_RON95' || s === 'XANG95') return 'RON95_III';
-  if (s === 'E5_RON92' || s === 'E5RON92' || s === 'E5RON92II' || s === 'XANG_E5' || s === 'XANGE5' || s === 'E5') return 'E5_RON92';
+  if (
+    s === 'DO_0001S' ||
+    s === 'DO_0001S_M5' ||
+    s === 'DO0001S' ||
+    s === 'DO0001SV' ||
+    s === 'DAU0001S' ||
+    s === 'DAU0001SV' ||
+    s === 'DAU_0001S'
+  ) return 'DO_0001S';
+  if (
+    s === 'DO_005S' ||
+    s === 'DO_005S_M2' ||
+    s === 'DO005S' ||
+    s === 'DO005' ||
+    s === 'DO005SII' ||
+    s === 'DAU_DO' ||
+    s === 'DAUDO'
+  ) return 'DO_005S';
+  if (
+    s === 'RON95_III' ||
+    s === 'RON95_E10_M3' ||
+    s === 'RON95_M3' ||
+    s === 'RON95' ||
+    s === 'RON95III' ||
+    s === 'XANG_A95' ||
+    s === 'XANG_RON95' ||
+    s === 'XANG95'
+  ) return 'RON95_III';
+  if (
+    s === 'E5_RON92' ||
+    s === 'RON92_E5_M2' ||
+    s === 'E5RON92' ||
+    s === 'E5RON92II' ||
+    s === 'XANG_E5' ||
+    s === 'XANGE5' ||
+    s === 'E5'
+  ) return 'E5_RON92';
   return s;
 }
 

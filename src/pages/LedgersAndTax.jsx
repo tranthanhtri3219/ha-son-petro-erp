@@ -13,7 +13,9 @@ import {
   downloadMInvoiceTemplate,
   downloadBankStatementTemplate,
 } from '../utils/excelTemplateGenerator';
-import { matchFuelItem } from '../utils/fuelMatcher';
+import { matchFuelItem, STANDARD_FUELS } from '../utils/fuelMatcher';
+import { normalizeFuelKey } from '../utils/cogsEngine';
+import { extractFuelMovementsFromInvoice } from '../utils/invoiceItemNormalizer';
 import { parseSupplierFuelXmlInvoice } from '../utils/xmlInvoiceParser';
 import {
   parseBankStatementFile,
@@ -2225,114 +2227,251 @@ export default function LedgersAndTax() {
   }, [selectedPartnerSide, creditCustomers, partners, openingBalances, allJournalEntries, bookDateRange]);
 
   const bookInventoryRows = useMemo(() => {
-    // Tổng hợp danh mục hàng hóa thật từ openingBalances.inventory + systemConfig.fuelCategories + itemsCatalog + tankDeliveries (0 tồn đầu kỳ ảo)
+    // Tổng hợp Sổ NXT Kho Hàng Hóa (S10-DN) chuẩn TT99:
+    // - Hợp nhất mã chuẩn xăng dầu (DO-005S-M2 <-> DO005 <-> DO_005S, DO-0001S-M5 <-> Dau0001SV <-> DO_0001S, RON95_III <-> RON95...)
+    // - Loại bỏ hoàn toàn dịch vụ (DICH_VU / DV-*) và dòng UUID rác
+    // - Nguồn Nhập kỳ này: tankDeliveries + purchaseInvoices (INVENTORY_STOCK / 1561) trong kỳ bookDateRange (chống trùng)
+    // - Nguồn Xuất kỳ này: Chốt ca M16 trong kỳ; nếu kỳ chưa có M16 -> lấy tự động từ salesInvoices.items
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const isServiceCodeOrType = (code, type) => {
+      const t = String(type || '').toUpperCase();
+      if (t === 'DICH_VU' || t === 'SERVICE') return true;
+      return /^DV[-_]/i.test(String(code || '').trim());
+    };
+    const toCanonicalKey = (rawCode) => {
+      const clean = String(rawCode || '').trim();
+      if (!clean || UUID_RE.test(clean)) return '';
+      const norm = normalizeFuelKey(clean);
+      if (STANDARD_FUELS[norm]) return norm;
+      return clean.toUpperCase();
+    };
+
+    const inRange = (rawDate) => {
+      const d = String(rawDate || '').slice(0, 10);
+      if (!d) return false;
+      if (bookDateRange?.fromDate && d < bookDateRange.fromDate) return false;
+      if (bookDateRange?.toDate && d > bookDateRange.toDate) return false;
+      return true;
+    };
+    const matchBookStation = (row) => {
+      if (!bookStation || bookStation === 'ALL') return true;
+      const stCode = String(row?.station_code || '').toUpperCase();
+      const stId = String(row?.station_id || '');
+      if (!stCode && !stId) return true;
+      if (stCode && stCode === String(bookStation).toUpperCase()) return true;
+      const matchedSt = (stations || []).find(
+        (s) => String(s.station_code || '').toUpperCase() === String(bookStation).toUpperCase() || String(s.id) === String(bookStation)
+      );
+      if (matchedSt && stId && String(matchedSt.id) === stId) return true;
+      return false;
+    };
+
     const itemMap = new Map();
-    const openInvList = Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : [];
-    openInvList.forEach((inv) => {
-      const code = String(inv.item_code || inv.fuel_type || inv.code || '').trim();
-      if (!code) return;
-      const qty = Number(inv.opening_qty ?? inv.qty ?? 0);
-      const val = Number(inv.opening_value ?? inv.value ?? 0);
-      const unitCost = Number(inv.unit_cost || 0) || (qty > 0 ? Math.round(val / qty) : 0);
-      const existing = itemMap.get(code);
+    const upsertCatalogItem = (rawCode, { displayCode, name, unit, openQty = 0, openVal = 0, unitCost = 0, itemType = '' }) => {
+      const key = toCanonicalKey(rawCode);
+      if (!key || isServiceCodeOrType(displayCode || rawCode, itemType)) return;
+      const resolvedVal = openVal > 0 ? openVal : Math.round(openQty * unitCost);
+      const resolvedCost = unitCost > 0 ? unitCost : openQty > 0 ? Math.round(resolvedVal / openQty) : 0;
+      const existing = itemMap.get(key);
       if (existing) {
-        const nextQty = existing.openQty + qty;
-        const nextVal = Math.round(existing.openQty * existing.unitCost) + (val || Math.round(qty * unitCost));
-        existing.openQty = nextQty;
-        existing.unitCost = nextQty > 0 ? Math.round(nextVal / nextQty) : existing.unitCost;
+        if (openQty > 0 || resolvedVal > 0) {
+          existing.openQty += openQty;
+          existing.openVal += resolvedVal;
+          existing.unitCost = existing.openQty > 0 ? Math.round(existing.openVal / existing.openQty) : existing.unitCost;
+        }
+        if ((!existing.displayCode || existing.displayCode === key) && displayCode && !UUID_RE.test(displayCode)) {
+          existing.displayCode = displayCode;
+        }
+        if ((!existing.name || existing.name === existing.displayCode) && name) {
+          existing.name = name;
+        }
       } else {
-        itemMap.set(code, {
-          code,
-          name: inv.item_name || inv.fuel_name || code,
-          unit: inv.unit || 'Lít',
-          openQty: qty,
-          unitCost,
+        itemMap.set(key, {
+          key,
+          displayCode: displayCode && !UUID_RE.test(displayCode) ? displayCode : STANDARD_FUELS[key]?.item_code || key,
+          name: name || STANDARD_FUELS[key]?.fuel_name || displayCode || key,
+          unit: unit || (STANDARD_FUELS[key] ? 'Lít' : 'Cái'),
+          openQty,
+          openVal: resolvedVal,
+          unitCost: resolvedCost,
         });
       }
+    };
+
+    // 1. Tồn kho đầu kỳ (openingBalances.inventory)
+    const openInvList = Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : [];
+    openInvList.forEach((inv) => {
+      const rawCode = String(inv.item_code || inv.fuel_type || inv.code || '').trim();
+      if (!rawCode) return;
+      const qty = Number(inv.opening_qty ?? inv.qty ?? 0);
+      const val = Number(inv.opening_value ?? inv.value ?? 0);
+      const cost = Number(inv.unit_cost || 0) || (qty > 0 ? Math.round(val / qty) : 0);
+      upsertCatalogItem(rawCode, {
+        displayCode: rawCode,
+        name: inv.item_name || inv.fuel_name || rawCode,
+        unit: inv.unit || 'Lít',
+        openQty: qty,
+        openVal: val,
+        unitCost: cost,
+        itemType: inv.item_type,
+      });
     });
 
+    // 2. Danh mục xăng dầu & VTHH tồn kho (bỏ hoàn toàn DICH_VU và UUID)
     const fuelCats = Array.isArray(systemConfig?.fuelCategories) ? systemConfig.fuelCategories : [];
     fuelCats.forEach((fc) => {
-      const code = String(fc.code || fc.id || '').trim();
-      if (!code || itemMap.has(code)) return;
-      itemMap.set(code, {
-        code,
-        name: fc.name || code,
+      const rawCode = String(fc.item_code || fc.code || '').trim();
+      if (!rawCode || UUID_RE.test(rawCode)) return;
+      upsertCatalogItem(rawCode, {
+        displayCode: rawCode,
+        name: fc.item_name || fc.fuel_name || fc.name || rawCode,
         unit: fc.unit || 'Lít',
         openQty: Number(fc.opening_qty || 0),
         unitCost: Number(fc.opening_unit_cost || 0),
+        itemType: fc.item_type,
       });
     });
 
     (itemsCatalog || []).forEach((it) => {
-      const code = String(it.code || it.item_code || '').trim();
-      if (!code || itemMap.has(code)) return;
-      itemMap.set(code, {
-        code,
-        name: it.name || it.item_name || code,
+      const rawCode = String(it.item_code || it.code || '').trim();
+      if (!rawCode || UUID_RE.test(rawCode)) return;
+      upsertCatalogItem(rawCode, {
+        displayCode: rawCode,
+        name: it.item_name || it.name || rawCode,
         unit: it.unit || 'Cái',
         openQty: Number(it.opening_qty || 0),
         unitCost: Number(it.unit_cost || it.cost_price || 0),
+        itemType: it.item_type,
       });
     });
 
-    (tankDeliveries || []).forEach((td) => {
-      const code = String(td.item_code || td.fuel_type || '').trim();
-      if (!code || itemMap.has(code)) return;
-      itemMap.set(code, {
-        code,
-        name: td.fuel_name || code,
-        unit: 'Lít',
-        openQty: 0,
-        unitCost: Number(td.liters) > 0 ? Math.round(Number(td.amount || 0) / Number(td.liters)) : 0,
+    // 3. Nguồn Nhập kho trong kỳ: tankDeliveries + purchaseInvoices (INVENTORY_STOCK)
+    const periodDeliveries = (tankDeliveries || []).filter(
+      (td) => inRange(td.delivery_date || td.invoice_date || td.created_at) && matchBookStation(td)
+    );
+    const deliveryPiIds = new Set(periodDeliveries.map((d) => d.purchase_invoice_id).filter(Boolean).map(String));
+    const deliveryInvNos = new Set(periodDeliveries.map((d) => String(d.invoice_no || '').trim()).filter(Boolean));
+
+    const inboundByKey = new Map();
+    const addInbound = (rawCode, qty, val, nameFallback = '') => {
+      const key = toCanonicalKey(rawCode);
+      if (!key || qty <= 0) return;
+      if (!itemMap.has(key)) {
+        upsertCatalogItem(rawCode, { displayCode: rawCode, name: nameFallback || rawCode, unit: 'Lít' });
+      }
+      const cur = inboundByKey.get(key) || { qty: 0, val: 0 };
+      cur.qty += qty;
+      cur.val += val;
+      inboundByKey.set(key, cur);
+    };
+
+    periodDeliveries.forEach((td) => {
+      const rawCode = td.item_code || td.fuel_code || td.fuel_type || '';
+      const qty = Number(td.actual_liters ?? td.liters ?? 0);
+      const val = Number(td.amount ?? td.pre_tax_amount ?? 0) || Math.round(qty * Number(td.unit_price || 0));
+      addInbound(rawCode, qty, val, td.fuel_name);
+    });
+
+    (purchaseInvoices || []).forEach((pi) => {
+      if (!pi) return;
+      const st = String(pi.status || '').toUpperCase();
+      if (st === 'REVERSED' || st === 'VOIDED' || st === 'DRAFT') return;
+      const pm = String(pi.posting_mode || '').toUpperCase();
+      if (pm && pm !== 'INVENTORY_STOCK') return;
+      if (!inRange(pi.invoice_date || pi.created_at) || !matchBookStation(pi)) return;
+      if (pi.id && deliveryPiIds.has(String(pi.id))) return;
+      if (pi.invoice_no && deliveryInvNos.has(String(pi.invoice_no).trim())) return;
+      extractFuelMovementsFromInvoice(pi, itemsCatalog).forEach((mv) => {
+        addInbound(mv.fuel_type || mv.item_code, Number(mv.liters || 0), Number(mv.amount || 0), mv.fuel_name);
       });
     });
 
-    return Array.from(itemMap.values()).map((item) => {
-      const openVal = Math.round(item.openQty * item.unitCost);
-      const matchCode = (raw) =>
-        raw === item.code ||
-        (item.code === 'DO_0001S' && raw === 'DO-0001S') ||
-        (item.code === 'DO-0001S' && raw === 'DO_0001S');
+    // 4. Nguồn Xuất kho trong kỳ: Chốt ca M16 hoặc salesInvoices (nếu kỳ chưa có M16)
+    const periodShifts = (shiftLogs || []).filter(
+      (sh) => inRange(sh.shift_date || sh.date) && matchBookStation(sh)
+    );
+    const outboundByKey = new Map();
+    const addOutbound = (rawCode, qty, nameFallback = '') => {
+      const key = toCanonicalKey(rawCode);
+      if (!key || qty <= 0) return;
+      if (!itemMap.has(key)) {
+        upsertCatalogItem(rawCode, { displayCode: rawCode, name: nameFallback || rawCode, unit: 'Lít' });
+      }
+      outboundByKey.set(key, (outboundByKey.get(key) || 0) + qty);
+    };
 
-      const matchedDeliveries = (tankDeliveries || []).filter(
-        (td) => matchCode(td.item_code || td.fuel_type) || (td.fuel_name && td.fuel_name === item.name)
-      );
-      const inLiters = matchedDeliveries.reduce((s, td) => s + Number(td.liters || 0), 0);
-      const inVal = matchedDeliveries.reduce((s, td) => s + Number(td.amount || 0), 0);
+    if (periodShifts.length > 0) {
+      periodShifts.forEach((sh) => {
+        const readings = Array.isArray(sh.pump_meters || sh.pumpReadings || sh.nozzle_readings || sh.readings)
+          ? sh.pump_meters || sh.pumpReadings || sh.nozzle_readings || sh.readings
+          : [];
+        readings.forEach((pm) => {
+          if (pm.is_internal) return;
+          const q = Number(
+            pm.liters_sold ??
+              pm.sold_liters ??
+              pm.total_liters ??
+              pm.volume_liters ??
+              Math.max(0, Number(pm.closing_meter ?? pm.mech_close ?? 0) - Number(pm.opening_meter ?? pm.mech_open ?? 0))
+          );
+          addOutbound(pm.fuel_type || pm.item_code || pm.fuel_code, q);
+        });
+      });
+    } else {
+      (salesInvoices || []).forEach((si) => {
+        if (!si) return;
+        const st = String(si.status || '').toUpperCase();
+        if (st === 'REVERSED' || st === 'VOIDED' || st === 'DRAFT') return;
+        if (!inRange(si.invoice_date || si.created_at) || !matchBookStation(si)) return;
+        extractFuelMovementsFromInvoice(si, itemsCatalog).forEach((mv) => {
+          addOutbound(mv.fuel_type || mv.item_code, Number(mv.liters || 0), mv.fuel_name);
+        });
+      });
+    }
 
-      const outLiters = (shiftLogs || []).reduce((s, sh) => {
-        const v = (sh.pump_meters || [])
-          .filter((pm) => matchCode(pm.fuel_type || pm.item_code))
-          .reduce((ps, pm) => ps + Number(pm.liters_sold || 0), 0);
-        return s + v;
-      }, 0);
+    return Array.from(itemMap.values())
+      .map((item) => {
+        const openVal = Math.round(item.openVal || item.openQty * item.unitCost);
+        const inAgg = inboundByKey.get(item.key) || { qty: 0, val: 0 };
+        const inLiters = Number(inAgg.qty.toFixed(2));
+        const inVal = Math.round(inAgg.val);
+        const outLiters = Number((outboundByKey.get(item.key) || 0).toFixed(2));
 
-      const avgUnitCost =
-        item.openQty + inLiters > 0
-          ? Math.round((openVal + inVal) / (item.openQty + inLiters))
-          : item.unitCost;
-      const outVal = Math.round(outLiters * avgUnitCost);
-      const closeQty = item.openQty + inLiters - outLiters;
-      const closeVal = openVal + inVal - outVal;
+        const totalPoolQty = item.openQty + inLiters;
+        const avgUnitCost = totalPoolQty > 0 ? Math.round((openVal + inVal) / totalPoolQty) : item.unitCost;
+        const outVal = Math.round(outLiters * avgUnitCost);
+        const closeQty = Number((item.openQty + inLiters - outLiters).toFixed(2));
+        const closeVal = Math.round(openVal + inVal - outVal);
 
-      return {
-        code: item.code,
-        name: item.name,
-        unit: item.unit,
-        openQty: item.openQty,
-        openCost: item.unitCost,
-        openVal,
-        inQty: inLiters,
-        inVal,
-        outQty: outLiters,
-        outCost: avgUnitCost,
-        outVal,
-        closeQty,
-        closeVal,
-      };
-    });
-  }, [openingBalances, systemConfig?.fuelCategories, itemsCatalog, tankDeliveries, shiftLogs]);
+        return {
+          code: item.displayCode,
+          name: item.name,
+          unit: item.unit,
+          openQty: Number(item.openQty.toFixed(2)),
+          openCost: item.unitCost,
+          openVal,
+          inQty: inLiters,
+          inVal,
+          outQty: outLiters,
+          outCost: avgUnitCost,
+          outVal,
+          closeQty,
+          closeVal,
+        };
+      })
+      .filter((r) => r.openQty !== 0 || r.inQty !== 0 || r.outQty !== 0 || Boolean(STANDARD_FUELS[toCanonicalKey(r.code)]));
+  }, [
+    openingBalances,
+    systemConfig?.fuelCategories,
+    itemsCatalog,
+    tankDeliveries,
+    purchaseInvoices,
+    salesInvoices,
+    shiftLogs,
+    stations,
+    bookDateRange,
+    bookStation,
+  ]);
 
   const bookAssetRows = useMemo(() => {
     // Đọc 100% từ bảng TSCĐ (fixedAssets) & CCDC trả trước 242 (prepaidTools) thật trên DB
