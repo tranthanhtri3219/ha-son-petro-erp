@@ -56,20 +56,42 @@ Quy ước: LỜI/dương ghi dương, LỖ/ngoặc ghi âm; nếu chỉ có 1 d
 const MAX_PRICE_NOTICE_BYTES = 10 * 1024 * 1024;
 
 const DEFAULT_PRICE_NOTICE_PROMPT = `Đọc công văn/bảng giá/tin Zalo điều hành giá bán lẻ xăng dầu Việt Nam, trả về JSON thuần (không markdown):
-{"dispatchNumber":"VD 9846/BCT-TTTN","effectiveTime":"15:00","effectiveDate":"YYYY-MM-DD","items":[{"item_code":"RON95-E10-M3","region1":0,"region2":null,"oldRegion1":null,"deltaRegion1":null}]}
-Ánh xạ đúng 4 item_code:
-- "RON95-E10-M3": Xăng E10 RON95 Mức 3 (RON 95-III, RON95-III, RON95)
-- "RON92-E5-M2": Xăng E5 RON 92 Mức 2 (E5 RON 92-II, E5 RON92, RON 92)
-- "DO-005S-M2": Dầu Điêzen 0,05S Mức 2 (DO 0,05S-II, DO 0.05S)
-- "DO-0001S-M5": Dầu Điêzen 0,001S Mức 5 (DO 0,001S-V, DO 0.001S)
-Quy đổi giá sang số nguyên đồng/lít (20.540 -> 20540). Nếu không có Vùng 2 để region2=null. Mặc định effectiveTime="15:00".`;
+{"dispatchNumber":"VD 9846/BCT-TTTN","effectiveTime":"15:00","effectiveDate":"YYYY-MM-DD","items":[{"item_code":"RON95_III","item_name":"Tên đúng trên công văn","region1":0,"region2":null,"oldRegion1":null,"deltaRegion1":null}]}
+Phân biệt chính xác từng mặt hàng (không gộp Xăng E10 với Xăng E5, không gộp Xăng RON95-III với Xăng E10):
+- "RON95_III": Xăng RON 95-III / RON95-III / Xăng RON 95 Mức 3 (KHÔNG phải E10, KHÔNG phải Mức 5)
+- "RON95-M5": Xăng RON 95-V / RON95-V / Xăng RON 95 Mức 5 (KHÔNG phải E10)
+- "RON95-E10-M3": Xăng sinh học E10 RON95-III / Xăng E10 RON95 Mức 3 / Xăng E10
+- "RON95-E10-V": Xăng sinh học E10 RON95-V / Xăng E10 RON95 Mức 5
+- "RON92-E5-M2": Xăng E5 RON 92-II / E5 RON92 Mức 2 / Xăng E5
+- "DO-005S-M2": Dầu Điêzen 0,05S-II / DO 0,05S Mức 2 / DO 0.05S
+- "DO-0001S-M5": Dầu Điêzen 0,001S-V / DO 0,001S Mức 5 / DO 0.001S
+Chỉ xuất những mặt hàng THỰC SỰ CÓ trong ảnh/văn bản. Quy đổi giá sang số nguyên đồng/lít (20.540 -> 20540). Nếu không có Vùng 2 để region2=null. Mặc định effectiveTime="15:00".`;
 
 const CANONICAL_FUEL_ITEMS = [
+  { item_code: "RON95_III", item_name: "Xăng RON 95-III" },
   { item_code: "RON95-E10-M3", item_name: "Xăng E10 RON95 Mức 3" },
+  { item_code: "RON95-E10-V", item_name: "Xăng E10 RON95 Mức 5" },
+  { item_code: "RON95-M5", item_name: "Xăng RON 95-V" },
   { item_code: "RON92-E5-M2", item_name: "Xăng E5 RON 92 Mức 2" },
-  { item_code: "DO-005S-M2", item_name: "Dầu Điêzen 0,05S Mức 2" },
-  { item_code: "DO-0001S-M5", item_name: "Dầu Điêzen 0,001S Mức 5" },
+  { item_code: "DO-005S-M2", item_name: "Dầu Điêzen 0,05S-II" },
+  { item_code: "DO-0001S-M5", item_name: "Dầu Điêzen 0,001S-V" },
 ];
+
+function buildPriceNoticePrompt(catalogItems?: Array<{ item_code?: string; item_name?: string }>): string {
+  if (!Array.isArray(catalogItems) || catalogItems.length === 0) {
+    return DEFAULT_PRICE_NOTICE_PROMPT;
+  }
+  const lines = catalogItems
+    .filter((c) => c && c.item_code)
+    .slice(0, 20)
+    .map((c) => `- "${String(c.item_code).trim()}": ${String(c.item_name || c.item_code).trim()}`);
+  if (lines.length === 0) return DEFAULT_PRICE_NOTICE_PROMPT;
+  return `Đọc công văn/bảng giá/tin Zalo điều hành giá bán lẻ xăng dầu Việt Nam, trả về JSON thuần (không markdown):
+{"dispatchNumber":"VD 9846/BCT-TTTN","effectiveTime":"15:00","effectiveDate":"YYYY-MM-DD","items":[{"item_code":"...","item_name":"Tên gốc trên bảng giá","region1":0,"region2":null,"oldRegion1":null,"deltaRegion1":null}]}
+Ưu tiên ánh xạ chính xác item_code theo danh mục hàng hóa hiện có của doanh nghiệp (KHÔNG gộp Xăng E10 vào Xăng E5, phân biệt rõ Mức 3 / III và Mức 5 / V):
+${lines.join("\n")}
+Chỉ xuất những mặt hàng THỰC SỰ CÓ trong ảnh/văn bản. Quy đổi giá sang số nguyên đồng/lít (20.540 -> 20540). Nếu không có Vùng 2 để region2=null. Mặc định effectiveTime="15:00".`;
+}
 
 function parseVndInteger(val: unknown): number | null {
   if (val === null || val === undefined || val === "") return null;
@@ -97,16 +119,50 @@ function parseRetailVndPrice(val: unknown): number | null {
   return n;
 }
 
-function mapCanonicalFuelCode(rawCode?: unknown, rawName?: unknown): string | null {
-  const txt = `${String(rawCode || "")} ${String(rawName || "")}`.toUpperCase();
-  if (/0[.,]001|DO.?0001|DO.?10PPM|MỨC\s*5|M5/.test(txt)) return "DO-0001S-M5";
-  if (/0[.,]05|DO.?005|DO.?500PPM|ĐIÊZEN.*MỨC\s*2|DIEZEN.*MỨC\s*2|\bDO\b/.test(txt)) return "DO-005S-M2";
-  if (/RON\s*92|RON92|\bE5\b/.test(txt)) return "RON92-E5-M2";
-  if (/RON\s*95|RON95|E10/.test(txt)) return "RON95-E10-M3";
-  return null;
+function mapCanonicalFuelCode(
+  rawCode?: unknown,
+  rawName?: unknown,
+  catalogItems?: Array<{ item_code?: string; item_name?: string }>
+): string | null {
+  const codeTrim = String(rawCode || "").trim().toUpperCase();
+  // 1. Khớp trực tiếp theo danh mục VTHH doanh nghiệp truyền lên
+  if (codeTrim && Array.isArray(catalogItems)) {
+    const exact = catalogItems.find((c) => String(c?.item_code || "").trim().toUpperCase() === codeTrim);
+    if (exact?.item_code) return String(exact.item_code).trim().toUpperCase();
+  }
+  const canonicalExact = CANONICAL_FUEL_ITEMS.find((c) => c.item_code === codeTrim);
+  if (canonicalExact) return canonicalExact.item_code;
+
+  const txt = `${codeTrim} ${String(rawName || "")}`.toUpperCase();
+  const isDiesel = /\bDO\b|DO[_-]|DIEZEN|ĐIÊZEN|DIESEL|0[.,]001|0[.,]05|10PPM|500PPM/.test(txt);
+  const isLevel5 = /MỨC\s*5|MUC\s*5|\bM5\b|[\s-]V\b|95-V|E10-V|001S-V/.test(txt);
+
+  // 2. Dầu Điêzen (tách rõ 0,001S-V và 0,05S-II, không bao giờ ăn nhầm Xăng Mức 5)
+  if (isDiesel) {
+    if (/0[.,]001|DO.?0001|10PPM/.test(txt) || isLevel5) return "DO-0001S-M5";
+    return "DO-005S-M2";
+  }
+
+  // 3. Xăng E5 RON92
+  if (/\bE5\b|RON\s*92|RON92/.test(txt)) return "RON92-E5-M2";
+
+  // 4. Xăng E10 (tách riêng E10 Mức 5 và E10 Mức 3)
+  if (/\bE10\b|E10[\s_-]?RON|RON95[\s_-]?E10/.test(txt)) {
+    return isLevel5 ? "RON95-E10-V" : "RON95-E10-M3";
+  }
+
+  // 5. Xăng khoáng RON 95 (tách riêng RON 95-V và RON 95-III)
+  if (/RON\s*95|RON95/.test(txt)) {
+    return isLevel5 ? "RON95-M5" : "RON95_III";
+  }
+
+  return codeTrim || null;
 }
 
-function normalizePriceNoticePayload(raw: Record<string, unknown>) {
+function normalizePriceNoticePayload(
+  raw: Record<string, unknown>,
+  catalogItems?: Array<{ item_code?: string; item_name?: string }>
+) {
   const dispatchNumber = String(
     raw?.dispatchNumber || raw?.bct_dispatch_no || raw?.dispatch_no || raw?.documentNumber || ""
   ).trim();
@@ -129,7 +185,7 @@ function normalizePriceNoticePayload(raw: Record<string, unknown>) {
   for (const entry of rawItems) {
     if (!entry || typeof entry !== "object") continue;
     const rec = entry as Record<string, unknown>;
-    const canonicalCode = mapCanonicalFuelCode(rec.item_code || rec.code, rec.item_name || rec.name);
+    const canonicalCode = mapCanonicalFuelCode(rec.item_code || rec.code, rec.item_name || rec.name, catalogItems);
     if (!canonicalCode) continue;
 
     const region1 = parseRetailVndPrice(rec.region1 ?? rec.zone1_new ?? rec.zone1 ?? rec.price1 ?? rec.price);
@@ -139,10 +195,14 @@ function normalizePriceNoticePayload(raw: Record<string, unknown>) {
 
     if (region1 === null) continue;
     if (!byCode.has(canonicalCode)) {
-      const def = CANONICAL_FUEL_ITEMS.find((c) => c.item_code === canonicalCode)!;
+      const catDef = Array.isArray(catalogItems)
+        ? catalogItems.find((c) => String(c?.item_code || "").trim().toUpperCase() === canonicalCode)
+        : null;
+      const canonDef = CANONICAL_FUEL_ITEMS.find((c) => c.item_code === canonicalCode);
+      const itemName = String(catDef?.item_name || canonDef?.item_name || rec.item_name || rec.name || canonicalCode).trim();
       byCode.set(canonicalCode, {
-        item_code: def.item_code,
-        item_name: def.item_name,
+        item_code: canonicalCode,
+        item_name: itemName,
         region1,
         region2,
         oldRegion1,
@@ -922,13 +982,15 @@ serve(async (req: Request) => {
         });
       }
 
+      const catalogItems = Array.isArray(body?.catalogItems) ? body.catalogItems : undefined;
+      const effectivePrompt = buildPriceNoticePrompt(catalogItems);
       const noticeParts: Array<Record<string, unknown>> = [
         {
           text:
             prompt ||
             (rawNoticeText
-              ? `${DEFAULT_PRICE_NOTICE_PROMPT}\n\nNỘI DUNG TIN NHẮN / CÔNG VĂN:\n${rawNoticeText}`
-              : DEFAULT_PRICE_NOTICE_PROMPT),
+              ? `${effectivePrompt}\n\nNỘI DUNG TIN NHẮN / CÔNG VĂN:\n${rawNoticeText}`
+              : effectivePrompt),
         },
       ];
 
@@ -1013,7 +1075,7 @@ serve(async (req: Request) => {
         });
       }
 
-      const normalizedNotice = normalizePriceNoticePayload(rawParsedNotice || {});
+      const normalizedNotice = normalizePriceNoticePayload(rawParsedNotice || {}, catalogItems);
       if (!normalizedNotice.items || normalizedNotice.items.length === 0) {
         return jsonResponse(422, {
           ok: false,

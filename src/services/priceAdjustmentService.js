@@ -221,32 +221,39 @@ export function buildRetailPriceMap({
       const name = String(it.item_name || '').toUpperCase();
       const z1 = Number(it.zone1_new || 0);
       const z2 = Number(it.zone2_new || 0) || (z1 > 0 ? Math.round((z1 * 1.02) / 10) * 10 : 0);
-      if (code.includes('RON95') || name.includes('RON95')) {
-        if (z1 > 0) {
-          p.RON95_III = z1;
-          p.RON95_III_ZONE1 = z1;
-        }
-        if (z2 > 0) p.RON95_III_ZONE2 = z2;
-      } else if (code.includes('RON92') || name.includes('RON92') || name.includes('E5')) {
-        if (z1 > 0) {
-          p.E5_RON92 = z1;
-          p.E5_RON92_ZONE1 = z1;
-        }
-        if (z2 > 0) p.E5_RON92_ZONE2 = z2;
-      } else if (code.includes('DO-005S') || name.includes('0,05S') || name.includes('0.05S')) {
-        if (z1 > 0) {
-          p.DO_005S = z1;
-          p.DO_005S_ZONE1 = z1;
-        }
-        if (z2 > 0) p.DO_005S_ZONE2 = z2;
-      } else if (code.includes('DO-0001S') || name.includes('0,001S') || name.includes('0.001S')) {
+      if (code && z1 > 0) {
+        p[code] = z1;
+        p[`${code}_ZONE1`] = z1;
+        if (z2 > 0) p[`${code}_ZONE2`] = z2;
+      }
+      if (code.includes('0001S') || name.includes('0,001S') || name.includes('0.001S')) {
         if (z1 > 0) {
           p.DO_0001S = z1;
           p.DO_0001S_ZONE1 = z1;
         }
         if (z2 > 0) p.DO_0001S_ZONE2 = z2;
+      } else if (code.includes('005S') || name.includes('0,05S') || name.includes('0.05S')) {
+        if (z1 > 0) {
+          p.DO_005S = z1;
+          p.DO_005S_ZONE1 = z1;
+        }
+        if (z2 > 0) p.DO_005S_ZONE2 = z2;
+      } else if (code.includes('RON92') || code.includes('E5') || name.includes('RON92') || name.includes('E5')) {
+        if (z1 > 0) {
+          p.E5_RON92 = z1;
+          p.E5_RON92_ZONE1 = z1;
+        }
+        if (z2 > 0) p.E5_RON92_ZONE2 = z2;
+      } else if (code.includes('RON95') || name.includes('RON95') || name.includes('RON 95') || code.includes('E10') || name.includes('E10')) {
+        if (z1 > 0 && (!p._hasPrimaryRon95 || code === 'RON95_III' || code === 'RON95-E10-M3')) {
+          p.RON95_III = z1;
+          p.RON95_III_ZONE1 = z1;
+          if (z2 > 0) p.RON95_III_ZONE2 = z2;
+          p._hasPrimaryRon95 = true;
+        }
       }
     });
+    delete p._hasPrimaryRon95;
     return p;
   }
 

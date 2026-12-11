@@ -31,16 +31,55 @@ const readFileAsDataUrl = (file) =>
     reader.readAsDataURL(file);
   });
 
-const mapFuelCodeFromText = (rawCode, rawName) => {
-  const txt = `${String(rawCode || '')} ${String(rawName || '')}`.toUpperCase();
-  if (/0[.,]001|DO.?0001|DO.?10PPM|MỨC\s*5|M5/.test(txt)) return 'DO-0001S-M5';
-  if (/0[.,]05|DO.?005|DO.?500PPM|ĐIÊZEN.*MỨC\s*2|DIEZEN.*MỨC\s*2|\bDO\b/.test(txt)) return 'DO-005S-M2';
-  if (/RON\s*92|RON92|\bE5\b/.test(txt)) return 'RON92-E5-M2';
-  if (/RON\s*95|RON95|E10/.test(txt)) return 'RON95-E10-M3';
-  return null;
+const isFuelCatalogItem = (item) => {
+  if (!item || item.is_active === false) return false;
+  const code = String(item.item_code || item.code || '').trim().toUpperCase();
+  const type = String(item.item_type || '').trim().toUpperCase();
+  if (!code || code.startsWith('DV-') || code.startsWith('CCDC-') || type === 'DICH_VU' || type === 'CCDC') {
+    return false;
+  }
+  if (/^(RON|E5|E10|DO[_-]|DIEZEL|DIESEL|XANG|DAU)/i.test(code)) return true;
+  const group = String(item.item_group || '').toUpperCase();
+  if (group.includes('XĂNG DẦU') || group.includes('XANG DAU') || group.includes('FUEL')) return true;
+  return Number(item.env_tax_per_unit || 0) > 0;
+};
+
+const mapFuelCodeFromText = (rawCode, rawName, catalogOptions = []) => {
+  const codeTrim = String(rawCode || '').trim().toUpperCase();
+  if (codeTrim && Array.isArray(catalogOptions)) {
+    const exact = catalogOptions.find((c) => String(c.item_code || '').trim().toUpperCase() === codeTrim);
+    if (exact?.item_code) return exact.item_code;
+  }
+
+  const txt = `${codeTrim} ${String(rawName || '')}`.toUpperCase();
+  const isDiesel = /\bDO\b|DO[_-]|DIEZEN|ĐIÊZEN|DIESEL|0[.,]001|0[.,]05|10PPM|500PPM/.test(txt);
+  const isLevel5 = /MỨC\s*5|MUC\s*5|\bM5\b|[\s-]V\b|95-V|E10-V|001S-V/.test(txt);
+
+  if (isDiesel) {
+    if (/0[.,]001|DO.?0001|10PPM/.test(txt) || isLevel5) return 'DO-0001S-M5';
+    return 'DO-005S-M2';
+  }
+  if (/\bE5\b|RON\s*92|RON92/.test(txt)) return 'RON92-E5-M2';
+  if (/\bE10\b|E10[\s_-]?RON|RON95[\s_-]?E10/.test(txt)) {
+    return isLevel5 ? 'RON95-E10-V' : 'RON95-E10-M3';
+  }
+  if (/RON\s*95|RON95/.test(txt)) {
+    return isLevel5 ? 'RON95-M5' : 'RON95_III';
+  }
+  return codeTrim || null;
 };
 
 const DEFAULT_FUEL_ITEMS = [
+  {
+    item_code: 'RON95_III',
+    item_name: 'Xăng RON 95-III',
+    zone1_old: '',
+    zone1_new: '',
+    zone1_diff: 0,
+    zone2_old: '',
+    zone2_new: '',
+    zone2_diff: 0,
+  },
   {
     item_code: 'RON95-E10-M3',
     item_name: 'Xăng E10 RON95 Mức 3',
@@ -52,18 +91,8 @@ const DEFAULT_FUEL_ITEMS = [
     zone2_diff: 0,
   },
   {
-    item_code: 'RON92-E5-M2',
-    item_name: 'Xăng E5 RON 92 Mức 2',
-    zone1_old: '',
-    zone1_new: '',
-    zone1_diff: 0,
-    zone2_old: '',
-    zone2_new: '',
-    zone2_diff: 0,
-  },
-  {
     item_code: 'DO-005S-M2',
-    item_name: 'Dầu Điêzen 0,05S Mức 2',
+    item_name: 'Dầu Điêzen 0,05S-II',
     zone1_old: '',
     zone1_new: '',
     zone1_diff: 0,
@@ -73,7 +102,7 @@ const DEFAULT_FUEL_ITEMS = [
   },
   {
     item_code: 'DO-0001S-M5',
-    item_name: 'Dầu Điêzen 0,001S Mức 5',
+    item_name: 'Dầu Điêzen 0,001S-V',
     zone1_old: '',
     zone1_new: '',
     zone1_diff: 0,
@@ -83,7 +112,7 @@ const DEFAULT_FUEL_ITEMS = [
   },
 ];
 
-function parsePastedPriceText(text) {
+function parsePastedPriceText(text, catalogOptions = []) {
   if (!text || typeof text !== 'string') return null;
   const result = {
     bct_dispatch_no: '',
@@ -91,6 +120,7 @@ function parsePastedPriceText(text) {
     effective_time: '15:00',
     effective_date: '',
     prices: {},
+    items: [],
   };
 
   const dispatchMatch = text.match(/(\d{3,5}\/BCT(?:-[A-Z]+)?)/i);
@@ -110,26 +140,29 @@ function parsePastedPriceText(text) {
     result.effective_time = `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`;
   }
 
+  const seenCodes = new Set();
   const lines = text.split('\n');
   lines.forEach((line) => {
-    const lUpper = line.toUpperCase();
     const numMatches = line.match(/\b(\d{1,2}[\.,]\d{3}|\d{5})\b/g);
     if (!numMatches) return;
     const cleanNumbers = numMatches
       .map((n) => Number(n.replace(/[\.,]/g, '')))
-      .filter((n) => n >= 10000 && n <= 50000);
+      .filter((n) => n >= 10000 && n <= 80000);
     if (cleanNumbers.length === 0) return;
-    const price = cleanNumbers[0];
 
-    if (lUpper.includes('RON 95') || lUpper.includes('RON95')) {
-      result.prices.RON95 = price;
-    } else if (lUpper.includes('RON 92') || lUpper.includes('RON92') || lUpper.includes('E5')) {
-      result.prices.RON92 = price;
-    } else if (lUpper.includes('0,05S') || lUpper.includes('0.05S') || lUpper.includes('DO 0.05')) {
-      result.prices.DO005S = price;
-    } else if (lUpper.includes('0,001S') || lUpper.includes('0.001S') || lUpper.includes('DO 0.001')) {
-      result.prices.DO0001S = price;
-    }
+    const mappedCode = mapFuelCodeFromText('', line, catalogOptions);
+    if (!mappedCode || seenCodes.has(mappedCode)) return;
+    seenCodes.add(mappedCode);
+
+    const z1 = cleanNumbers[0];
+    const z2 = cleanNumbers.length >= 2 && cleanNumbers[1] >= z1 ? cleanNumbers[1] : null;
+    result.prices[mappedCode] = z1;
+    result.items.push({
+      item_code: mappedCode,
+      item_name: line.replace(/[\d.,]+/g, ' ').replace(/\s+/g, ' ').trim(),
+      region1: z1,
+      region2: z2,
+    });
   });
 
   return result;
@@ -140,6 +173,7 @@ export default function PriceUpdates() {
   const {
     stations = [],
     systemConfig,
+    itemsCatalog = [],
     priceAdjustments = [],
     priceAdjustmentsLoading = false,
     pendingPriceAdjustment = null,
@@ -150,6 +184,42 @@ export default function PriceUpdates() {
     compressFieldImage,
     currentRetailPrices = {},
   } = useData();
+
+  // Danh mục mặt hàng xăng dầu thật từ Danh mục VTHH (public.fuel_categories)
+  const fuelCatalogOptions = useMemo(() => {
+    const rawList =
+      Array.isArray(itemsCatalog) && itemsCatalog.length > 0
+        ? itemsCatalog
+        : Array.isArray(systemConfig?.fuelCategories)
+          ? systemConfig.fuelCategories
+          : [];
+    const filtered = rawList
+      .filter(isFuelCatalogItem)
+      .map((it) => ({
+        id: it.id || null,
+        item_code: String(it.item_code || it.code || '').trim().toUpperCase(),
+        item_name: String(it.item_name || it.name || it.item_code || '').trim(),
+        retail_price_zone1: Number(it.retail_price_zone1 ?? it.zone1_price ?? it.unit_price ?? 0),
+        retail_price_zone2: Number(it.retail_price_zone2 ?? it.zone2_price ?? 0),
+      }));
+
+    const byCode = new Map();
+    filtered.forEach((it) => {
+      if (it.item_code && !byCode.has(it.item_code)) byCode.set(it.item_code, it);
+    });
+
+    if (byCode.size === 0) {
+      return DEFAULT_FUEL_ITEMS.map((d) => ({
+        id: null,
+        item_code: d.item_code,
+        item_name: d.item_name,
+        retail_price_zone1: 0,
+        retail_price_zone2: 0,
+      }));
+    }
+
+    return Array.from(byCode.values()).sort((a, b) => a.item_code.localeCompare(b.item_code));
+  }, [itemsCatalog, systemConfig?.fuelCategories]);
 
   const [activeTab, setActiveTab] = useState('PREVIEW'); // 'PREVIEW' | 'CREATE' | 'HISTORY'
   const [previewSubTab, setPreviewSubTab] = useState('ZALO_PNG'); // 'ZALO_PNG' | 'A4_DECISION'
@@ -288,28 +358,44 @@ export default function PriceUpdates() {
     return '0';
   };
 
-  const resolveOldPriceForCode = (itemCode) => {
-    const publishedList = (Array.isArray(priceAdjustments) ? priceAdjustments : []).filter(
-      (p) => p && Array.isArray(p.items) && p.items.length > 0
-    );
-    const latestPublished = publishedList.find((p) => p.status === 'PUBLISHED') || publishedList[0];
-    const fromHistory = latestPublished?.items?.find((it) => it.item_code === itemCode);
-    if (fromHistory && Number(fromHistory.zone1_new || 0) > 0) {
-      const z1Old = Number(fromHistory.zone1_new);
-      const z2Old = Number(fromHistory.zone2_new || 0) || computeZone2FromZone1(z1Old);
-      return { z1Old, z2Old };
-    }
-    const rp = currentRetailPrices || {};
-    let z1Fallback = 0;
-    if (itemCode.includes('RON95')) z1Fallback = Number(rp.RON95_III || rp.RON95 || rp.E10_RON95 || 0);
-    else if (itemCode.includes('RON92')) z1Fallback = Number(rp.E5_RON92 || rp.RON92 || 0);
-    else if (itemCode.includes('DO-005S')) z1Fallback = Number(rp.DO_005S || rp.DO005S || 0);
-    else if (itemCode.includes('DO-0001S')) z1Fallback = Number(rp.DO_0001S || rp.DO0001S || 0);
-    return {
-      z1Old: z1Fallback > 0 ? z1Fallback : 0,
-      z2Old: z1Fallback > 0 ? computeZone2FromZone1(z1Fallback) : 0,
-    };
-  };
+  const resolveOldPriceForCode = useCallback(
+    (itemCode) => {
+      const targetCode = String(itemCode || '').trim().toUpperCase();
+      const publishedList = (Array.isArray(priceAdjustments) ? priceAdjustments : []).filter(
+        (p) => p && Array.isArray(p.items) && p.items.length > 0
+      );
+      const latestPublished = publishedList.find((p) => p.status === 'PUBLISHED') || publishedList[0];
+      const fromHistory = latestPublished?.items?.find(
+        (it) => String(it.item_code || '').trim().toUpperCase() === targetCode
+      );
+      if (fromHistory && Number(fromHistory.zone1_new || 0) > 0) {
+        const z1Old = Number(fromHistory.zone1_new);
+        const z2Old = Number(fromHistory.zone2_new || 0) || computeZone2FromZone1(z1Old);
+        return { z1Old, z2Old };
+      }
+
+      const fromCatalog = fuelCatalogOptions.find((c) => c.item_code === targetCode);
+      if (fromCatalog && Number(fromCatalog.retail_price_zone1 || 0) > 0) {
+        const z1Old = Number(fromCatalog.retail_price_zone1);
+        const z2Old = Number(fromCatalog.retail_price_zone2 || 0) || computeZone2FromZone1(z1Old);
+        return { z1Old, z2Old };
+      }
+
+      const rp = currentRetailPrices || {};
+      let z1Fallback = Number(rp[targetCode] || rp[`${targetCode}_ZONE1`] || 0);
+      if (!z1Fallback) {
+        if (targetCode.includes('0001S')) z1Fallback = Number(rp.DO_0001S || rp.DO0001S || 0);
+        else if (targetCode.includes('005S')) z1Fallback = Number(rp.DO_005S || rp.DO005S || 0);
+        else if (targetCode.includes('RON92') || targetCode.includes('E5')) z1Fallback = Number(rp.E5_RON92 || rp.RON92 || 0);
+        else if (targetCode.includes('RON95') || targetCode.includes('E10')) z1Fallback = Number(rp.RON95_III || rp.RON95 || 0);
+      }
+      return {
+        z1Old: z1Fallback > 0 ? z1Fallback : 0,
+        z2Old: z1Fallback > 0 ? computeZone2FromZone1(z1Fallback) : 0,
+      };
+    },
+    [priceAdjustments, fuelCatalogOptions, currentRetailPrices]
+  );
 
   // Form tạo / chỉnh sửa kỳ điều chỉnh giá mới
   const [formData, setFormData] = useState(() => {
@@ -415,6 +501,75 @@ export default function PriceUpdates() {
     setErrorBanner(String(msg || '').replace(/!+$/g, ''));
   };
 
+  // Đổi mã mặt hàng trên 1 dòng theo Danh mục VTHH hiện có
+  const handleSelectRowFuelCode = (index, nextCode) => {
+    const cleanCode = String(nextCode || '').trim().toUpperCase();
+    if (!cleanCode) return;
+    const catalogMatch = fuelCatalogOptions.find((c) => c.item_code === cleanCode);
+    const { z1Old, z2Old } = resolveOldPriceForCode(cleanCode);
+
+    setFormData((prev) => {
+      const nextItems = [...prev.items];
+      const curr = nextItems[index];
+      if (!curr) return prev;
+      const nextName = catalogMatch?.item_name || cleanCode;
+      const z1New = Number(curr.zone1_new || 0) || z1Old;
+      const z2New = Number(curr.zone2_new || 0) || z2Old || computeZone2FromZone1(z1New);
+      nextItems[index] = {
+        ...curr,
+        fuel_category_id: catalogMatch?.id || null,
+        item_code: cleanCode,
+        item_name: nextName,
+        zone1_old: z1Old || '',
+        zone1_new: z1New || '',
+        zone1_diff: z1Old > 0 && z1New > 0 ? z1New - z1Old : 0,
+        zone2_old: z2Old || '',
+        zone2_new: z2New || '',
+        zone2_diff: z2Old > 0 && z2New > 0 ? z2New - z2Old : 0,
+      };
+      return { ...prev, items: nextItems };
+    });
+  };
+
+  // Thêm 1 mặt hàng mới từ Danh mục VTHH vào bảng giá
+  const handleAddFuelRow = () => {
+    const usedCodes = new Set((formData.items || []).map((it) => String(it.item_code || '').toUpperCase()));
+    const nextOpt = fuelCatalogOptions.find((c) => !usedCodes.has(c.item_code));
+    if (!nextOpt) {
+      showError('Tất cả mặt hàng xăng dầu trong Danh mục VTHH đã có trong bảng giá.');
+      return;
+    }
+    const { z1Old, z2Old } = resolveOldPriceForCode(nextOpt.item_code);
+    setFormData((prev) => ({
+      ...prev,
+      items: [
+        ...(prev.items || []),
+        {
+          fuel_category_id: nextOpt.id || null,
+          item_code: nextOpt.item_code,
+          item_name: nextOpt.item_name,
+          zone1_old: z1Old || '',
+          zone1_new: z1Old || '',
+          zone1_diff: 0,
+          zone2_old: z2Old || '',
+          zone2_new: z2Old || '',
+          zone2_diff: 0,
+        },
+      ],
+    }));
+  };
+
+  // Gỡ 1 mặt hàng khỏi bảng giá (VD: không bán Xăng E5)
+  const handleRemoveFuelRow = (index) => {
+    setFormData((prev) => {
+      if (!Array.isArray(prev.items) || prev.items.length <= 1) return prev;
+      return {
+        ...prev,
+        items: prev.items.filter((_, idx) => idx !== index),
+      };
+    });
+  };
+
   // Cập nhật giá mới và tính diff tự động
   const handleItemPriceChange = (index, field, value) => {
     const num = Number(value.replace(/[^0-9]/g, '') || 0);
@@ -515,22 +670,19 @@ export default function PriceUpdates() {
     };
   };
 
-  // NẠP TỰ ĐỘNG 1: Upload file ảnh/PDF đầu mối (AI OCR qua ai-market-proxy)
-  const handleFileUpload = async (e) => {
-    const file = e.target.files?.[0];
+  // NẠP TỰ ĐỘNG 1: Xử lý tệp ảnh/PDF (dùng chung cho nút Tải ảnh/PDF và Dán ảnh Ctrl+V)
+  const processNoticeFile = async (file) => {
     if (!file || isSubmitting) return;
 
     const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
     const isImage = file.type.startsWith('image/');
 
     if (!isPdf && !isImage) {
-      if (e.target) e.target.value = '';
       showError('Định dạng tệp chưa hỗ trợ. Vui lòng chọn ảnh (JPG, PNG, WEBP) hoặc file PDF công văn.');
       return;
     }
 
     if (isPdf && file.size > MAX_PRICE_PDF_BYTES) {
-      if (e.target) e.target.value = '';
       showError(
         `Tệp PDF quá lớn (${(file.size / (1024 * 1024)).toFixed(1)} MB). Vui lòng chọn PDF tối đa 8 MB hoặc chụp ảnh bảng giá.`
       );
@@ -554,6 +706,10 @@ export default function PriceUpdates() {
         action: 'PARSE_PRICE_NOTICE',
         fileBase64: dataUrl,
         mimeType,
+        catalogItems: fuelCatalogOptions.map((c) => ({
+          item_code: c.item_code,
+          item_name: c.item_name,
+        })),
       });
 
       if (!res.ok || !res.data) {
@@ -583,9 +739,46 @@ export default function PriceUpdates() {
     } finally {
       setIsSubmitting(false);
       setLoadingAction('');
-      if (e.target) e.target.value = '';
     }
   };
+
+  const handleFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (e.target) e.target.value = '';
+    if (!file) return;
+    await processNoticeFile(file);
+  };
+
+  // Hỗ trợ dán ảnh công văn / bảng giá trực tiếp bằng Ctrl+V trên trang Điều hành giá
+  const processNoticeFileRef = useRef(processNoticeFile);
+  processNoticeFileRef.current = processNoticeFile;
+
+  useEffect(() => {
+    if (!canPublish) return undefined;
+    const onPasteImage = (event) => {
+      if (showPasteModal || voidModalAdj || ackModalStation) return;
+      const items = event.clipboardData?.items;
+      if (!items || items.length === 0) return;
+      for (let i = 0; i < items.length; i += 1) {
+        const it = items[i];
+        if (it.kind === 'file' && String(it.type || '').startsWith('image/')) {
+          const blob = it.getAsFile();
+          if (blob) {
+            event.preventDefault();
+            const ext = blob.type === 'image/png' ? 'png' : 'jpg';
+            const pastedFile =
+              typeof File !== 'undefined'
+                ? new File([blob], `bang_gia_dan_${Date.now()}.${ext}`, { type: blob.type || 'image/png' })
+                : blob;
+            processNoticeFileRef.current(pastedFile);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPasteImage);
+    return () => window.removeEventListener('paste', onPasteImage);
+  }, [canPublish, showPasteModal, voidModalAdj, ackModalStation]);
 
   // NẠP TỰ ĐỘNG 2: Kéo giá trực tuyến 1 chạm (ai-market-proxy FETCH_RETAIL_PRICES)
   const handleOnlineSync = async () => {
@@ -631,23 +824,16 @@ export default function PriceUpdates() {
   const handleApplyPastedText = async () => {
     if (!pasteRawText.trim() || isSubmitting) return;
 
-    const parsedOffline = parsePastedPriceText(pasteRawText);
-    const offlineItemCount = parsedOffline ? Object.keys(parsedOffline.prices || {}).length : 0;
+    const parsedOffline = parsePastedPriceText(pasteRawText, fuelCatalogOptions);
+    const offlineItems = Array.isArray(parsedOffline?.items) ? parsedOffline.items : [];
 
-    if (parsedOffline && offlineItemCount >= 2) {
-      const mappedItems = [
-        parsedOffline.prices.RON95 ? { item_code: 'RON95-E10-M3', region1: parsedOffline.prices.RON95 } : null,
-        parsedOffline.prices.RON92 ? { item_code: 'RON92-E5-M2', region1: parsedOffline.prices.RON92 } : null,
-        parsedOffline.prices.DO005S ? { item_code: 'DO-005S-M2', region1: parsedOffline.prices.DO005S } : null,
-        parsedOffline.prices.DO0001S ? { item_code: 'DO-0001S-M5', region1: parsedOffline.prices.DO0001S } : null,
-      ].filter(Boolean);
-
+    if (parsedOffline && offlineItems.length >= 2) {
       applyParsedDataToForm(
         {
           dispatchNumber: parsedOffline.bct_dispatch_no,
           effectiveTime: parsedOffline.effective_time,
           effectiveDate: parsedOffline.effective_date,
-          items: mappedItems,
+          items: offlineItems,
         },
         'TEXT_PARSE'
       );
@@ -671,6 +857,10 @@ export default function PriceUpdates() {
       const res = await invokeAiMarketProxy({
         action: 'PARSE_PRICE_NOTICE',
         rawText: pasteRawText,
+        catalogItems: fuelCatalogOptions.map((c) => ({
+          item_code: c.item_code,
+          item_name: c.item_name,
+        })),
       });
       if (!res.ok || !res.data) {
         const msg = res.error || 'Không thể nhận diện nội dung tin nhắn Zalo. Vui lòng kiểm tra lại định dạng.';
@@ -704,52 +894,95 @@ export default function PriceUpdates() {
   };
 
   const applyParsedDataToForm = (data, method) => {
+    const incomingList = (Array.isArray(data?.items) ? data.items : [])
+      .map((x) => {
+        const canonical = mapCanonicalFuelCodeFromSchema(x);
+        const z1New = Number(x?.region1 ?? x?.zone1_new ?? 0);
+        if (!canonical || z1New <= 0) return null;
+        return { ...x, _canonicalCode: canonical, _z1New: z1New };
+      })
+      .filter(Boolean);
+
+    const buildFilledRow = (orig, found) => {
+      const z1New = found._z1New;
+      const { z1Old: ctxZ1Old, z2Old: ctxZ2Old } = resolveOldPriceForCode(orig.item_code);
+      const explicitOldZ1 = Number(found.oldRegion1 ?? found.zone1_old ?? 0);
+      const explicitDeltaZ1 =
+        found.deltaRegion1 !== null && found.deltaRegion1 !== undefined
+          ? Number(found.deltaRegion1)
+          : found.zone1_diff !== null && found.zone1_diff !== undefined
+            ? Number(found.zone1_diff)
+            : null;
+
+      let z1Old = Number(orig.zone1_old || 0) || ctxZ1Old || explicitOldZ1;
+      if (!z1Old && explicitDeltaZ1 !== null && Number.isFinite(explicitDeltaZ1)) {
+        z1Old = z1New - explicitDeltaZ1;
+      }
+      if (!z1Old) z1Old = z1New;
+
+      const explicitNewZ2 = Number(found.region2 ?? found.zone2_new ?? 0);
+      const z2New = explicitNewZ2 > 0 ? explicitNewZ2 : computeZone2FromZone1(z1New);
+      const explicitOldZ2 = Number(found.zone2_old ?? 0);
+      const z2Old = Number(orig.zone2_old || 0) || ctxZ2Old || explicitOldZ2 || computeZone2FromZone1(z1Old);
+
+      const z1Diff = z1Old > 0 ? z1New - z1Old : explicitDeltaZ1 || 0;
+      const z2Diff = z2Old > 0 ? z2New - z2Old : computeZone2FromZone1(z1New) - computeZone2FromZone1(z1Old);
+
+      return {
+        ...orig,
+        zone1_old: z1Old,
+        zone1_new: z1New,
+        zone1_diff: z1Diff,
+        zone2_old: z2Old,
+        zone2_new: z2New,
+        zone2_diff: z2Diff,
+        zone2_new_custom: explicitNewZ2 > 0,
+      };
+    };
+
     setFormData((prev) => {
-      const nextItems = prev.items.map((orig) => {
-        const found = (data.items || []).find((x) => {
-          const canonical = mapCanonicalFuelCodeFromSchema(x);
-          return canonical === orig.item_code;
-        });
+      const matchedIncomingCodes = new Set();
 
+      // 1. Cập nhật các dòng đang có trong bảng theo đúng mã mặt hàng
+      const updatedExisting = (prev.items || []).map((orig) => {
+        const origCode = String(orig.item_code || '').trim().toUpperCase();
+        const found = incomingList.find((x) => x._canonicalCode === origCode);
         if (!found) return orig;
-
-        const z1New = Number(found.region1 ?? found.zone1_new ?? 0) || Number(orig.zone1_new || 0);
-        if (!z1New) return orig;
-
-        const { z1Old: ctxZ1Old, z2Old: ctxZ2Old } = resolveOldPriceForCode(orig.item_code);
-        const explicitOldZ1 = Number(found.oldRegion1 ?? found.zone1_old ?? 0);
-        const explicitDeltaZ1 =
-          found.deltaRegion1 !== null && found.deltaRegion1 !== undefined
-            ? Number(found.deltaRegion1)
-            : found.zone1_diff !== null && found.zone1_diff !== undefined
-              ? Number(found.zone1_diff)
-              : null;
-
-        let z1Old = Number(orig.zone1_old || 0) || ctxZ1Old || explicitOldZ1;
-        if (!z1Old && explicitDeltaZ1 !== null && Number.isFinite(explicitDeltaZ1)) {
-          z1Old = z1New - explicitDeltaZ1;
-        }
-        if (!z1Old) z1Old = z1New;
-
-        const explicitNewZ2 = Number(found.region2 ?? found.zone2_new ?? 0);
-        const z2New = explicitNewZ2 > 0 ? explicitNewZ2 : computeZone2FromZone1(z1New);
-        const explicitOldZ2 = Number(found.zone2_old ?? 0);
-        const z2Old = Number(orig.zone2_old || 0) || ctxZ2Old || explicitOldZ2 || computeZone2FromZone1(z1Old);
-
-        const z1Diff = z1Old > 0 ? z1New - z1Old : (explicitDeltaZ1 || 0);
-        const z2Diff = z2Old > 0 ? z2New - z2Old : computeZone2FromZone1(z1New) - computeZone2FromZone1(z1Old);
-
-        return {
-          ...orig,
-          zone1_old: z1Old,
-          zone1_new: z1New,
-          zone1_diff: z1Diff,
-          zone2_old: z2Old,
-          zone2_new: z2New,
-          zone2_diff: z2Diff,
-          zone2_new_custom: explicitNewZ2 > 0,
-        };
+        matchedIncomingCodes.add(found._canonicalCode);
+        return buildFilledRow(orig, found);
       });
+
+      // 2. Nếu ảnh/văn bản có mặt hàng thuộc Danh mục VTHH (VD: Xăng E10, RON 95-III, RON 95-V) mà bảng chưa có -> tự thêm dòng
+      const appendedRows = [];
+      for (const found of incomingList) {
+        if (matchedIncomingCodes.has(found._canonicalCode)) continue;
+        const catOpt = fuelCatalogOptions.find((c) => c.item_code === found._canonicalCode);
+        if (!catOpt) continue;
+        const { z1Old, z2Old } = resolveOldPriceForCode(catOpt.item_code);
+        const baseRow = {
+          fuel_category_id: catOpt.id || null,
+          item_code: catOpt.item_code,
+          item_name: catOpt.item_name,
+          zone1_old: z1Old || '',
+          zone1_new: '',
+          zone1_diff: 0,
+          zone2_old: z2Old || '',
+          zone2_new: '',
+          zone2_diff: 0,
+        };
+        matchedIncomingCodes.add(found._canonicalCode);
+        appendedRows.push(buildFilledRow(baseRow, found));
+      }
+
+      // 3. Nếu ảnh/văn bản có thêm mặt hàng mới và hoàn toàn KHÔNG có Xăng E5 -> tự bỏ dòng E5 cũ chưa cập nhật
+      let finalItems = [...updatedExisting, ...appendedRows];
+      if (
+        appendedRows.length > 0 &&
+        !matchedIncomingCodes.has('RON92-E5-M2') &&
+        finalItems.length > 4
+      ) {
+        finalItems = finalItems.filter((it) => String(it.item_code || '').toUpperCase() !== 'RON92-E5-M2');
+      }
 
       const nextDispatchNo = data.dispatchNumber || data.bct_dispatch_no || prev.bct_dispatch_no;
       const nextEffDate = data.effectiveDate || data.effective_date || prev.effective_date || getTodayVN();
@@ -763,22 +996,14 @@ export default function PriceUpdates() {
         effective_time: nextEffTime,
         effective_date: nextEffDate,
         source_method: method,
-        items: nextItems,
+        items: finalItems,
       };
     });
   };
 
   function mapCanonicalFuelCodeFromSchema(x) {
     if (!x || typeof x !== 'object') return null;
-    if (
-      x.item_code === 'RON95-E10-M3' ||
-      x.item_code === 'RON92-E5-M2' ||
-      x.item_code === 'DO-005S-M2' ||
-      x.item_code === 'DO-0001S-M5'
-    ) {
-      return x.item_code;
-    }
-    return mapFuelCodeFromText(x.item_code, x.item_name);
+    return mapFuelCodeFromText(x.item_code || x.code, x.item_name || x.name, fuelCatalogOptions);
   }
 
   // MỞ TỆP CÔNG VĂN GỐC / ẢNH CỘT BƠM QUA SIGNED URL (PRIVATE STORAGE)
@@ -1223,7 +1448,12 @@ Trân trọng thông báo.`;
             <span className="w-7 h-7 rounded-[var(--radius-md)] bg-[var(--teal-soft)] text-[var(--teal)] flex items-center justify-center shrink-0">
               <i className="ph ph-lightning text-[16px]" aria-hidden="true" />
             </span>
-            <h2 className="erp-card-title">Nạp giá nhanh</h2>
+            <div>
+              <h2 className="erp-card-title">Nạp giá nhanh</h2>
+              <p className="text-[11px] text-[var(--mute)]">
+                Tải ảnh/PDF công văn hoặc dán ảnh trực tiếp (<span className="erp-mono font-semibold">Ctrl+V</span>) — tự khớp theo Danh mục VTHH
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1988,27 +2218,44 @@ Trân trọng thông báo.`;
           </div>
 
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[13px] font-semibold text-[var(--ink)]">
                 Bảng giá bán lẻ song song Vùng 1 & Vùng 2 (tự động tính tăng/giảm)
               </span>
-              {isAutoFilled && (
-                <Badge tone="ok" variant="soft" icon="ph-check-circle">
-                  Đã bóc tách tự động — kiểm tra trước khi ban hành
-                </Badge>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {isAutoFilled && (
+                  <Badge tone="ok" variant="soft" icon="ph-check-circle">
+                    Đã bóc tách tự động — kiểm tra trước khi ban hành
+                  </Badge>
+                )}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  icon="ph-plus"
+                  disabled={formData.items.length >= fuelCatalogOptions.length}
+                  onClick={handleAddFuelRow}
+                >
+                  Thêm mặt hàng VTHH
+                </Button>
+              </div>
             </div>
 
             <DataTableShell>
               <table className="erp-table">
                 <thead>
                   <tr>
-                    <th rowSpan={2} className="border-r border-[var(--line)]">Mặt hàng</th>
+                    <th rowSpan={2} className="border-r border-[var(--line)] min-w-[230px]">
+                      Mặt hàng (Danh mục VTHH)
+                    </th>
                     <th colSpan={3} className="text-center border-r border-[var(--line)]">
                       Vùng 1 (TP. Hồ Chí Minh)
                     </th>
-                    <th colSpan={3} className="text-center">
+                    <th colSpan={3} className="text-center border-r border-[var(--line)]">
                       Vùng 2 (Địa bàn xa +2%)
+                    </th>
+                    <th rowSpan={2} className="w-[46px] text-center">
+                      Xóa
                     </th>
                   </tr>
                   <tr>
@@ -2017,77 +2264,119 @@ Trân trọng thông báo.`;
                     <th className="num border-r border-[var(--line)]">Tăng/Giảm</th>
                     <th className="num">Giá cũ</th>
                     <th className="num">Giá mới *</th>
-                    <th className="num">Tăng/Giảm</th>
+                    <th className="num border-r border-[var(--line)]">Tăng/Giảm</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {formData.items.map((it, idx) => (
-                    <tr key={it.item_code}>
-                      <td className="font-semibold text-[var(--ink)] border-r border-[var(--line)]">
-                        {it.item_name}
-                      </td>
-                      <td>
-                        <input
-                          type="text"
-                          value={formatVND(it.zone1_old)}
-                          onChange={(e) => handleItemPriceChange(idx, 'zone1_old', e.target.value)}
-                          className="erp-input erp-mono w-full text-right tabular-nums"
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="text"
-                          required
-                          value={formatVND(it.zone1_new)}
-                          onChange={(e) => handleItemPriceChange(idx, 'zone1_new', e.target.value)}
-                          className={`erp-input erp-mono w-full text-right font-semibold tabular-nums ${
-                            isAutoFilled ? 'border-[var(--ok)]' : ''
+                  {formData.items.map((it, idx) => {
+                    const currentCode = String(it.item_code || '').trim().toUpperCase();
+                    const usedByOtherRows = new Set(
+                      formData.items
+                        .filter((_, i) => i !== idx)
+                        .map((row) => String(row.item_code || '').trim().toUpperCase())
+                    );
+                    const hasInCatalog = fuelCatalogOptions.some((c) => c.item_code === currentCode);
+                    return (
+                      <tr key={`${currentCode}-${idx}`}>
+                        <td className="border-r border-[var(--line)]">
+                          <select
+                            value={currentCode}
+                            onChange={(e) => handleSelectRowFuelCode(idx, e.target.value)}
+                            className="erp-input w-full font-semibold text-[var(--ink)] text-[13px]"
+                          >
+                            {!hasInCatalog && currentCode && (
+                              <option value={currentCode}>
+                                {it.item_name || currentCode} ({currentCode})
+                              </option>
+                            )}
+                            {fuelCatalogOptions.map((opt) => (
+                              <option
+                                key={opt.item_code}
+                                value={opt.item_code}
+                                disabled={usedByOtherRows.has(opt.item_code)}
+                              >
+                                {opt.item_name}
+                              </option>
+                            ))}
+                          </select>
+                          <div className="text-[11px] text-[var(--mute)] erp-mono mt-0.5 pl-0.5">
+                            Mã: {currentCode}
+                          </div>
+                        </td>
+                        <td>
+                          <input
+                            type="text"
+                            value={formatVND(it.zone1_old)}
+                            onChange={(e) => handleItemPriceChange(idx, 'zone1_old', e.target.value)}
+                            className="erp-input erp-mono w-full text-right tabular-nums"
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="text"
+                            required
+                            value={formatVND(it.zone1_new)}
+                            onChange={(e) => handleItemPriceChange(idx, 'zone1_new', e.target.value)}
+                            className={`erp-input erp-mono w-full text-right font-semibold tabular-nums ${
+                              isAutoFilled ? 'border-[var(--ok)]' : ''
+                            }`}
+                          />
+                        </td>
+                        <td
+                          className={`num font-semibold border-r border-[var(--line)] ${
+                            it.zone1_diff < 0
+                              ? 'text-[var(--ok)]'
+                              : it.zone1_diff > 0
+                              ? 'text-[var(--flame)]'
+                              : 'text-[var(--mute)]'
                           }`}
-                        />
-                      </td>
-                      <td
-                        className={`num font-semibold border-r border-[var(--line)] ${
-                          it.zone1_diff < 0
-                            ? 'text-[var(--ok)]'
-                            : it.zone1_diff > 0
-                            ? 'text-[var(--flame)]'
-                            : 'text-[var(--mute)]'
-                        }`}
-                      >
-                        {formatDiff(it.zone1_diff)}
-                      </td>
-                      <td>
-                        <input
-                          type="text"
-                          value={formatVND(it.zone2_old)}
-                          onChange={(e) => handleItemPriceChange(idx, 'zone2_old', e.target.value)}
-                          className="erp-input erp-mono w-full text-right tabular-nums"
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="text"
-                          required
-                          value={formatVND(it.zone2_new)}
-                          onChange={(e) => handleItemPriceChange(idx, 'zone2_new', e.target.value)}
-                          className={`erp-input erp-mono w-full text-right font-semibold tabular-nums ${
-                            isAutoFilled ? 'border-[var(--ok)]' : ''
+                        >
+                          {formatDiff(it.zone1_diff)}
+                        </td>
+                        <td>
+                          <input
+                            type="text"
+                            value={formatVND(it.zone2_old)}
+                            onChange={(e) => handleItemPriceChange(idx, 'zone2_old', e.target.value)}
+                            className="erp-input erp-mono w-full text-right tabular-nums"
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="text"
+                            required
+                            value={formatVND(it.zone2_new)}
+                            onChange={(e) => handleItemPriceChange(idx, 'zone2_new', e.target.value)}
+                            className={`erp-input erp-mono w-full text-right font-semibold tabular-nums ${
+                              isAutoFilled ? 'border-[var(--ok)]' : ''
+                            }`}
+                          />
+                        </td>
+                        <td
+                          className={`num font-semibold border-r border-[var(--line)] ${
+                            it.zone2_diff < 0
+                              ? 'text-[var(--ok)]'
+                              : it.zone2_diff > 0
+                              ? 'text-[var(--flame)]'
+                              : 'text-[var(--mute)]'
                           }`}
-                        />
-                      </td>
-                      <td
-                        className={`num font-semibold ${
-                          it.zone2_diff < 0
-                            ? 'text-[var(--ok)]'
-                            : it.zone2_diff > 0
-                            ? 'text-[var(--flame)]'
-                            : 'text-[var(--mute)]'
-                        }`}
-                      >
-                        {formatDiff(it.zone2_diff)}
-                      </td>
-                    </tr>
-                  ))}
+                        >
+                          {formatDiff(it.zone2_diff)}
+                        </td>
+                        <td className="text-center">
+                          <button
+                            type="button"
+                            disabled={formData.items.length <= 1}
+                            onClick={() => handleRemoveFuelRow(idx)}
+                            title="Gỡ mặt hàng này khỏi bảng giá"
+                            className="w-7 h-7 rounded-[var(--radius-sm)] text-[var(--mute)] hover:text-[var(--flame)] hover:bg-[var(--flame-soft)] disabled:opacity-30 disabled:pointer-events-none inline-flex items-center justify-center transition-colors cursor-pointer"
+                          >
+                            <i className="ph ph-trash text-[15px]" aria-hidden="true" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </DataTableShell>
