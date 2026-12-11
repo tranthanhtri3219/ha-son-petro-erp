@@ -4,6 +4,9 @@ import { useData } from '../contexts/DataContext';
 import ErpProcessHub from '../components/ErpProcessHub';
 import CurrencyInput from '../components/CurrencyInput';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
+import FuelProcurementTab from '../components/FuelProcurementTab';
+import ProcurementPrintModal from '../components/ProcurementPrintTemplates';
+import { createPaymentRequestLinkedRemote } from '../services/fuelProcurementService';
 import { getTodayVN, formatDateVN } from '../utils/vnDate';
 import { computePartnerBalances, getMonthDateRange } from '../utils/periodBalanceEngine';
 import { normalizeInvoiceLineItems, buildInvoiceItemSummary } from '../utils/invoiceItemNormalizer';
@@ -34,6 +37,7 @@ export default function PurchasingHub({ setActiveTab }) {
     systemConfig,
     createCashOrBankVoucher,
     addManualVoucherBatch,
+    refreshStationOperations,
   } = useData();
 
   const isAuthorized = roleCode === 'DIRECTOR' || roleCode === 'ACCOUNTANT';
@@ -61,6 +65,83 @@ export default function PurchasingHub({ setActiveTab }) {
 
   // Modal in A4 dùng chung (UNC, PC, PNK, NVK, BBDCCN)
   const [previewDoc, setPreviewDoc] = useState(null);
+
+  // Chọn nhiều hóa đơn đầu vào (331) để tạo 1 Đề nghị thanh toán (ĐNTT)
+  const [selectedInvKeys, setSelectedInvKeys] = useState([]);
+  const [dnttPrintRecord, setDnttPrintRecord] = useState(null);
+  const [isCreatingInvDntt, setIsCreatingInvDntt] = useState(false);
+
+  const handleCreateDnttFromInvoices = async () => {
+    const picked = filteredPurchaseRows.filter((r) => selectedInvKeys.includes(r.rowKey));
+    if (picked.length === 0 || isCreatingInvDntt) return;
+
+    const firstSupplier = String(picked[0].seller_name || '').trim();
+    const mixedSuppliers = picked.some(
+      (r) => String(r.seller_name || '').trim().toUpperCase() !== firstSupplier.toUpperCase()
+    );
+    if (mixedSuppliers) {
+      showToast('Vui lòng chỉ chọn các hóa đơn của cùng 1 Nhà cung cấp để lập chung 1 Đề nghị thanh toán.', 'error');
+      return;
+    }
+
+    const totalAmt = picked.reduce(
+      (s, r) => s + Math.round(Number(r.remaining_debt > 0 ? r.remaining_debt : r.total_amount || 0)),
+      0
+    );
+    if (totalAmt <= 0) {
+      showToast('Tổng số tiền thanh toán của các hóa đơn đã chọn phải > 0 đ.', 'error');
+      return;
+    }
+
+    const partnerRec = (partners || []).find(
+      (p) =>
+        (picked[0].seller_tax_code && String(p.tax_code || '').trim() === String(picked[0].seller_tax_code).trim()) ||
+        String(p.partner_name || p.name || '').trim().toUpperCase() === firstSupplier.toUpperCase()
+    );
+
+    const invNosText = picked.map((r) => r.invoice_no).join(', ');
+    setIsCreatingInvDntt(true);
+    try {
+      const res = await createPaymentRequestLinkedRemote({
+        companyId: userProfile?.company_id || null,
+        stationId: null,
+        partnerId: partnerRec?.id || null,
+        title: `Thanh toán ${picked.length} hóa đơn mua vào (${invNosText}) — ${firstSupplier}`,
+        beneficiaryInfo: firstSupplier,
+        beneficiaryBankAccount: partnerRec?.bank_account_no || partnerRec?.bank_account || '',
+        beneficiaryBankName: partnerRec?.bank_name || '',
+        reason: `Đề nghị thanh toán công nợ hóa đơn GTGT đầu vào số: ${invNosText} cho ${firstSupplier}`,
+        amount: totalAmt,
+        dueDate: getTodayVN(),
+        paymentMethod: totalAmt >= nonCashThreshold ? 'BANK_TRANSFER' : 'CASH',
+        linkedInvoiceIds: picked.map((r) => ({
+          id: r.purchase_invoice_id || r.rowKey,
+          invoice_no: r.invoice_no,
+          invoice_date: r.invoice_date,
+          amount: Math.round(Number(r.remaining_debt > 0 ? r.remaining_debt : r.total_amount || 0)),
+        })),
+        paymentLineItems: picked.map((r) => ({
+          label: `HĐ số ${r.invoice_no} (${formatDateVN(r.invoice_date)}) — ${r.item_desc}`,
+          meta: `TK ${r.target_account || '331'}`,
+          amount: Math.round(Number(r.remaining_debt > 0 ? r.remaining_debt : r.total_amount || 0)),
+        })),
+        user: userProfile,
+      });
+
+      if (res.error || !res.data) {
+        showToast(`Không thể tạo Đề nghị thanh toán: ${res.error || 'Lỗi không xác định'}`, 'error');
+        return;
+      }
+      setSelectedInvKeys([]);
+      if (typeof refreshStationOperations === 'function') {
+        await refreshStationOperations({ silent: true });
+      }
+      showToast(`Đã tạo Đề nghị thanh toán ${res.data.request_code} cho ${picked.length} hóa đơn và đẩy sang Đề nghị Chi.`);
+      setDnttPrintRecord(res.data);
+    } finally {
+      setIsCreatingInvDntt(false);
+    }
+  };
 
   const suppliers = useMemo(
     () => (partners || []).filter((p) => p.partner_type === 'SUPPLIER' || p.partner_type === 'BOTH' || p.is_supplier),
@@ -645,63 +726,7 @@ export default function PurchasingHub({ setActiveTab }) {
         bottomShortcuts={bottomShortcuts}
       >
         {hubTab === 'orders' && (
-          <DataTableShell
-            title="Đơn mua hàng & Lô nhập bồn xăng dầu"
-            right={
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setActiveTab?.('pricing_analytics')}
-              >
-                <span>Mở Canh giá đầu mối</span>
-                <i className="ph ph-arrow-right text-xs"></i>
-              </Button>
-            }
-          >
-            <div className="px-4 py-2 border-b border-[var(--line)] bg-[var(--surface-muted)] text-[11px] text-[var(--ink-2)]">
-              Tổng hợp lô nhập kho 1561 từ Canh giá đầu mối & phân bổ về các trạm
-            </div>
-            <div className="overflow-x-auto">
-              <table className="erp-table w-full text-left border-collapse">
-                <thead>
-                  <tr>
-                    <th className="py-2 px-3">Ngày nhập</th>
-                    <th className="py-2 px-3">Mã lô / HĐ</th>
-                    <th className="py-2 px-3">Trạm / Kho</th>
-                    <th className="py-2 px-3">Nhà cung cấp</th>
-                    <th className="py-2 px-3">Mặt hàng</th>
-                    <th className="py-2 px-3 text-right">Số lượng (Lít)</th>
-                    <th className="py-2 px-3 text-right">Thành tiền (VNĐ)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...(inventoryBatches || []), ...(tankDeliveries || [])].slice(0, 30).map((b, idx) => (
-                    <tr key={b.id || idx}>
-                      <td className="py-2.5 px-3 erp-mono tabular-nums text-[var(--ink-2)]">{formatDateVN(b.import_date || b.invoice_date)}</td>
-                      <td className="py-2.5 px-3 erp-mono font-semibold text-[var(--ink)]">{b.batch_code || b.invoice_no || `LOT-${idx + 1}`}</td>
-                      <td className="py-2.5 px-3 erp-mono text-[var(--ink-2)]">{b.station_code || (b.station_id ? `HSP-CH0${b.station_id}` : 'VP')}</td>
-                      <td className="py-2.5 px-3 font-medium text-[var(--ink)]">{b.supplier_name || 'Đầu mối xăng dầu'}</td>
-                      <td className="py-2.5 px-3 text-[var(--ink-2)]">{b.fuel_name || b.fuel_type || b.item_code}</td>
-                      <td className="py-2.5 px-3 text-right erp-mono tabular-nums">{formatVND(b.volume_liters || b.liters)}</td>
-                      <td className="py-2.5 px-3 text-right erp-mono font-semibold text-[var(--ink)] tabular-nums">{formatVND(b.total_cost_amount || b.amount)} ₫</td>
-                    </tr>
-                  ))}
-                  {inventoryBatches.length === 0 && tankDeliveries.length === 0 && (
-                    <tr>
-                      <td colSpan={7}>
-                        <EmptyState
-                          icon="ph-truck"
-                          title="Chưa có lô nhập hàng nào"
-                          description="Chưa phát sinh lô nhập hàng hoặc giao nhận xe bồn trong dữ liệu hiện tại."
-                        />
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </DataTableShell>
+          <FuelProcurementTab onOpenRequestsTab={() => setActiveTab?.('requests')} />
         )}
 
         {hubTab === 'xml_invoices' && (
@@ -728,7 +753,19 @@ export default function PurchasingHub({ setActiveTab }) {
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-2 w-full sm:w-auto">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                {selectedInvKeys.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    icon="ph-receipt"
+                    disabled={isCreatingInvDntt}
+                    onClick={handleCreateDnttFromInvoices}
+                  >
+                    {isCreatingInvDntt ? 'Đang tạo ĐNTT...' : `Tạo Đề nghị thanh toán (${selectedInvKeys.length} HĐ)`}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="secondary"
@@ -760,6 +797,19 @@ export default function PurchasingHub({ setActiveTab }) {
               <table className="erp-table w-full text-left border-collapse">
                 <thead>
                   <tr>
+                    <th className="py-2 px-3 w-9 text-center">
+                      <input
+                        type="checkbox"
+                        className="w-3.5 h-3.5 rounded accent-teal-700 cursor-pointer"
+                        checked={
+                          filteredPurchaseRows.length > 0 &&
+                          filteredPurchaseRows.every((r) => selectedInvKeys.includes(r.rowKey))
+                        }
+                        onChange={(e) =>
+                          setSelectedInvKeys(e.target.checked ? filteredPurchaseRows.map((r) => r.rowKey) : [])
+                        }
+                      />
+                    </th>
                     <th className="py-2 px-3">Ngày HĐ</th>
                     <th className="py-2 px-3">Số HĐ</th>
                     <th className="py-2 px-3">Nhà cung cấp</th>
@@ -772,6 +822,18 @@ export default function PurchasingHub({ setActiveTab }) {
                 <tbody>
                   {filteredPurchaseRows.map((r) => (
                     <tr key={r.rowKey}>
+                      <td className="py-2.5 px-3 text-center">
+                        <input
+                          type="checkbox"
+                          className="w-3.5 h-3.5 rounded accent-teal-700 cursor-pointer"
+                          checked={selectedInvKeys.includes(r.rowKey)}
+                          onChange={(e) =>
+                            setSelectedInvKeys((prev) =>
+                              e.target.checked ? [...prev, r.rowKey] : prev.filter((k) => k !== r.rowKey)
+                            )
+                          }
+                        />
+                      </td>
                       <td className="py-2.5 px-3 erp-mono whitespace-nowrap text-[var(--ink-2)] tabular-nums">{formatDateVN(r.invoice_date)}</td>
                       <td className="py-2.5 px-3 erp-mono font-semibold text-[var(--ink)]">{r.invoice_no}</td>
                       <td className="py-2.5 px-3">
@@ -1231,6 +1293,14 @@ export default function PurchasingHub({ setActiveTab }) {
           onClose={() => setPreviewDoc(null)}
           voucherNo={previewDoc.voucherNo}
           voucherData={previewDoc.voucherData}
+        />
+      )}
+      {dnttPrintRecord && (
+        <ProcurementPrintModal
+          docType="PAYMENT_REQUEST"
+          record={dnttPrintRecord}
+          companyLegal={systemConfig?.companyLegal}
+          onClose={() => setDnttPrintRecord(null)}
         />
       )}
     </div>

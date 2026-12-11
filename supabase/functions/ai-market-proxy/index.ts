@@ -1099,6 +1099,154 @@ serve(async (req: Request) => {
       });
     }
 
+    // Nhánh 1B-2: Bóc tách Ảnh / Tin Zalo Bảng Chiết khấu Đầu mối Petrolimex (PARSE_DISCOUNT_NOTICE)
+    if (action === "PARSE_DISCOUNT_NOTICE") {
+      const rawFileBase64 = typeof body?.fileBase64 === "string" ? body.fileBase64.trim() : imageBase64;
+      const rawDiscountText = typeof body?.rawText === "string" ? body.rawText.trim() : "";
+
+      if (!rawFileBase64 && !rawDiscountText) {
+        return jsonResponse(400, {
+          ok: false,
+          error: "VALIDATION_ERROR: Vui lòng cung cấp ảnh bảng chiết khấu hoặc nội dung tin nhắn Zalo để phân tích.",
+          upstreamStatus: 400,
+        });
+      }
+      if (!geminiApiKey) {
+        return jsonResponse(503, {
+          ok: false,
+          error: "AI_SERVICE_UNCONFIGURED: Máy chủ Supabase chưa cấu hình secret GEMINI_API_KEY.",
+          upstreamStatus: 503,
+        });
+      }
+
+      const catalogItems = Array.isArray(body?.catalogItems) ? body.catalogItems : undefined;
+      const catalogLines = (catalogItems || CANONICAL_FUEL_ITEMS)
+        .filter((c) => c && c.item_code)
+        .slice(0, 20)
+        .map((c) => `- "${String(c.item_code).trim()}": ${String(c.item_name || c.item_code).trim()}`);
+
+      const discountPrompt = `Đọc bảng báo giá chiết khấu (CK) xăng dầu đầu mối (VD: Petrolimex Sài Gòn - Kho Nhà Bè) từ ảnh hoặc tin nhắn Zalo, trả về JSON thuần (không markdown):
+{"effectiveDate":"YYYY-MM-DD","depotName":"Kho Petrolimex NB","supplierName":"CÔNG TY TNHH MTV PETROLIMEX SÀI GÒN","items":[{"item_code":"DO-005S-M2","item_name":"Tên gốc","discount_per_liter":570,"net_unit_price":null}]}
+Ánh xạ đúng item_code theo danh mục hàng hóa hiện có (KHÔNG gộp E10 vào E5, phân biệt Mức 3 và Mức 5):
+${catalogLines.join("\n")}
+Quy tắc:
+- discount_per_liter là số nguyên đồng/lít (VD: 570, 470, 1.200 -> 1200). Nếu bảng ghi giá bán buôn/đơn giá sau CK (VD: 23.230) điền vào net_unit_price.
+- Nếu bảng có nhiều kho (Nhà Bè, Cát Lái, Vũng Tàu...) ưu tiên lấy cột Kho Nhà Bè (NB) trừ khi chỉ có 1 kho.
+${rawDiscountText ? `\nNỘI DUNG TIN NHẮN:\n${rawDiscountText}` : ""}`;
+
+      const parts: Array<Record<string, unknown>> = [{ text: prompt || discountPrompt }];
+      if (rawFileBase64) {
+        const parsedAttachment = parseBase64PriceNoticeInput(rawFileBase64, String(body?.mimeType || "image/jpeg"));
+        if (!parsedAttachment.ok) {
+          return jsonResponse(400, { ok: false, error: parsedAttachment.error, upstreamStatus: 400 });
+        }
+        parts.push({
+          inline_data: {
+            mime_type: parsedAttachment.mimeType,
+            data: parsedAttachment.data,
+          },
+        });
+      }
+
+      const discRes = await callGeminiWithFallback({
+        geminiApiKey,
+        requestedModel: body?.model,
+        optimizeOcrThinking: true,
+        perModelTimeoutMs: PER_MODEL_TIMEOUT_MS,
+        totalBudgetMs: TOTAL_TIMEOUT_BUDGET_MS,
+        buildRequestBody: (_modelName, thinkingConfig) => {
+          const generationConfig: Record<string, unknown> = {
+            responseMimeType: "application/json",
+            temperature: 0.1,
+            maxOutputTokens: 1536,
+          };
+          if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
+          return { contents: [{ parts }], generationConfig };
+        },
+      });
+
+      if (!discRes.ok || !discRes.json) {
+        const status = discRes.upstreamStatus || 502;
+        return jsonResponse(status >= 400 && status < 600 ? status : 502, {
+          ok: false,
+          error: sanitizeErrorText(discRes.error || "Không thể đọc bảng chiết khấu qua Gemini API."),
+          upstreamStatus: status,
+          durationMs: discRes.durationMs,
+        });
+      }
+
+      const candidates = discRes.json.candidates as Array<Record<string, unknown>> | undefined;
+      const content = candidates?.[0]?.content as Record<string, unknown> | undefined;
+      const partsList = content?.parts as Array<Record<string, unknown>> | undefined;
+      const cleaned = stripJsonCodeFences(String(partsList?.[0]?.text || ""));
+
+      let rawObj: Record<string, unknown> = {};
+      try {
+        rawObj = JSON.parse(cleaned || "{}");
+      } catch {
+        return jsonResponse(502, {
+          ok: false,
+          error: "AI_INVALID_JSON: Kết quả đọc bảng chiết khấu không đúng định dạng JSON.",
+          upstreamStatus: 502,
+          durationMs: discRes.durationMs,
+        });
+      }
+
+      const byCode = new Map<string, Record<string, unknown>>();
+      const rawList = Array.isArray(rawObj?.items) ? rawObj.items : [];
+      for (const entry of rawList) {
+        if (!entry || typeof entry !== "object") continue;
+        const rec = entry as Record<string, unknown>;
+        const code = mapCanonicalFuelCode(rec.item_code || rec.code, rec.item_name || rec.name, catalogItems);
+        if (!code || byCode.has(code)) continue;
+        const discRaw = parseVndInteger(rec.discount_per_liter ?? rec.discount ?? rec.ck);
+        const netRaw = parseRetailVndPrice(rec.net_unit_price ?? rec.unit_price ?? rec.price);
+        if ((discRaw === null || discRaw < 0 || discRaw > 10000) && netRaw === null) continue;
+        const catDef = Array.isArray(catalogItems)
+          ? catalogItems.find((c) => String(c?.item_code || "").trim().toUpperCase() === code)
+          : null;
+        const canonDef = CANONICAL_FUEL_ITEMS.find((c) => c.item_code === code);
+        byCode.set(code, {
+          item_code: code,
+          item_name: String(catDef?.item_name || canonDef?.item_name || rec.item_name || code).trim(),
+          discount_per_liter: discRaw !== null && discRaw >= 0 && discRaw <= 10000 ? discRaw : 0,
+          net_unit_price: netRaw,
+        });
+      }
+
+      const normalizedItems = Array.from(byCode.values());
+      if (normalizedItems.length === 0) {
+        return jsonResponse(422, {
+          ok: false,
+          error: "AI_NO_VALID_DISCOUNTS: Không tìm thấy mức chiết khấu hợp lệ trong ảnh/tin nhắn.",
+          upstreamStatus: 422,
+          durationMs: discRes.durationMs,
+        });
+      }
+
+      const rawDate = String(rawObj?.effectiveDate || rawObj?.effective_date || "").trim();
+      let effectiveDate = "";
+      if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) effectiveDate = rawDate;
+      else {
+        const dmy = rawDate.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+        if (dmy) effectiveDate = `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+      }
+
+      return jsonResponse(200, {
+        ok: true,
+        data: {
+          effectiveDate,
+          depotName: String(rawObj?.depotName || rawObj?.depot_name || "Kho Petrolimex NB").trim(),
+          supplierName: String(rawObj?.supplierName || rawObj?.supplier_name || "CÔNG TY TNHH MTV PETROLIMEX SÀI GÒN").trim(),
+          items: normalizedItems,
+        },
+        source: rawFileBase64 ? "AI_DISCOUNT_IMAGE" : "AI_DISCOUNT_TEXT",
+        model: discRes.model,
+        fallbackUsed: discRes.fallbackUsed,
+        durationMs: discRes.durationMs,
+      });
+    }
+
     // Nhánh 1C: Kéo giá bán lẻ trực tuyến Việt Nam (thay thế fuel-price-sync FETCH_ONLINE)
     if (action === "FETCH_RETAIL_PRICES") {
       const portalStartedAt = Date.now();

@@ -6,6 +6,7 @@ import DocStatusBadge from '../components/DocStatusBadge';
 import DocumentUnlockModal from '../components/DocumentUnlockModal';
 import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
+import ProcurementPrintModal from '../components/ProcurementPrintTemplates';
 import CurrencyInput from '../components/CurrencyInput';
 import PrivateAttachmentPreview from '../components/PrivateAttachmentPreview';
 import { Badge, Button } from '../components/ui/IndustrialUI';
@@ -78,6 +79,7 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [selectedRequest, setSelectedRequest] = useState(null);
+  const [dnttPrintRequest, setDnttPrintRequest] = useState(null);
   const [printVoucherRequest, setPrintVoucherRequest] = useState(null);
   const [printMau04TTRequest, setPrintMau04TTRequest] = useState(null);
   const [previewVoucherNo, setPreviewVoucherNo] = useState(null);
@@ -682,7 +684,20 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-right">
                         <div className="flex items-center justify-end gap-2">
-                          {req.status === 'APPROVED' && req.amount > 0 && (
+                          {req.request_type === 'PAYMENT' && req.amount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDnttPrintRequest(req);
+                                if (typeof markRequestPrinted === 'function') markRequestPrinted(req.id);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white text-slate-800 hover:bg-slate-50 border border-slate-200 transition-colors cursor-pointer"
+                              title="In Giấy Đề Nghị Thanh Toán (Mẫu riêng chuẩn công ty A4)"
+                            >
+                              <i className="ph ph-printer text-sm"></i> In ĐNTT
+                            </button>
+                          )}
+                          {req.request_type !== 'PAYMENT' && req.status === 'APPROVED' && req.amount > 0 && (
                             <button
                               onClick={() => setPrintVoucherRequest(req)}
                               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-gray-100 text-gray-700 hover:bg-[var(--teal-soft)] hover:text-[var(--teal)] border border-gray-200 transition-colors"
@@ -1956,6 +1971,14 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
           </div>
         );
       })()}
+      {dnttPrintRequest && (
+        <ProcurementPrintModal
+          docType="PAYMENT_REQUEST"
+          record={dnttPrintRequest}
+          companyLegal={systemConfig?.companyLegal}
+          onClose={() => setDnttPrintRequest(null)}
+        />
+      )}
     </div>
   );
 }

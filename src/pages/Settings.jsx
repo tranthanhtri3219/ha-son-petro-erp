@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useData } from '../contexts/DataContext';
 import { useAuth, LOCAL_DEV_PROFILES } from '../contexts/AuthContext';
+import { uploadDirectorSealAsset, getDirectorSealSignedUrl } from '../services/fuelProcurementService';
 import { STANDARD_TEST_DATASET_NOV_2026 } from '../utils/standardTestDataset';
 import { getLocalStorageUsage, cleanupOldTestImages } from '../utils/safeStorage';
 import CurrencyInput from '../components/CurrencyInput';
@@ -273,6 +274,48 @@ export default function Settings() {
   };
 
   const [uploadingBranding, setUploadingBranding] = useState(false);
+  const [uploadingSeal, setUploadingSeal] = useState(false);
+  const [sealPreviewUrl, setSealPreviewUrl] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    const p = configForm?.companyLegal?.directorSealPath || '';
+    if (!p) {
+      setSealPreviewUrl('');
+      return undefined;
+    }
+    getDirectorSealSignedUrl(p, 300).then((res) => {
+      if (!cancelled) setSealPreviewUrl(res?.signedUrl || '');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [configForm?.companyLegal?.directorSealPath]);
+
+  const handleDirectorSealUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (e.target) e.target.value = '';
+    if (!file) return;
+    setUploadingSeal(true);
+    try {
+      const res = await uploadDirectorSealAsset({ file, companyId: userProfile?.company_id });
+      if (res.error || !res.path) {
+        notifyUiError(res.error || 'Không thể tải ảnh con dấu/chữ ký lên Private Storage.');
+        return;
+      }
+      setConfigForm((prev) => ({
+        ...prev,
+        companyLegal: {
+          ...(prev?.companyLegal || {}),
+          directorSealPath: res.path,
+        },
+      }));
+      setSaveMessage('Đã tải ảnh Con dấu & Chữ ký Giám đốc lên kho bảo mật — bấm Lưu cấu hình để áp dụng.');
+      setTimeout(() => setSaveMessage(''), 5000);
+    } finally {
+      setUploadingSeal(false);
+    }
+  };
 
   const handleLogoUpload = async (e) => {
     const file = e.target.files?.[0];
@@ -2975,6 +3018,52 @@ export default function Settings() {
                               className="block text-[11px] text-red-600 hover:underline"
                             >
                               Gỡ favicon tùy chỉnh
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Con dấu & Chữ ký Giám đốc (Private Storage — dùng khi bật công tắc trên Đơn đặt hàng) */}
+                    <div className="md:col-span-2 bg-white p-3 rounded-lg border border-slate-200 space-y-1.5">
+                      <span className="font-semibold text-slate-700 block">
+                        Con dấu &amp; Chữ ký Giám đốc (Kho bảo mật Private Storage — dùng tùy chọn trên Đơn đặt hàng gửi Zalo)
+                      </span>
+                      <div className="flex flex-wrap items-center gap-3">
+                        {sealPreviewUrl ? (
+                          <img
+                            src={sealPreviewUrl}
+                            alt="Con dấu & Chữ ký Giám đốc"
+                            className="h-14 max-w-[180px] object-contain border border-slate-200 rounded p-1 bg-white"
+                          />
+                        ) : (
+                          <div className="h-12 px-3 bg-slate-50 rounded border border-dashed border-slate-300 flex items-center justify-center text-[11px] text-slate-400">
+                            Chưa tải ảnh dấu/chữ ký (khuyên dùng PNG nền trong suốt)
+                          </div>
+                        )}
+                        <div className="space-y-1">
+                          <label className="px-2.5 py-1 bg-[var(--teal-soft)] text-[var(--teal)] border border-[var(--teal)]/30 rounded cursor-pointer font-semibold inline-block">
+                            {uploadingSeal ? 'Đang tải lên kho bảo mật...' : 'Tải ảnh Con dấu + Chữ ký (.png)'}
+                            <input
+                              type="file"
+                              accept="image/png,image/webp,image/jpeg"
+                              onChange={handleDirectorSealUpload}
+                              disabled={uploadingSeal}
+                              className="hidden"
+                            />
+                          </label>
+                          {configForm?.companyLegal?.directorSealPath && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfigForm((prev) => ({
+                                  ...prev,
+                                  companyLegal: { ...(prev?.companyLegal || {}), directorSealPath: '' },
+                                }))
+                              }
+                              className="block text-[11px] text-red-600 hover:underline"
+                            >
+                              Gỡ ảnh con dấu &amp; chữ ký
                             </button>
                           )}
                         </div>
