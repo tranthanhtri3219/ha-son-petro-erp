@@ -13,12 +13,25 @@ const VOUCHER_TYPE_NAMES = {
   BC: { title: 'GIẤY BÁO CÓ NGÂN HÀNG', code: 'Mẫu số 01 - NH', legalRef: 'Chứng từ Giao dịch Ngân hàng' },
   BN: { title: 'ỦY NHIỆM CHI / GIẤY BÁO NỢ', code: 'Mẫu số 02 - NH (UNC)', legalRef: 'Chứng từ Thanh toán Không dùng Tiền mặt' },
   UNC: { title: 'ỦY NHIỆM CHI / GIẤY BÁO NỢ', code: 'Mẫu số 02 - NH (UNC)', legalRef: 'Chứng từ Thanh toán Không dùng Tiền mặt' },
+  HDM: { title: 'CHỨNG TỪ HẠCH TOÁN HÓA ĐƠN MUA VÀO', code: 'Mẫu số 01 - HĐM', legalRef: 'Thông tư số 99/2025/TT-BTC & NĐ 70/2025/NĐ-CP' },
+  HDB: { title: 'CHỨNG TỪ HẠCH TOÁN HÓA ĐƠN BÁN RA', code: 'Mẫu số 02 - HĐB', legalRef: 'Thông tư số 99/2025/TT-BTC & NĐ 70/2025/NĐ-CP' },
   KKQ: { title: 'BIÊN BẢN KIỂM KÊ QUỸ TIỀN MẶT', code: 'Mẫu số 08a - TT', legalRef: 'Thông tư số 99/2025/TT-BTC' },
   NK: { title: 'PHIẾU NHẬP KHO', code: 'Mẫu số 01 - VT', legalRef: 'Thông tư số 99/2025/TT-BTC' },
+  PNK: { title: 'PHIẾU NHẬP KHO', code: 'Mẫu số 01 - VT', legalRef: 'Thông tư số 99/2025/TT-BTC' },
   XK: { title: 'PHIẾU XUẤT KHO', code: 'Mẫu số 02 - VT', legalRef: 'Thông tư số 99/2025/TT-BTC' },
+  PXK: { title: 'PHIẾU XUẤT KHO', code: 'Mẫu số 02 - VT', legalRef: 'Thông tư số 99/2025/TT-BTC' },
+  BBKK: { title: 'BIÊN BẢN KIỂM KÊ HÀNG HÓA', code: 'Mẫu số 05 - VT', legalRef: 'Thông tư số 99/2025/TT-BTC' },
+  TU: { title: 'GIẤY ĐỀ NGHỊ TẠM ỨNG', code: 'Mẫu số 03 - TT', legalRef: 'Thông tư số 99/2025/TT-BTC' },
+  QTTU: { title: 'GIẤY THANH TOÁN TIỀN TẠM ỨNG', code: 'Mẫu số 04 - TT', legalRef: 'Thông tư số 99/2025/TT-BTC' },
+  DNTT: { title: 'GIẤY ĐỀ NGHỊ THANH TOÁN', code: 'Mẫu số 05 - TT', legalRef: 'Thông tư số 99/2025/TT-BTC' },
   NVK: { title: 'CHỨNG TỪ NGHIỆP VỤ KHÁC', code: 'Mẫu số 03 - NVK', legalRef: 'Thông tư số 99/2025/TT-BTC' },
+  PKT: { title: 'PHIẾU KẾ TOÁN', code: 'Mẫu số 03 - NVK', legalRef: 'Thông tư số 99/2025/TT-BTC' },
+  KHC: { title: 'CHỨNG TỪ KHẤU HAO / PHÂN BỔ CUỐI KỲ', code: 'Mẫu số 03 - NVK', legalRef: 'Thông tư số 99/2025/TT-BTC' },
   M16: { title: 'BẢNG CHỐT CA VẬN HÀNH TRỤ BƠM & KÉT SẮT M16', code: 'Mẫu BM - CHXD', legalRef: 'Quy chế Quản lý Nội bộ' },
+  BBGC: { title: 'BIÊN BẢN GIAO NHẬN CA & ĐO BỒN', code: 'Mẫu BM - CHXD', legalRef: 'Quy chế Quản lý Nội bộ' },
   BBDCCN: { title: 'BIÊN BẢN ĐỐI CHIẾU CÔNG NỢ', code: 'Mẫu BBĐCCN', legalRef: 'Hợp đồng B2B' },
+  BBBG: { title: 'BIÊN BẢN BÀN GIAO TRÁCH NHIỆM VẬT CHẤT', code: 'Mẫu BBBG-VC', legalRef: 'Nội quy & Quy chế Công ty' },
+  CKBM: { title: 'BẢN CAM KẾT BẢO MẬT THÔNG TIN', code: 'Mẫu CKBM', legalRef: 'Nội quy & Quy chế Công ty' },
   QDDG: { title: 'QUYẾT ĐỊNH ĐIỀU CHỈNH GIÁ BÁN LẺ', code: 'QĐDG', legalRef: 'Nghị định 80/2023/NĐ-CP & Công văn Liên Bộ Công Thương - Tài chính' },
 };
 
@@ -62,6 +75,9 @@ export default function VoucherPreviewModal({
       else if (noUpper.startsWith('BC')) detectedType = 'BC';
       else if (noUpper.startsWith('BN')) detectedType = 'BN';
       else if (noUpper.startsWith('UNC')) detectedType = 'UNC';
+      else if (noUpper.startsWith('HDM')) detectedType = 'HDM';
+      else if (noUpper.startsWith('HDB')) detectedType = 'HDB';
+      else if (noUpper.startsWith('KHC')) detectedType = 'KHC';
       else if (noUpper.startsWith('PNK') || noUpper.startsWith('NK')) detectedType = 'PNK';
       else if (noUpper.startsWith('PXK') || noUpper.startsWith('XK')) detectedType = 'PXK';
       else if (noUpper.startsWith('PKT') || noUpper.startsWith('NVK')) detectedType = 'NVK';

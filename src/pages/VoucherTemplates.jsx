@@ -1,9 +1,17 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
+import ProcurementPrintModal from '../components/ProcurementPrintTemplates';
 import PrivateAttachmentPreview from '../components/PrivateAttachmentPreview';
 import { uploadVoucherAttachments } from '../services/voucherService';
+import { getPriceNoticeSignedUrl } from '../services/priceAdjustmentService';
+import {
+  ARCHIVE_FOLDERS,
+  fetchUnifiedDocumentArchive,
+  upsertVoucherVaultRemote,
+} from '../services/documentArchiveService';
+import { getTodayVN } from '../utils/vnDate';
 import { isSupabaseMode } from '../utils/dataMode';
 import { Badge, Button } from '../components/ui/IndustrialUI';
 import {
@@ -13,16 +21,24 @@ import {
 } from '../contexts/DataContext';
 import { validatePrintDocumentReadiness, buildTt99DecisionCode } from '../utils/appSafetyGuards';
 
-const VAULT_FOLDERS = [
-  { id: 'PT', name: '1. Phiếu Thu (PT)', types: ['PT'], icon: 'ph-arrow-down-left', color: 'emerald', codePrefix: 'PT' },
-  { id: 'PC', name: '2. Phiếu Chi (PC)', types: ['PC'], icon: 'ph-arrow-up-right', color: 'rose', codePrefix: 'PC' },
-  { id: 'BC_BN', name: '3. Báo Có / Báo Nợ NH (BC/BN)', types: ['BC', 'BN'], icon: 'ph-bank', color: 'teal', codePrefix: 'BC' },
-  { id: 'NK_XK', name: '4. Nhập / Xuất Kho (NK/XK)', types: ['NK', 'XK', 'PNK', 'PXK'], icon: 'ph-package', color: 'amber', codePrefix: 'NK' },
-  { id: 'NVK', name: '5. Nghiệp Vụ Khác (NVK / PKT)', types: ['NVK', 'PKT', 'TU', 'QTTU', 'DNTT'], icon: 'ph-notebook', color: 'slate', codePrefix: 'PKT' },
-  { id: 'M16_BBDCCN', name: '6. Chốt Ca M16 & BBĐCCN', types: ['M16', 'BBDCCN', 'BBGC', 'BBKK', 'DDH', 'BBBG', 'CKBM'], icon: 'ph-gas-pump', color: 'teal', codePrefix: 'M16' },
-  { id: 'TT99_DECISION', name: '7. Quyết Định Biểu Mẫu TT99', types: ['DECISION'], icon: 'ph-scales', color: 'slate', codePrefix: 'QĐ' },
-  { id: 'QDDG', name: '8. QĐ Điều Chỉnh Giá 15h', types: ['QDDG'], icon: 'ph-currency-circle-dollar', color: 'emerald', codePrefix: 'QĐDG' },
-];
+const VAULT_FOLDERS = ARCHIVE_FOLDERS;
+
+const ARCHIVE_STATUS_META = {
+  POSTED: { label: 'Đã ghi sổ', tone: 'ok' },
+  PUBLISHED: { label: 'Đã ban hành', tone: 'ok' },
+  APPROVED: { label: 'Đã duyệt', tone: 'ok' },
+  RECEIVED: { label: 'Đã nhận hàng', tone: 'ok' },
+  DISBURSED: { label: 'Đã chi tiền', tone: 'ok' },
+  SENT: { label: 'Đã gửi đầu mối', tone: 'teal' },
+  CONVERTED: { label: 'Đã lên ĐĐH', tone: 'teal' },
+  DELIVERING: { label: 'Đang giao hàng', tone: 'fuel' },
+  PENDING: { label: 'Chờ duyệt', tone: 'fuel' },
+  DRAFT: { label: 'Bản nháp', tone: 'neutral' },
+  REJECTED: { label: 'Từ chối', tone: 'flame' },
+  VOIDED: { label: 'Đã thu hồi', tone: 'flame' },
+  CANCELLED: { label: 'Đã hủy', tone: 'flame' },
+  REVERSED: { label: 'Đã ghi đảo', tone: 'flame' },
+};
 
 const VOUCHER_TYPES = [
   { id: 'BBDCCN', code: 'Mẫu BBĐCCN', title: 'BIÊN BẢN ĐỐI CHIẾU CÔNG NỢ THEO PHƯƠNG TIỆN & HÓA ĐƠN ĐIỆN TỬ', group: 'Công nợ & Đối soát' },
@@ -54,6 +70,7 @@ export default function VoucherTemplates() {
   const { userProfile } = useAuth();
   const {
     stations = [],
+    partners = [],
     staffList = [],
     allRequests = [],
     shiftLogs = [],
@@ -71,20 +88,25 @@ export default function VoucherTemplates() {
   } = useData();
 
   const [activeMainView, setActiveMainView] = useState('VAULT'); // 'VAULT' | 'TEMPLATES'
-  const [activeFolder, setActiveFolder] = useState('PT');
-  const [vaultMonth, setVaultMonth] = useState('2026-11');
+  const [activeFolder, setActiveFolder] = useState('ALL');
+  const [vaultMonth, setVaultMonth] = useState(''); // '' = Tất cả thời gian
   const [vaultStation, setVaultStation] = useState('ALL');
   const [vaultSearch, setVaultSearch] = useState('');
   const [previewVoucherNo, setPreviewVoucherNo] = useState(null);
+  const [previewVoucherData, setPreviewVoucherData] = useState(null);
+  const [procurementPrintState, setProcurementPrintState] = useState(null);
   const [isNewVoucherModalOpen, setIsNewVoucherModalOpen] = useState(false);
   const [batchPrintMode, setBatchPrintMode] = useState(false);
   const [pendingVoucherFiles, setPendingVoucherFiles] = useState([]);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
+  const [archiveDocs, setArchiveDocs] = useState([]);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveSourceCounts, setArchiveSourceCounts] = useState({});
 
   const [newVoucherForm, setNewVoucherForm] = useState({
     voucher_type: 'PT',
-    voucher_date: '2026-11-20',
-    station_id: 'HSP-CH01',
+    voucher_date: getTodayVN(),
+    station_id: 'VP',
     voucher_no: '',
     partner_name: '',
     partner_address: '',
@@ -483,7 +505,7 @@ export default function VoucherTemplates() {
     }
   };
 
-  const handleIssueAndNumberVoucher = () => {
+  const handleIssueAndNumberVoucher = async () => {
     if (isCashOver5MillionWarning) {
       notifyUiError(
         'Cảnh báo Quy chế QC-02: Khoản chi/tạm ứng từ 5.000.000 đồng trở lên bắt buộc chọn hình thức Chuyển khoản ngân hàng.'
@@ -513,37 +535,110 @@ export default function VoucherTemplates() {
           };
 
     const created = issueSequentialVoucher(selectedType, payload);
+    const issuedNo = created?.voucherNumber || `${selectedType}-${getTodayVN().replace(/-/g, '').slice(2, 6)}-0001`;
+    if (isSupabaseMode()) {
+      const vaultRes = await upsertVoucherVaultRemote(
+        {
+          voucher_no: issuedNo,
+          voucher_type: selectedType,
+          voucher_date: form.voucher_date || getTodayVN(),
+          station_id: stations[0]?.station_code || stations[0]?.code || 'VP',
+          partner_name:
+            selectedType === 'BBDCCN'
+              ? selectedCustomer?.company_name || 'Khách hàng B2B'
+              : form.person_name || form.supplier_name || form.department || 'Nội bộ công ty',
+          partner_tax_code: selectedType === 'BBDCCN' ? selectedCustomer?.tax_code || '' : '',
+          partner_address: form.address || '',
+          reason: form.reason || VOUCHER_TYPES.find((vt) => vt.id === selectedType)?.title || selectedType,
+          debit_account: form.debit_acc || '',
+          credit_account: form.credit_acc || '',
+          amount: Number(payload.totalAmount || form.amount || 0),
+          amount_in_words: numberToVietnameseWords(Number(payload.totalAmount || form.amount || 0)),
+          attached_docs_count: Number(form.attached_docs_count || 1),
+          attached_docs_note: form.attached_docs_note || 'Biểu mẫu soạn thảo trực tiếp',
+          doc_status: 'POSTED',
+          created_by: userProfile?.full_name || 'Kế toán viên',
+        },
+        {
+          companyId: userProfile?.company_id || null,
+          userProfile,
+          stations,
+        }
+      );
+      if (vaultRes?.error) {
+        notifyUiError(`Đã cấp số ${issuedNo} nhưng lỗi đồng bộ lên Supabase: ${vaultRes.error}`);
+      } else {
+        loadUnifiedArchive();
+      }
+    }
     setIssuedBanner(
-      `✓ Đã chốt phiếu và cấp số tự động tăng dần: ${created.voucherNumber} (Lưu vào sổ quản lý chứng từ)!`
+      `Đã chốt phiếu, cấp số ${issuedNo} và lưu bền vững vào Kho chứng từ (Supabase).`
     );
     setTimeout(() => setIssuedBanner(''), 6000);
   };
 
   // -------------------------------------------------------------
-  // LOGIC CHO KHO LƯU TRỮ CHỨNG TỪ THEO 7 TỆP (VOUCHER VAULT)
+  // TẢI KHO CHỨNG TỪ HỢP NHẤT TRỰC TIẾP TỪ SUPABASE (KHÔNG RAM ẢO)
   // -------------------------------------------------------------
+  const loadUnifiedArchive = useCallback(async () => {
+    if (!isSupabaseMode() || !userProfile?.company_id) return;
+    setArchiveLoading(true);
+    try {
+      const res = await fetchUnifiedDocumentArchive({
+        companyId: userProfile.company_id,
+        month: vaultMonth || 'ALL',
+        stations,
+        partners,
+      });
+      if (res?.error) {
+        notifyUiError(`Một phần nguồn chứng từ chưa tải được: ${res.error}`);
+      }
+      setArchiveDocs(Array.isArray(res?.data) ? res.data : []);
+      setArchiveSourceCounts(res?.countsBySource || {});
+    } finally {
+      setArchiveLoading(false);
+    }
+  }, [userProfile?.company_id, vaultMonth, stations, partners]);
+
+  useEffect(() => {
+    loadUnifiedArchive();
+  }, [loadUnifiedArchive]);
+
+  // Nguồn hiển thị chính: Supabase mode đọc trực tiếp từ 6 bảng gốc; local mode đọc voucherVault
+  const effectiveArchiveList = useMemo(() => {
+    if (isSupabaseMode()) return archiveDocs;
+    return (Array.isArray(voucherVault) ? voucherVault : []).map((v) => ({
+      ...v,
+      archive_id: `local:${v.id || v.voucher_no}`,
+      source_table: 'voucher_vault',
+      source_label: 'Kho chứng từ',
+      print_kind: 'VOUCHER',
+      archive_folder:
+        ARCHIVE_FOLDERS.find((f) => Array.isArray(f.types) && f.types.includes(String(v.voucher_type || '').toUpperCase()))?.id || 'NVK_M16',
+    }));
+  }, [archiveDocs, voucherVault]);
+
   const folderCounts = useMemo(() => {
     const counts = {
+      ALL: effectiveArchiveList.length,
       PT: 0,
       PC: 0,
       BC_BN: 0,
+      HDM_HDB: 0,
       NK_XK: 0,
-      NVK: 0,
-      M16_BBDCCN: 0,
+      DNTT_TU: 0,
+      PROCUREMENT: 0,
+      NVK_M16: 0,
+      QDDG: 0,
       TT99_DECISION: 1,
     };
-    (Array.isArray(voucherVault) ? voucherVault : []).forEach((v) => {
-      const t = (v.voucher_type || '').toUpperCase();
-      if (t === 'PT') counts.PT += 1;
-      else if (t === 'PC') counts.PC += 1;
-      else if (['BC', 'BN'].includes(t)) counts.BC_BN += 1;
-      else if (['NK', 'XK', 'PNK', 'PXK'].includes(t)) counts.NK_XK += 1;
-      else if (['NVK', 'PKT', 'TU', 'QTTU', 'DNTT'].includes(t)) counts.NVK += 1;
-      else if (['M16', 'BBDCCN', 'BBGC', 'BBKK', 'DDH', 'BBBG', 'CKBM'].includes(t)) counts.M16_BBDCCN += 1;
-      else counts.NVK += 1;
+    effectiveArchiveList.forEach((doc) => {
+      const fId = doc.archive_folder || 'NVK_M16';
+      if (counts[fId] !== undefined) counts[fId] += 1;
+      else counts.NVK_M16 += 1;
     });
     return counts;
-  }, [voucherVault]);
+  }, [effectiveArchiveList]);
 
   const activeFolderConfig = useMemo(() => {
     return VAULT_FOLDERS.find((f) => f.id === activeFolder) || VAULT_FOLDERS[0];
@@ -551,19 +646,22 @@ export default function VoucherTemplates() {
 
   const folderVouchers = useMemo(() => {
     if (activeFolder === 'TT99_DECISION') return [];
-    const list = Array.isArray(voucherVault) ? voucherVault : [];
-    return list
+    return effectiveArchiveList
       .filter((v) => {
-        const t = (v.voucher_type || '').toUpperCase();
-        const matchesType = activeFolderConfig.types.includes(t);
-        if (!matchesType) return false;
-
-        if (vaultMonth && v.voucher_date && !v.voucher_date.startsWith(vaultMonth)) {
+        if (activeFolder !== 'ALL' && v.archive_folder !== activeFolder) {
           return false;
         }
 
-        if (vaultStation !== 'ALL' && v.station_id !== vaultStation) {
+        if (vaultMonth && v.voucher_date && !String(v.voucher_date).startsWith(vaultMonth)) {
           return false;
+        }
+
+        if (vaultStation !== 'ALL') {
+          const stRef = String(v.station_id || '').toUpperCase();
+          const stFilter = String(vaultStation || '').toUpperCase();
+          if (stRef !== stFilter && String(v.station_uuid || '') !== vaultStation) {
+            return false;
+          }
         }
 
         if (vaultSearch.trim()) {
@@ -571,32 +669,75 @@ export default function VoucherTemplates() {
           const matchNo = (v.voucher_no || '').toLowerCase().includes(q);
           const matchPartner = (v.partner_name || '').toLowerCase().includes(q);
           const matchReason = (v.reason || '').toLowerCase().includes(q);
-          if (!matchNo && !matchPartner && !matchReason) return false;
+          const matchSource = (v.source_label || '').toLowerCase().includes(q);
+          if (!matchNo && !matchPartner && !matchReason && !matchSource) return false;
         }
 
         return true;
       })
-      .sort((a, b) => (b.voucher_date || '').localeCompare(a.voucher_date || '') || (b.voucher_no || '').localeCompare(a.voucher_no || ''));
-  }, [voucherVault, activeFolder, activeFolderConfig, vaultMonth, vaultStation, vaultSearch]);
+      .sort(
+        (a, b) =>
+          String(b.voucher_date || '').localeCompare(String(a.voucher_date || '')) ||
+          String(b.voucher_no || '').localeCompare(String(a.voucher_no || ''))
+      );
+  }, [effectiveArchiveList, activeFolder, vaultMonth, vaultStation, vaultSearch]);
+
+  const handleOpenArchiveDocument = (doc) => {
+    if (!doc) return;
+    const matchedStation = stations.find(
+      (s) =>
+        String(s.id) === String(doc.station_uuid || '') ||
+        String(s.station_code || s.code || '').toUpperCase() === String(doc.station_id || '').toUpperCase()
+    );
+    const stationName = matchedStation?.station_name || matchedStation?.name || '';
+
+    if (doc.print_kind === 'PROCUREMENT_PO' && doc.raw_record) {
+      setProcurementPrintState({ docType: 'ORDER', record: doc.raw_record, stationName });
+      return;
+    }
+    if (doc.print_kind === 'PROCUREMENT_REQ' && doc.raw_record) {
+      setProcurementPrintState({ docType: 'REQUISITION', record: doc.raw_record, stationName });
+      return;
+    }
+    if (doc.print_kind === 'PROCUREMENT_DNTT' && doc.raw_record) {
+      setProcurementPrintState({ docType: 'PAYMENT_REQUEST', record: doc.raw_record, stationName });
+      return;
+    }
+    setPreviewVoucherData(doc);
+    setPreviewVoucherNo(doc.voucher_no);
+  };
+
+  const handleOpenPriceNoticeFile = async (path) => {
+    if (!path) return;
+    const res = await getPriceNoticeSignedUrl(path, 300);
+    if (res?.signedUrl) {
+      window.open(res.signedUrl, '_blank', 'noopener,noreferrer');
+    } else {
+      notifyUiError(res?.error || 'Không thể tạo liên kết tải công văn điều hành giá.');
+    }
+  };
 
   const handleOpenNewVoucherModal = (defaultType = null) => {
-    const type = defaultType || (activeFolder === 'TT99_DECISION' ? 'PT' : activeFolderConfig.types[0] || 'PT');
-    const todayStr = '2026-11-20';
-    const autoNo = generateVoucherNo ? generateVoucherNo(type, todayStr) : `${type}-2611-0099`;
+    const fallbackType = activeFolder === 'ALL' || activeFolder === 'TT99_DECISION' || activeFolder === 'QDDG'
+      ? 'PT'
+      : activeFolderConfig.types?.[0] || 'PT';
+    const type = defaultType || (['HDM', 'HDB', 'DDH', 'DXMH'].includes(fallbackType) ? 'PT' : fallbackType);
+    const todayStr = getTodayVN();
+    const autoNo = generateVoucherNo ? generateVoucherNo(type, todayStr) : `${type}-${todayStr.slice(2, 4)}${todayStr.slice(5, 7)}-0001`;
 
     let defDebit = '1111';
     let defCredit = '131-KL';
     if (type === 'PC') { defDebit = '331'; defCredit = '1111'; }
     else if (type === 'BC') { defDebit = '1121'; defCredit = '131'; }
     else if (type === 'BN') { defDebit = '331'; defCredit = '1121'; }
-    else if (type === 'NK') { defDebit = '1561'; defCredit = '331'; }
-    else if (type === 'XK') { defDebit = '632'; defCredit = '1561'; }
+    else if (type === 'NK' || type === 'PNK') { defDebit = '1561'; defCredit = '331'; }
+    else if (type === 'XK' || type === 'PXK') { defDebit = '632'; defCredit = '1561'; }
     else if (type === 'PKT' || type === 'NVK') { defDebit = '642'; defCredit = '1111'; }
 
     setNewVoucherForm({
       voucher_type: type,
       voucher_date: todayStr,
-      station_id: stations[0]?.code || 'HSP-CH01',
+      station_id: stations[0]?.station_code || stations[0]?.code || 'VP',
       voucher_no: autoNo,
       partner_name: '',
       partner_address: '',
@@ -678,10 +819,15 @@ export default function VoucherTemplates() {
       created_at: new Date().toISOString(),
     };
 
-    saveVoucherToVault(payload, userProfile);
+    const saveRes = await saveVoucherToVault(payload, userProfile);
+    if (saveRes?.success === false || saveRes?.error) {
+      notifyUiError(saveRes?.message || saveRes?.error || 'Không thể lưu chứng từ lên Supabase.');
+      return;
+    }
     setPendingVoucherFiles([]);
     setIsNewVoucherModalOpen(false);
-    setIssuedBanner(`Đã lưu thành công chứng từ ${payload.voucher_no} vào kho tệp.`);
+    await loadUnifiedArchive();
+    setIssuedBanner(`Đã lưu bền vững chứng từ ${payload.voucher_no} vào Kho chứng từ (Supabase).`);
     setTimeout(() => setIssuedBanner(''), 5000);
   };
 
@@ -728,12 +874,12 @@ export default function VoucherTemplates() {
       return;
     }
     if (folderVouchers.length === 0) {
-      notifyUiError(`Không có chứng từ nào trong tệp ${activeFolderConfig.name} thuộc tháng ${vaultMonth} để in.`);
+      notifyUiError(`Không có chứng từ nào trong tệp ${activeFolderConfig.name}${vaultMonth ? ` thuộc tháng ${vaultMonth}` : ''} để in.`);
       return;
     }
     const invalidVoucher = folderVouchers.find((v) => {
       const vt = String(v?.voucher_type || '').toUpperCase();
-      if (['M16', 'QDDG', 'BBGC', 'BBKK', 'DDH', 'BBBG', 'CKBM'].includes(vt)) return false;
+      if (['M16', 'QDDG', 'BBGC', 'BBKK', 'DDH', 'DXMH', 'DNTT', 'TU', 'QTTU', 'BBBG', 'CKBM', 'BBDCCN'].includes(vt)) return false;
       const g = validatePrintDocumentReadiness({
         companyLegal,
         debitAccount: v?.debit_account || v?.lines?.[0]?.debit_account || '',
@@ -882,8 +1028,9 @@ export default function VoucherTemplates() {
           {/* Cột Trái (3/12): 7 Tệp Hồ Sơ Kế Toán TT99 */}
           <div className="lg:col-span-3 space-y-3 print:hidden">
             <div className="bg-[var(--surface)] rounded-[var(--radius-lg)] p-3 border border-[var(--line)] space-y-1">
-              <div className="px-3 py-2 text-[11px] font-semibold text-[var(--mute)]">
-                7 Tệp hồ sơ kế toán TT99
+              <div className="px-3 py-2 text-[11px] font-semibold text-[var(--mute)] flex items-center justify-between">
+                <span>Kho chứng từ tập trung (Supabase)</span>
+                {archiveLoading && <span className="text-[10px] text-[var(--teal)]">Đang tải...</span>}
               </div>
               {VAULT_FOLDERS.map((f) => {
                 const count = folderCounts[f.id] || 0;
@@ -914,12 +1061,20 @@ export default function VoucherTemplates() {
             {/* Thẻ thông tin tra cứu nhanh */}
             <div className="bg-[var(--surface)] rounded-[var(--radius-lg)] p-4 border border-[var(--line)] text-xs space-y-2">
               <div className="font-semibold text-[var(--ink)] flex items-center gap-1.5">
-                <i className="ph ph-shield-check text-[var(--teal)]"></i>
-                <span>Quy chuẩn Điều 16 Luật KT 2015</span>
+                <i className="ph ph-database text-[var(--teal)]"></i>
+                <span>Lưu trữ đồng bộ 100% Supabase</span>
               </div>
               <p className="text-[11px] text-[var(--ink-2)] leading-relaxed">
-                Mỗi chứng từ phải ghi đủ 7 yếu tố pháp lý, đánh số liên tục theo tháng dạng <code className="erp-mono text-[var(--teal)] bg-[var(--teal-soft)] px-1 py-0.5 rounded">[LOẠI]-[YYMM]-[STT]</code> và có chữ ký xác nhận của các bên liên quan.
+                Tự động gom toàn bộ chứng từ đã hạch toán (<code className="erp-mono">PT/PC/BC/BN/HDM/HDB/PNK/PXK</code>), Đề nghị thanh toán, Đề xuất mua hàng, Đơn đặt hàng và QĐ Điều hành giá để tra cứu & in A4 tập trung.
               </p>
+              {isSupabaseMode() && (
+                <div className="pt-1.5 border-t border-[var(--line)] text-[11px] text-[var(--mute)] flex flex-wrap gap-x-3 gap-y-1">
+                  <span>Sổ KT: <b className="text-[var(--ink)]">{archiveSourceCounts.vouchers || 0}</b></span>
+                  <span>ĐNTT: <b className="text-[var(--ink)]">{archiveSourceCounts.requests || 0}</b></span>
+                  <span>ĐĐH/ĐX: <b className="text-[var(--ink)]">{(archiveSourceCounts.fuel_purchase_orders || 0) + (archiveSourceCounts.fuel_purchase_requisitions || 0)}</b></span>
+                  <span>Giá: <b className="text-[var(--ink)]">{archiveSourceCounts.price_adjustments || 0}</b></span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1069,6 +1224,18 @@ export default function VoucherTemplates() {
                         onChange={(e) => setVaultMonth(e.target.value)}
                         className="bg-transparent font-bold text-slate-800 outline-none"
                       />
+                      {vaultMonth ? (
+                        <button
+                          type="button"
+                          onClick={() => setVaultMonth('')}
+                          className="ml-1 px-1.5 py-0.5 rounded bg-slate-200/80 hover:bg-slate-300 text-[10px] font-semibold text-slate-700 cursor-pointer"
+                          title="Hiển thị toàn bộ các tháng"
+                        >
+                          Tất cả
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-[var(--teal)]">Tất cả kỳ</span>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5 bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-200/60 text-xs">
@@ -1079,11 +1246,14 @@ export default function VoucherTemplates() {
                         className="bg-transparent font-bold text-slate-800 outline-none"
                       >
                         <option value="ALL">Toàn bộ chi nhánh</option>
-                        {stations.map((s) => (
-                          <option key={s.id || s.code} value={s.code}>
-                            {s.code} - {s.name}
-                          </option>
-                        ))}
+                        {stations.map((s) => {
+                          const stCode = s.station_code || s.code || s.id;
+                          return (
+                            <option key={s.id || stCode} value={stCode}>
+                              {stCode} - {s.station_name || s.name}
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
 
@@ -1102,23 +1272,34 @@ export default function VoucherTemplates() {
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => handleOpenNewVoucherModal()}
-                      className="px-3 py-1.5 bg-[var(--teal)] hover:bg-[var(--teal)] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all"
+                      onClick={loadUnifiedArchive}
+                      disabled={archiveLoading}
+                      className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-[var(--radius-md)] text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
+                      title="Tải lại toàn bộ chứng từ mới nhất từ Supabase"
                     >
-                      <i className="ph ph-plus-circle"></i> + Lập Phiếu Mới
+                      <i className={`ph ph-arrows-clockwise ${archiveLoading ? 'animate-spin' : ''}`}></i> Làm mới
                     </button>
                     <button
                       type="button"
-                      onClick={handleRenumberMonth}
-                      className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/80 rounded-[var(--radius-md)] text-xs font-semibold flex items-center gap-1.5 transition-all"
-                      title="Đánh lại số chứng từ trong kỳ tháng theo thứ tự ngày tăng dần"
+                      onClick={() => handleOpenNewVoucherModal()}
+                      className="px-3 py-1.5 bg-[var(--teal)] hover:bg-[var(--teal)] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
                     >
-                      <i className="ph ph-arrows-clockwise"></i> Đánh Lại Số Tháng
+                      <i className="ph ph-plus-circle"></i> Lập phiếu mới
                     </button>
+                    {activeFolder !== 'ALL' && !['HDM_HDB', 'DNTT_TU', 'PROCUREMENT', 'QDDG'].includes(activeFolder) && vaultMonth && (
+                      <button
+                        type="button"
+                        onClick={handleRenumberMonth}
+                        className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/80 rounded-[var(--radius-md)] text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
+                        title="Đánh lại số chứng từ trong kỳ tháng theo thứ tự ngày tăng dần"
+                      >
+                        <i className="ph ph-arrows-clockwise"></i> Đánh lại số tháng
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleBatchPrint}
-                      className="px-3 py-1.5 bg-[#0D9488] hover:bg-teal-700 text-white rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-1.5 transition-all"
+                      className="px-3 py-1.5 bg-[#0D9488] hover:bg-teal-700 text-white rounded-[var(--radius-md)] text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
                     >
                       <i className="ph ph-printer"></i> In cả tệp ({folderVouchers.length})
                     </button>
@@ -1156,80 +1337,108 @@ export default function VoucherTemplates() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {folderVouchers.length === 0 ? (
+                        {archiveLoading && folderVouchers.length === 0 ? (
+                          <tr>
+                            <td colSpan={10} className="py-12 text-center text-slate-500 text-xs">
+                              Đang tải danh sách chứng từ từ Supabase...
+                            </td>
+                          </tr>
+                        ) : folderVouchers.length === 0 ? (
                           <tr>
                             <td colSpan={10} className="py-12 text-center text-slate-400">
                               <div className="flex flex-col items-center justify-center gap-2">
                                 <i className="ph ph-folder-dashed text-3xl text-slate-300"></i>
                                 <span className="font-medium text-slate-600">
-                                  Chưa có chứng từ nào trong tệp này thuộc tháng {vaultMonth}
+                                  Chưa có chứng từ nào trong tệp này{vaultMonth ? ` thuộc tháng ${vaultMonth}` : ''}
                                 </span>
                                 <span className="text-xs text-slate-400">
-                                  Bấm "+ Lập Phiếu Mới" hoặc chọn tháng khác để xem danh sách chứng từ.
+                                  Bấm "Lập phiếu mới" hoặc chọn thư mục / kỳ tháng khác để tra cứu.
                                 </span>
                               </div>
                             </td>
                           </tr>
                         ) : (
-                          folderVouchers.map((v) => (
-                            <tr key={v.id || v.voucher_no} className="hover:bg-slate-50/70 transition-colors">
-                              <td className="px-4 py-3">
-                                <button
-                                  type="button"
-                                  onClick={() => setPreviewVoucherNo(v.voucher_no)}
-                                  className="font-mono font-bold text-teal-700 hover:text-teal-900 hover:underline flex items-center gap-1"
-                                >
-                                  <i className="ph ph-file-text text-[11px]"></i>
-                                  {v.voucher_no}
-                                </button>
-                              </td>
-                              <td className="px-3 py-3 text-slate-600 font-mono">{v.voucher_date}</td>
-                              <td className="px-3 py-3">
-                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono font-medium text-[11px]">
-                                  {v.station_id || 'HSP-CH01'}
-                                </span>
-                              </td>
-                              <td className="px-4 py-3 text-slate-800 font-medium max-w-[180px] truncate" title={v.partner_name}>
-                                {v.partner_name || 'Khách hàng / Đối tác'}
-                              </td>
-                              <td className="px-4 py-3 text-slate-600 max-w-[220px] truncate" title={v.reason}>
-                                {v.reason}
-                              </td>
-                              <td className="px-3 py-3 text-center font-mono text-[11px]">
-                                <span className="font-bold text-[var(--teal)]">N:{v.debit_account}</span>
-                                <span className="text-slate-300 mx-1">/</span>
-                                <span className="font-bold text-emerald-700">C:{v.credit_account}</span>
-                              </td>
-                              <td className="px-4 py-3 text-right tabular-nums font-bold text-slate-900 font-mono">
-                                {formatVND(v.amount)} ₫
-                              </td>
-                              <td className="px-3 py-3 text-center">
-                                {(v.attachment_paths?.length > 0 || v.attached_image_urls?.length > 0) ? (
-                                  <PrivateAttachmentPreview
-                                    storagePaths={v.attachment_paths?.length > 0 ? v.attachment_paths : v.attached_image_urls}
-                                    compact
-                                    label="Chứng từ"
-                                  />
-                                ) : (
-                                  <span className="text-slate-400 text-[11px]">{v.attached_docs_count || 1} tờ</span>
-                                )}
-                              </td>
-                              <td className="px-3 py-3 text-center">
-                                <span className="px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                  ✓ POSTED
-                                </span>
-                              </td>
-                              <td className="px-4 py-3 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() => setPreviewVoucherNo(v.voucher_no)}
-                                  className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1 mx-auto"
-                                >
-                                  <i className="ph ph-printer"></i> In A4
-                                </button>
-                              </td>
-                            </tr>
-                          ))
+                          folderVouchers.map((v) => {
+                            const statusKey = String(v.doc_status || v.status || 'POSTED').toUpperCase();
+                            const stMeta = ARCHIVE_STATUS_META[statusKey] || { label: statusKey, tone: 'neutral' };
+                            const paths = v.attachment_paths?.length > 0 ? v.attachment_paths : v.attached_image_urls || [];
+                            return (
+                              <tr key={v.archive_id || v.id || v.voucher_no} className="hover:bg-slate-50/70 transition-colors">
+                                <td className="px-4 py-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenArchiveDocument(v)}
+                                    className="font-mono font-bold text-teal-700 hover:text-teal-900 hover:underline flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <i className="ph ph-file-text text-[11px]"></i>
+                                    {v.voucher_no}
+                                  </button>
+                                  <div className="text-[10px] text-slate-400 mt-0.5">{v.source_label || v.voucher_type}</div>
+                                </td>
+                                <td className="px-3 py-3 text-slate-600 font-mono whitespace-nowrap">{v.voucher_date || '—'}</td>
+                                <td className="px-3 py-3">
+                                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono font-medium text-[11px]">
+                                    {v.station_id || 'VP'}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-slate-800 font-medium max-w-[190px] truncate" title={v.partner_name}>
+                                  {v.partner_name || 'Khách hàng / Đối tác'}
+                                </td>
+                                <td className="px-4 py-3 text-slate-600 max-w-[230px] truncate" title={v.reason}>
+                                  {v.reason}
+                                </td>
+                                <td className="px-3 py-3 text-center font-mono text-[11px] whitespace-nowrap">
+                                  {v.debit_account && v.debit_account !== '—' ? (
+                                    <>
+                                      <span className="font-bold text-[var(--teal)]">N:{v.debit_account}</span>
+                                      <span className="text-slate-300 mx-1">/</span>
+                                      <span className="font-bold text-emerald-700">C:{v.credit_account}</span>
+                                    </>
+                                  ) : (
+                                    <span className="text-slate-400">—</span>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3 text-right tabular-nums font-bold text-slate-900 font-mono whitespace-nowrap">
+                                  {Number(v.amount || 0) > 0 ? `${formatVND(v.amount)} ₫` : '—'}
+                                </td>
+                                <td className="px-3 py-3 text-center">
+                                  {paths.length > 0 ? (
+                                    v.attachment_bucket === 'price-notices' ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenPriceNoticeFile(paths[0])}
+                                        className="px-2 py-0.5 rounded bg-teal-50 hover:bg-teal-100 text-teal-700 text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        Công văn gốc
+                                      </button>
+                                    ) : (
+                                      <PrivateAttachmentPreview
+                                        storagePaths={paths}
+                                        compact
+                                        label="Chứng từ"
+                                      />
+                                    )
+                                  ) : (
+                                    <span className="text-slate-400 text-[11px]">—</span>
+                                  )}
+                                </td>
+                                <td className="px-3 py-3 text-center whitespace-nowrap">
+                                  <Badge tone={stMeta.tone} variant="soft">
+                                    {stMeta.label}
+                                  </Badge>
+                                </td>
+                                <td className="px-4 py-3 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenArchiveDocument(v)}
+                                    className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1 mx-auto cursor-pointer"
+                                  >
+                                    <i className="ph ph-printer"></i> In A4
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
@@ -2750,10 +2959,25 @@ export default function VoucherTemplates() {
 
       {/* MODAL XEM CHI TIẾT VÀ IN A4 CHỨNG TỪ (SHARED COMPONENT) */}
       <VoucherPreviewModal
-        isOpen={Boolean(previewVoucherNo)}
+        isOpen={Boolean(previewVoucherNo || previewVoucherData)}
         voucherNo={previewVoucherNo}
-        onClose={() => setPreviewVoucherNo(null)}
+        voucherData={previewVoucherData}
+        onClose={() => {
+          setPreviewVoucherNo(null);
+          setPreviewVoucherData(null);
+        }}
       />
+
+      {/* MODAL IN A4 CHỨNG TỪ ĐẶT HÀNG / ĐỀ XUẤT MUA HÀNG / ĐỀ NGHỊ THANH TOÁN */}
+      {procurementPrintState && (
+        <ProcurementPrintModal
+          docType={procurementPrintState.docType}
+          record={procurementPrintState.record}
+          companyLegal={companyLegal}
+          stationName={procurementPrintState.stationName || ''}
+          onClose={() => setProcurementPrintState(null)}
+        />
+      )}
     </div>
   );
 }

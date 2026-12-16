@@ -87,6 +87,7 @@ import {
 } from '../utils/ledgerGuards';
 import { BANK_FACILITIES } from '../constants/bankFacilities';
 import { getDataMode, isSupabaseMode, cleanupLegacyPriceLocalCaches } from '../utils/dataMode';
+import { upsertVoucherVaultRemote } from '../services/documentArchiveService';
 import {
   fetchPriceAdjustments,
   publishPriceAdjustmentRemote,
@@ -2996,31 +2997,51 @@ export function DataProvider({ children }) {
         created_at: voucherData.created_at || new Date().toISOString(),
       };
 
+      const activeUser = user || userProfile;
+      let persistedVoucher = newVoucher;
+      if (isSupabaseMode()) {
+        const remoteRes = await upsertVoucherVaultRemote(newVoucher, {
+          companyId: activeUser?.company_id || userProfile?.company_id || null,
+          userProfile: activeUser,
+          stations,
+        });
+        if (remoteRes?.error) {
+          return {
+            success: false,
+            error: remoteRes.error,
+            message: remoteRes.error,
+          };
+        }
+        if (remoteRes?.data) {
+          persistedVoucher = { ...newVoucher, ...remoteRes.data };
+        }
+      }
+
       setVoucherVault((prev) => {
         const list = Array.isArray(prev) ? prev : [];
-        const exists = list.some((v) => v.id === newVoucher.id || v.voucher_no === newVoucher.voucher_no);
+        const exists = list.some((v) => v.id === persistedVoucher.id || v.voucher_no === persistedVoucher.voucher_no);
         if (exists) {
-          return list.map((v) => (v.id === newVoucher.id || v.voucher_no === newVoucher.voucher_no ? newVoucher : v));
+          return list.map((v) => (v.id === persistedVoucher.id || v.voucher_no === persistedVoucher.voucher_no ? persistedVoucher : v));
         }
-        return [newVoucher, ...list];
+        return [persistedVoucher, ...list];
       });
 
       logAuditEvent({
         action: 'SAVE_VOUCHER_VAULT',
-        action_name: `Lưu chứng từ ${newVoucher.voucher_no}`,
+        action_name: `Lưu chứng từ ${persistedVoucher.voucher_no}`,
         module: 'VoucherVault',
-        user_id: user?.id || 'ACCOUNTANT',
-        user_name: user?.name || 'Kế toán viên',
-        user_role: user?.role_code || 'ACCOUNTANT',
-        doc_id: newVoucher.voucher_no,
-        doc_name: `${newVoucher.voucher_type} - ${newVoucher.reason}`,
-        station_id: newVoucher.station_id,
-        new_values: { amount: newVoucher.amount, debit: newVoucher.debit_account, credit: newVoucher.credit_account },
+        user_id: activeUser?.id || 'ACCOUNTANT',
+        user_name: activeUser?.full_name || activeUser?.name || 'Kế toán viên',
+        user_role: activeUser?.role_code || 'ACCOUNTANT',
+        doc_id: persistedVoucher.voucher_no,
+        doc_name: `${persistedVoucher.voucher_type} - ${persistedVoucher.reason}`,
+        station_id: persistedVoucher.station_id,
+        new_values: { amount: persistedVoucher.amount, debit: persistedVoucher.debit_account, credit: persistedVoucher.credit_account },
       });
 
-      return newVoucher;
+      return persistedVoucher;
     },
-    [generateVoucherNo, logAuditEvent, setVoucherVault]
+    [generateVoucherNo, logAuditEvent, setVoucherVault, stations, userProfile]
   );
 
   // Lập Chứng từ Nghiệp vụ khác (NVK) đa dòng định khoản trên cùng 1 số chứng từ (chuẩn TT99/2025)
