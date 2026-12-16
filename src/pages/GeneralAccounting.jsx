@@ -491,11 +491,11 @@ export default function GeneralAccounting({ setActiveTab }) {
 
   // Xem trước Bảng Tính Giá Vốn BQGQ cho Tháng/Kỳ được chọn
   const cogsPreview = useMemo(() => {
-    const fuelCodes = ['RON95_III', 'E5_RON92', 'DO_005S', 'DO_0001S'];
+    const fuelCodes = ['RON95_III', 'RON95_V', 'DO_005S', 'DO_0001S'];
     const fuelNames = {
-      RON95_III: 'Xăng RON 95-III',
-      E5_RON92: 'Xăng E5 RON 92',
-      DO_005S: 'Dầu DO 0.05S-II',
+      RON95_III: 'Xăng E10 RON 95-III',
+      RON95_V: 'Xăng E10 RON 95-V',
+      DO_005S: 'Dầu DO 0,05S-II',
       DO_0001S: 'Dầu Điêzen 0,001S Mức 5',
     };
     const monthDeliveries = (Array.isArray(tankDeliveries) ? tankDeliveries : []).filter(
@@ -1426,9 +1426,10 @@ export default function GeneralAccounting({ setActiveTab }) {
         fuels.length > 0
           ? fuels
           : [
-              { code: 'RON95_III', name: 'Xăng Không Chì RON 95-III' },
-              { code: 'E5_RON92', name: 'Xăng Sinh Học E5 RON 92-II' },
+              { code: 'RON95_III', name: 'Xăng E10 RON 95-III' },
+              { code: 'RON95_V', name: 'Xăng E10 RON 95-V' },
               { code: 'DO_005S', name: 'Dầu Điêzen 0,05S-II' },
+              { code: 'DO_0001S', name: 'Dầu Điêzen 0,001S-V' },
             ];
       let seq = 0;
       targetStations.forEach((st) => {

@@ -31,14 +31,23 @@ const readFileAsDataUrl = (file) =>
     reader.readAsDataURL(file);
   });
 
+const isRetiredE5Fuel = (itemOrCode, rawName = '') => {
+  const txt =
+    typeof itemOrCode === 'string'
+      ? `${itemOrCode} ${rawName}`.toUpperCase()
+      : `${itemOrCode?.item_code || itemOrCode?.code || ''} ${itemOrCode?.item_name || itemOrCode?.name || ''}`.toUpperCase();
+  return /\bE5\b|E5[_-]?RON|RON\s*92|RON92|XANG-E5/.test(txt);
+};
+
 const isFuelCatalogItem = (item) => {
   if (!item || item.is_active === false) return false;
+  if (isRetiredE5Fuel(item)) return false;
   const code = String(item.item_code || item.code || '').trim().toUpperCase();
   const type = String(item.item_type || '').trim().toUpperCase();
   if (!code || code.startsWith('DV-') || code.startsWith('CCDC-') || type === 'DICH_VU' || type === 'CCDC') {
     return false;
   }
-  if (/^(RON|E5|E10|DO[_-]|DIEZEL|DIESEL|XANG|DAU)/i.test(code)) return true;
+  if (/^(RON|E10|DO[_-]|DIEZEL|DIESEL|XANG|DAU)/i.test(code)) return true;
   const group = String(item.item_group || '').toUpperCase();
   if (group.includes('XĂNG DẦU') || group.includes('XANG DAU') || group.includes('FUEL')) return true;
   return Number(item.env_tax_per_unit || 0) > 0;
@@ -71,8 +80,8 @@ const mapFuelCodeFromText = (rawCode, rawName, catalogOptions = []) => {
 
 const DEFAULT_FUEL_ITEMS = [
   {
-    item_code: 'RON95_III',
-    item_name: 'Xăng RON 95-III',
+    item_code: 'RON95-E10-M3',
+    item_name: 'Xăng E10 RON 95-III',
     zone1_old: '',
     zone1_new: '',
     zone1_diff: 0,
@@ -81,8 +90,8 @@ const DEFAULT_FUEL_ITEMS = [
     zone2_diff: 0,
   },
   {
-    item_code: 'RON95-E10-M3',
-    item_name: 'Xăng E10 RON95 Mức 3',
+    item_code: 'RON95-E10-V',
+    item_name: 'Xăng E10 RON 95-V',
     zone1_old: '',
     zone1_new: '',
     zone1_diff: 0,
@@ -386,7 +395,9 @@ export default function PriceUpdates() {
       if (!z1Fallback) {
         if (targetCode.includes('0001S')) z1Fallback = Number(rp.DO_0001S || rp.DO0001S || 0);
         else if (targetCode.includes('005S')) z1Fallback = Number(rp.DO_005S || rp.DO005S || 0);
-        else if (targetCode.includes('RON92') || targetCode.includes('E5')) z1Fallback = Number(rp.E5_RON92 || rp.RON92 || 0);
+        else if (targetCode.includes('RON95-E10-V') || targetCode.includes('RON95-M5') || targetCode === 'RON95_V') {
+          z1Fallback = Number(rp.RON95_V || rp['RON95-E10-V'] || rp['RON95-M5'] || 0);
+        }
         else if (targetCode.includes('RON95') || targetCode.includes('E10')) z1Fallback = Number(rp.RON95_III || rp.RON95 || 0);
       }
       return {
@@ -401,7 +412,8 @@ export default function PriceUpdates() {
   const [formData, setFormData] = useState(() => {
     const list = Array.isArray(priceAdjustments) ? priceAdjustments : [];
     const latest = list.find((p) => p.status === 'PUBLISHED') || list[0];
-    const latestItems = latest?.items || DEFAULT_FUEL_ITEMS;
+    const latestNonE5 = (latest?.items || []).filter((it) => !isRetiredE5Fuel(it));
+    const latestItems = latestNonE5.length > 0 ? latestNonE5 : DEFAULT_FUEL_ITEMS;
     return {
       decision_no: '',
       bct_dispatch_no: latest?.bct_dispatch_no || '9846/BCT-TTTN',
@@ -974,15 +986,8 @@ export default function PriceUpdates() {
         appendedRows.push(buildFilledRow(baseRow, found));
       }
 
-      // 3. Nếu ảnh/văn bản có thêm mặt hàng mới và hoàn toàn KHÔNG có Xăng E5 -> tự bỏ dòng E5 cũ chưa cập nhật
-      let finalItems = [...updatedExisting, ...appendedRows];
-      if (
-        appendedRows.length > 0 &&
-        !matchedIncomingCodes.has('RON92-E5-M2') &&
-        finalItems.length > 4
-      ) {
-        finalItems = finalItems.filter((it) => String(it.item_code || '').toUpperCase() !== 'RON92-E5-M2');
-      }
+      // 3. Loại bỏ dòng Xăng E5 RON 92 (công ty chỉ kinh doanh Xăng E10 RON 95-III / 95-V và Dầu DO)
+      const finalItems = [...updatedExisting, ...appendedRows].filter((it) => !isRetiredE5Fuel(it));
 
       const nextDispatchNo = data.dispatchNumber || data.bct_dispatch_no || prev.bct_dispatch_no;
       const nextEffDate = data.effectiveDate || data.effective_date || prev.effective_date || getTodayVN();
@@ -2572,7 +2577,7 @@ Trân trọng thông báo.`;
                 rows={5}
                 value={pasteRawText}
                 onChange={(e) => setPasteRawText(e.target.value)}
-                placeholder="VD: CV 9846/BCT-TTTN ngày 19/11/2026 điều hành giá từ 15h00... Xăng RON 95-III: 19.100... E5 RON 92: 18.570... DO 0.05S: 26.340..."
+                placeholder="VD: CV 9846/BCT-TTTN ngày 19/11/2026 điều hành giá từ 15h00... Xăng E10 RON 95-III: 19.100... Xăng E10 RON 95-V: 19.500... DO 0,05S: 26.340..."
                 className="w-full p-3 border border-[var(--line)] rounded-[var(--radius-md)] text-[13px] erp-mono text-[var(--ink)] bg-[var(--surface-muted)] focus:outline-none focus:border-[var(--teal)]"
               />
               <span className="text-[11px] leading-4 text-[var(--mute)] block">

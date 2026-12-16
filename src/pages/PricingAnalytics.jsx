@@ -11,9 +11,9 @@ import {
 
 const FUEL_TYPES = [
   { key: 'RON95_III', label: 'Xăng E10 RON 95-III' },
-  { key: 'E5_RON92', label: 'Xăng E5 RON 92-II' },
-  { key: 'DO_005S', label: 'Dầu Điêzen DO 0.05S-II' },
-  { key: 'DO_0001S', label: 'Dầu Điêzen DO 0.001S-V (Mức 5)' },
+  { key: 'RON95_V', label: 'Xăng E10 RON 95-V' },
+  { key: 'DO_005S', label: 'Dầu Điêzen DO 0,05S-II' },
+  { key: 'DO_0001S', label: 'Dầu Điêzen DO 0,001S-V (Mức 5)' },
 ];
 
 export default function PricingAnalytics({ setActiveTab }) {

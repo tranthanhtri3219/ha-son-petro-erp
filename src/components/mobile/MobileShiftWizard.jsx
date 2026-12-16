@@ -28,11 +28,11 @@ const SHIFT_LABELS = {
 };
 
 const DEFAULT_NOZZLE_TEMPLATE = (retailPrices) => [
-  { pump_no: 1, nozzle_no: 1, fuel_type: 'RON95_III', fuel_label: 'Xăng RON 95-III (Vòi 1)', is_internal: false, mech_open: 0, elec_open: 0, unit_price: retailPrices?.RON95_III || 0 },
-  { pump_no: 2, nozzle_no: 4, fuel_type: 'DO_005S', fuel_label: 'Dầu DO 0.05S-II (Vòi 4)', is_internal: false, mech_open: 0, elec_open: 0, unit_price: retailPrices?.DO_005S || 0 },
-  { pump_no: 3, nozzle_no: 6, fuel_type: 'RON95_III', fuel_label: 'Xăng RON 95-III (Vòi 6)', is_internal: false, mech_open: 0, elec_open: 0, unit_price: retailPrices?.RON95_III || 0 },
-  { pump_no: 5, nozzle_no: 10, fuel_type: 'E5_RON92', fuel_label: 'Xăng E5 RON 92 (Vòi 10)', is_internal: false, mech_open: 0, elec_open: 0, unit_price: retailPrices?.E5_RON92 || 0 },
-  { pump_no: 6, nozzle_no: 12, fuel_type: 'DO_005S', fuel_label: 'Dầu DO 0.05S (Vòi 12 - CPNB)', is_internal: true, mech_open: 0, elec_open: 0, unit_price: 0 },
+  { pump_no: 1, nozzle_no: 1, fuel_type: 'RON95_III', fuel_label: 'Xăng E10 RON 95-III (Vòi 1)', is_internal: false, mech_open: 0, elec_open: 0, unit_price: retailPrices?.RON95_III || 0 },
+  { pump_no: 2, nozzle_no: 4, fuel_type: 'DO_005S', fuel_label: 'Dầu DO 0,05S-II (Vòi 4)', is_internal: false, mech_open: 0, elec_open: 0, unit_price: retailPrices?.DO_005S || 0 },
+  { pump_no: 3, nozzle_no: 6, fuel_type: 'RON95_III', fuel_label: 'Xăng E10 RON 95-III (Vòi 6)', is_internal: false, mech_open: 0, elec_open: 0, unit_price: retailPrices?.RON95_III || 0 },
+  { pump_no: 5, nozzle_no: 10, fuel_type: 'RON95_V', fuel_label: 'Xăng E10 RON 95-V (Vòi 10)', is_internal: false, mech_open: 0, elec_open: 0, unit_price: retailPrices?.RON95_V || retailPrices?.RON95_III || 0 },
+  { pump_no: 6, nozzle_no: 12, fuel_type: 'DO_005S', fuel_label: 'Dầu DO 0,05S (Vòi 12 - CPNB)', is_internal: true, mech_open: 0, elec_open: 0, unit_price: 0 },
   { pump_no: 7, nozzle_no: 13, fuel_type: 'DO_0001S', fuel_label: 'Dầu DO 0,001S-V (Vòi 13)', is_internal: false, mech_open: 0, elec_open: 0, unit_price: retailPrices?.DO_0001S || 0 },
 ];
 

@@ -126,7 +126,7 @@ export default function WorldMarketMacro({ setActiveTab }) {
     freight_fee: 120,
     discounts: {
       RON95_III: 1120,
-      E5_RON92: 1050,
+      RON95_V: 1120,
       DO_005S: 1080,
       DO_0001S: 1150,
     },
@@ -241,6 +241,7 @@ export default function WorldMarketMacro({ setActiveTab }) {
       let gcsKey = 'RON95-E10';
       if (fuelKey === 'DO_0001S') gcsKey = 'DO-0001S';
       else if (fuelKey === 'DO_005S') gcsKey = 'DO-005S';
+      else if (fuelKey === 'RON95_V') gcsKey = 'RON95-E10-V';
       else if (fuelKey === 'E5_RON92') gcsKey = 'RON92-E5';
 
       const gcsFpl = activeGcs?.gcs_rows?.[gcsKey]?.forecast_profit_loss;
@@ -347,12 +348,12 @@ export default function WorldMarketMacro({ setActiveTab }) {
         currentPrice: resolvedRetailPrices['RON95-E10'],
       },
       {
-        itemCode: 'RON92-E5',
-        fuelKey: 'E5_RON92',
-        shortName: 'Xăng E5 RON 92-II',
+        itemCode: 'RON95-E10-V',
+        fuelKey: 'RON95_V',
+        shortName: 'Xăng E10 RON 95-V',
         colorBadge: 'bg-[var(--teal-soft)] text-[var(--teal)] border-[var(--line)]',
         icon: 'ph-drop',
-        currentPrice: resolvedRetailPrices['RON92-E5'],
+        currentPrice: resolvedRetailPrices['RON95-E10-V'],
       },
       {
         itemCode: 'DO-005S',
@@ -693,7 +694,7 @@ export default function WorldMarketMacro({ setActiveTab }) {
       freight_fee: Number(parsedQuoteForm.freight_fee || 120),
       discounts: {
         RON95_III: Number(parsedQuoteForm.discounts.RON95_III || 0),
-        E5_RON92: Number(parsedQuoteForm.discounts.E5_RON92 || 0),
+        RON95_V: Number(parsedQuoteForm.discounts.RON95_V || 0),
         DO_005S: Number(parsedQuoteForm.discounts.DO_005S || 0),
         DO_0001S: Number(parsedQuoteForm.discounts.DO_0001S || 0),
       },
@@ -1674,7 +1675,7 @@ export default function WorldMarketMacro({ setActiveTab }) {
 
             <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-[var(--line)] text-center">
               <div>
-                <span className="text-[11px] text-[var(--teal)] font-semibold block mb-1">RON 95-III</span>
+                <span className="text-[11px] text-[var(--teal)] font-semibold block mb-1">E10 RON 95-III</span>
                 <input
                   type="number"
                   value={parsedQuoteForm.discounts.RON95_III}
@@ -1686,13 +1687,13 @@ export default function WorldMarketMacro({ setActiveTab }) {
                 />
               </div>
               <div>
-                <span className="text-[11px] text-[var(--ok)] font-semibold block mb-1">E5 RON 92</span>
+                <span className="text-[11px] text-[var(--ok)] font-semibold block mb-1">E10 RON 95-V</span>
                 <input
                   type="number"
-                  value={parsedQuoteForm.discounts.E5_RON92}
+                  value={parsedQuoteForm.discounts.RON95_V ?? 0}
                   onChange={(e) => setParsedQuoteForm((p) => ({
                     ...p,
-                    discounts: { ...p.discounts, E5_RON92: Number(e.target.value || 0) },
+                    discounts: { ...p.discounts, RON95_V: Number(e.target.value || 0) },
                   }))}
                   className="erp-input erp-mono w-full text-center font-semibold tabular-nums"
                 />
@@ -1781,9 +1782,9 @@ export default function WorldMarketMacro({ setActiveTab }) {
 
             <div className="soft-segmented">
               {[
-                { key: 'RON95_III', label: 'RON 95-III' },
-                { key: 'E5_RON92', label: 'E5 RON 92' },
-                { key: 'DO_005S', label: 'DO 0.05S' },
+                { key: 'RON95_III', label: 'E10 RON 95-III' },
+                { key: 'RON95_V', label: 'E10 RON 95-V' },
+                { key: 'DO_005S', label: 'DO 0,05S' },
                 { key: 'DO_0001S', label: 'DO 0,001S' },
               ].map((t) => (
                 <button
@@ -2394,10 +2395,10 @@ export default function WorldMarketMacro({ setActiveTab }) {
 
                     <div className="p-3 space-y-3">
                       {[
-                        { code: 'RON95-E10', label: 'Xăng E10 RON 95-III' },
-                        { code: 'RON92-E5',  label: 'Xăng E5 RON 92-II' },
-                        { code: 'DO-005S',   label: 'Dầu Điêzen 0,05S-II' },
-                        { code: 'DO-0001S',  label: 'Dầu Điêzen 0,001S-V' },
+                        { code: 'RON95-E10',   label: 'Xăng E10 RON 95-III' },
+                        { code: 'RON95-E10-V', label: 'Xăng E10 RON 95-V' },
+                        { code: 'DO-005S',     label: 'Dầu Điêzen 0,05S-II' },
+                        { code: 'DO-0001S',    label: 'Dầu Điêzen 0,001S-V' },
                       ].map((item) => {
                         const rowData = gcsFormState.gcs_rows?.[item.code] || { gcs_06: 0, gnk_today: 0, forecast_profit_loss: 0 };
                         const fpl = Number(rowData.forecast_profit_loss || 0);

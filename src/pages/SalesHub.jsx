@@ -82,7 +82,7 @@ export default function SalesHub({ setActiveTab }) {
         station_name: st.station_name || st.name,
         region_zone: st.region_zone || (st.price_zone === 'ZONE_2' ? 2 : st.zone || 1),
         RON95_III: Number(prices?.RON95_III || 0),
-        E5_RON92: Number(prices?.E5_RON92 || 0),
+        RON95_V: Number(prices?.RON95_V || 0),
         DO_005S: Number(prices?.DO_005S || 0),
         DO_0001S: Number(prices?.DO_0001S || 0),
       };
@@ -564,9 +564,9 @@ export default function SalesHub({ setActiveTab }) {
                       <th className="py-2 px-3">Mã trạm</th>
                       <th className="py-2 px-3">Tên cửa hàng</th>
                       <th className="py-2 px-3 text-center">Vùng</th>
-                      <th className="py-2 px-3 text-right">RON 95-III</th>
-                      <th className="py-2 px-3 text-right">E5 RON 92</th>
-                      <th className="py-2 px-3 text-right">DO 0.05S-II</th>
+                      <th className="py-2 px-3 text-right">Xăng E10 RON 95-III</th>
+                      <th className="py-2 px-3 text-right">Xăng E10 RON 95-V</th>
+                      <th className="py-2 px-3 text-right">DO 0,05S-II</th>
                       <th className="py-2 px-3 text-right">DO 0,001S-V</th>
                     </tr>
                   </thead>
@@ -576,10 +576,10 @@ export default function SalesHub({ setActiveTab }) {
                         <td className="py-2.5 px-3 erp-mono font-semibold text-[var(--teal)]">{st.station_code}</td>
                         <td className="py-2.5 px-3 font-medium text-[var(--ink)]">{st.station_name}</td>
                         <td className="py-2.5 px-3 text-center text-[var(--ink-2)]">Vùng {st.region_zone}</td>
-                        <td className="py-2.5 px-3 text-right erp-mono font-semibold tabular-nums">{formatVND(st.RON95_III)} ₫</td>
-                        <td className="py-2.5 px-3 text-right erp-mono font-semibold tabular-nums">{formatVND(st.E5_RON92)} ₫</td>
-                        <td className="py-2.5 px-3 text-right erp-mono font-semibold tabular-nums">{formatVND(st.DO_005S)} ₫</td>
-                        <td className="py-2.5 px-3 text-right erp-mono font-semibold tabular-nums">{formatVND(st.DO_0001S)} ₫</td>
+                        <td className="py-2.5 px-3 text-right erp-mono font-semibold tabular-nums">{st.RON95_III > 0 ? `${formatVND(st.RON95_III)} ₫` : '—'}</td>
+                        <td className="py-2.5 px-3 text-right erp-mono font-semibold tabular-nums">{st.RON95_V > 0 ? `${formatVND(st.RON95_V)} ₫` : '—'}</td>
+                        <td className="py-2.5 px-3 text-right erp-mono font-semibold tabular-nums">{st.DO_005S > 0 ? `${formatVND(st.DO_005S)} ₫` : '—'}</td>
+                        <td className="py-2.5 px-3 text-right erp-mono font-semibold tabular-nums">{st.DO_0001S > 0 ? `${formatVND(st.DO_0001S)} ₫` : '—'}</td>
                       </tr>
                     ))}
                   </tbody>

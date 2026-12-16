@@ -41,7 +41,7 @@ export const STANDARD_FUELS = {
     item_code: 'RON95_III',
     fuel_type: 'RON95_III',
     fuel_name: 'Xăng E10 RON 95-III',
-    short_name: 'Xăng RON 95-III',
+    short_name: 'Xăng E10 RON 95-III',
     unit: 'Lít',
     is_fuel: true,
     vat_rate: 10,
@@ -51,6 +51,21 @@ export const STANDARD_FUELS = {
     default_zone1_price: 19100,
     default_zone2_price: 19480,
     badge_color: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  },
+  RON95_V: {
+    item_code: 'RON95-E10-V',
+    fuel_type: 'RON95_V',
+    fuel_name: 'Xăng E10 RON 95-V',
+    short_name: 'Xăng E10 RON 95-V',
+    unit: 'Lít',
+    is_fuel: true,
+    vat_rate: 10,
+    inventory_account: '1561',
+    revenue_account: '5111',
+    cogs_account: '632',
+    default_zone1_price: 19500,
+    default_zone2_price: 19890,
+    badge_color: 'bg-teal-50 text-teal-700 border-teal-200',
   },
   E5_RON92: {
     item_code: 'E5_RON92',
@@ -123,6 +138,14 @@ const EXACT_CODE_TO_KEY = {
   'XANG-A95': 'RON95_III',
   'XANG-RON95': 'RON95_III',
   XANG95: 'RON95_III',
+  RON95_V: 'RON95_V',
+  'RON95-V': 'RON95_V',
+  'RON95-E10-V': 'RON95_V',
+  RON95_E10_V: 'RON95_V',
+  'RON95-M5': 'RON95_V',
+  RON95_M5: 'RON95_V',
+  'XANG-A95-V': 'RON95_V',
+  'XANG-E10-V': 'RON95_V',
   E5_RON92: 'E5_RON92',
   'E5-RON92': 'E5_RON92',
   'RON92-E5-M2': 'E5_RON92',
@@ -330,12 +353,38 @@ export function matchFuelItem(rawNameOrCode, itemsCatalog = [], customCategories
     };
   }
 
-  // Ưu tiên 3: Xăng RON 95
+  // Ưu tiên 3A: Xăng E10 RON 95-V (Mức 5) — KIỂM TRA TRƯỚC RON 95-III
+  const isRON95V =
+    /\b(?:xang\s*)?(?:e10\s*)?(?:ron|a)\s*[-]?\s*95\s*[-]?\s*(?:v|muc\s*5|m5|euro\s*5)\b/i.test(unaccented) ||
+    /\bxang\s*e10\s*[-]?\s*(?:v|muc\s*5|m5)\b/i.test(unaccented);
+
+  if (isRON95V) {
+    const catalogMatch = (itemsCatalog || []).find(
+      (it) =>
+        it.code === 'RON95-E10-V' ||
+        it.item_code === 'RON95-E10-V' ||
+        it.code === 'RON95-M5' ||
+        it.item_code === 'RON95-M5' ||
+        it.item_code === 'RON95_V'
+    );
+    return {
+      ...STANDARD_FUELS.RON95_V,
+      ...(catalogMatch || {}),
+      item_code: catalogMatch?.item_code || catalogMatch?.code || STANDARD_FUELS.RON95_V.item_code,
+      fuel_type: 'RON95_V',
+      fuel_name: catalogMatch?.name || catalogMatch?.item_name || STANDARD_FUELS.RON95_V.fuel_name,
+      short_name: catalogMatch?.short_name || STANDARD_FUELS.RON95_V.short_name,
+      is_fuel: true,
+    };
+  }
+
+  // Ưu tiên 3B: Xăng E10 RON 95-III
   const isRON95 =
-    /\bron\s*[-]?\s*95(?:\s*[-]?\s*(?:iii|3))?\b/i.test(unaccented) ||
-    /\bxang\s*(?:e10\s*)?(?:ron\s*)?95(?:\s*[-]?\s*(?:iii|3))?\b/i.test(unaccented) ||
+    /\bron\s*[-]?\s*95(?:\s*[-]?\s*(?:iii|3|muc\s*3|m3))?\b/i.test(unaccented) ||
+    /\bxang\s*(?:e10\s*)?(?:ron\s*)?95(?:\s*[-]?\s*(?:iii|3|muc\s*3|m3))?\b/i.test(unaccented) ||
     /\bxang\s*[-]?\s*a\s*95\b/i.test(unaccented) ||
-    /\ba95\b/i.test(unaccented);
+    /\ba95\b/i.test(unaccented) ||
+    /\bxang\s*e10\b/i.test(unaccented);
 
   if (isRON95) {
     const catalogMatch = (itemsCatalog || []).find(

@@ -456,12 +456,12 @@ export function parseSupplierQuoteText(rawText = '', depotFreightMatrix = [], is
     }
   }
 
-  // 4. Bóc tách chiết khấu 4 mặt hàng
+  // 4. Bóc tách chiết khấu 4 mặt hàng chuẩn công ty (Xăng E10 RON 95-III, E10 RON 95-V, DO 0.05S, DO 0.001S)
   const items = {
-    'RON95-E10': { warehouse_ck: 1150, freight_fee: freightFee, net_ck: 1150 - freightFee },
-    'RON92-E5':  { warehouse_ck: 1100, freight_fee: freightFee, net_ck: 1100 - freightFee },
-    'DO-005S':   { warehouse_ck: 1250, freight_fee: freightFee, net_ck: 1250 - freightFee },
-    'DO-0001S':  { warehouse_ck: 1300, freight_fee: freightFee, net_ck: 1300 - freightFee },
+    'RON95-E10':   { warehouse_ck: 1150, freight_fee: freightFee, net_ck: 1150 - freightFee },
+    'RON95-E10-V': { warehouse_ck: 1150, freight_fee: freightFee, net_ck: 1150 - freightFee },
+    'DO-005S':     { warehouse_ck: 1250, freight_fee: freightFee, net_ck: 1250 - freightFee },
+    'DO-0001S':    { warehouse_ck: 1300, freight_fee: freightFee, net_ck: 1300 - freightFee },
   };
 
   const lines = text.split(/[\n,;]+/);
@@ -477,17 +477,17 @@ export function parseSupplierQuoteText(rawText = '', depotFreightMatrix = [], is
         items['DO-0001S'] = { warehouse_ck: val, freight_fee: freightFee, net_ck: val - freightFee };
       } else if (matched.fuel_type === 'DO_005S') {
         items['DO-005S'] = { warehouse_ck: val, freight_fee: freightFee, net_ck: val - freightFee };
+      } else if (matched.fuel_type === 'RON95_V') {
+        items['RON95-E10-V'] = { warehouse_ck: val, freight_fee: freightFee, net_ck: val - freightFee };
       } else if (matched.fuel_type === 'RON95_III') {
         items['RON95-E10'] = { warehouse_ck: val, freight_fee: freightFee, net_ck: val - freightFee };
-      } else if (matched.fuel_type === 'E5_RON92') {
-        items['RON92-E5'] = { warehouse_ck: val, freight_fee: freightFee, net_ck: val - freightFee };
       }
     }
   });
 
   const discounts = {
     RON95_III: items['RON95-E10']?.warehouse_ck || 1150,
-    E5_RON92: items['RON92-E5']?.warehouse_ck || 1100,
+    RON95_V: items['RON95-E10-V']?.warehouse_ck || 1150,
     DO_005S: items['DO-005S']?.warehouse_ck || 1250,
     DO_0001S: items['DO-0001S']?.warehouse_ck || 1300,
   };
@@ -612,6 +612,7 @@ export function analyzeGcsInverseSignal(
 
 export const DEFAULT_GCS_RETAIL_PRICES_ZONE1 = {
   'RON95-E10': 19100,
+  'RON95-E10-V': 19500,
   'RON92-E5': 18570,
   'DO-005S': 26340,
   'DO-0001S': 28140,
@@ -657,7 +658,15 @@ export function resolveGcsRetailPrices({
       );
       if (price <= 0) return;
 
-      if (code.includes('RON95') || name.includes('RON 95') || name.includes('RON95')) {
+      if (
+        code.includes('RON95-E10-V') ||
+        code.includes('RON95-M5') ||
+        code === 'RON95_V' ||
+        code === 'RON95-V' ||
+        /(?:RON\s*95|E10).*(?:MỨC\s*5|MUC\s*5|-V\b|\bV\b|M5\b)/.test(`${code} ${name}`)
+      ) {
+        resolved['RON95-E10-V'] = price;
+      } else if (code.includes('RON95') || name.includes('RON 95') || name.includes('RON95') || code.includes('E10')) {
         resolved['RON95-E10'] = price;
       } else if (code.includes('RON92') || code.includes('E5') || name.includes('RON 92') || name.includes('E5')) {
         resolved['RON92-E5'] = price;
@@ -671,7 +680,8 @@ export function resolveGcsRetailPrices({
 
   // 3. Ưu tiên cao nhất từ Điều hành giá (currentRetailPrices - Đã phát hành / Điều chỉnh giá)
   const mapFromCurrent = [
-    { gcsCode: 'RON95-E10', keys: ['RON95_III_ZONE1', 'RON95_III'] },
+    { gcsCode: 'RON95-E10', keys: ['RON95-E10-M3_ZONE1', 'RON95-E10-M3', 'RON95_III_ZONE1', 'RON95_III'] },
+    { gcsCode: 'RON95-E10-V', keys: ['RON95-E10-V_ZONE1', 'RON95-E10-V', 'RON95-M5_ZONE1', 'RON95-M5', 'RON95_V_ZONE1', 'RON95_V'] },
     { gcsCode: 'RON92-E5', keys: ['E5_RON92_ZONE1', 'E5_RON92'] },
     { gcsCode: 'DO-005S', keys: ['DO_005S_ZONE1', 'DO_005S'] },
     { gcsCode: 'DO-0001S', keys: ['DO_0001S_ZONE1', 'DO_0001S'] },
@@ -724,8 +734,8 @@ export function normalizeGcsMarketState(raw = {}, fallbackBulletin = {}) {
   const fbRows = fb.gcs_rows || {};
   const rawRows = safeRaw.baseRows || safeRaw.gcs_rows || {};
   const baseRows = {};
-  ['RON95-E10', 'RON92-E5', 'DO-005S', 'DO-0001S'].forEach((code) => {
-    const src = rawRows[code] || fbRows[code] || {};
+  ['RON95-E10', 'RON95-E10-V', 'RON92-E5', 'DO-005S', 'DO-0001S'].forEach((code) => {
+    const src = rawRows[code] || fbRows[code] || (code === 'RON95-E10-V' ? rawRows['RON95-E10'] || fbRows['RON95-E10'] : {}) || {};
     baseRows[code] = {
       gcs_06: Math.round(toFinite(src.gcs_06, 0)),
       gnk_today: Math.round(toFinite(src.gnk_today, 0)),
@@ -736,7 +746,7 @@ export function normalizeGcsMarketState(raw = {}, fallbackBulletin = {}) {
 
   const rawCk = safeRaw.ckKhoNay && typeof safeRaw.ckKhoNay === 'object' ? safeRaw.ckKhoNay : {};
   const ckKhoNay = {};
-  ['RON95-E10', 'RON92-E5', 'DO-005S', 'DO-0001S'].forEach((code) => {
+  ['RON95-E10', 'RON95-E10-V', 'RON92-E5', 'DO-005S', 'DO-0001S'].forEach((code) => {
     if (rawCk[code] !== undefined && rawCk[code] !== null && rawCk[code] !== '') {
       const n = Number(rawCk[code]);
       if (Number.isFinite(n)) ckKhoNay[code] = Math.round(n);
@@ -828,6 +838,7 @@ export function computeEffectiveGcsState({
 
   const rowMapping = [
     { itemCode: 'RON95-E10', fuelKey: 'RON95_III', baseMopsVal: baseMops.mg95.price, dispMopsVal: displayMops.mg95.price, blend: 1.0 },
+    { itemCode: 'RON95-E10-V', fuelKey: 'RON95_V', baseMopsVal: baseMops.mg95.price, dispMopsVal: displayMops.mg95.price, blend: 1.0 },
     { itemCode: 'RON92-E5', fuelKey: 'E5_RON92', baseMopsVal: baseMops.mg92.price, dispMopsVal: displayMops.mg92.price, blend: 0.95 },
     { itemCode: 'DO-005S', fuelKey: 'DO_005S', baseMopsVal: baseMops.do_500ppm.price, dispMopsVal: displayMops.do_500ppm.price, blend: 1.0 },
     { itemCode: 'DO-0001S', fuelKey: 'DO_0001S', baseMopsVal: baseMops.do_10ppm.price, dispMopsVal: displayMops.do_10ppm.price, blend: 1.0 },

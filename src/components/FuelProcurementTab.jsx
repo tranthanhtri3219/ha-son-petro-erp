@@ -27,11 +27,14 @@ const formatVND = (val) => Math.round(Number(val || 0)).toLocaleString('vi-VN');
 const isFuelCatalogItem = (item) => {
   if (!item || item.is_active === false) return false;
   const code = String(item.item_code || item.code || '').trim().toUpperCase();
+  const name = String(item.item_name || item.name || '').trim().toUpperCase();
   const type = String(item.item_type || '').trim().toUpperCase();
   if (!code || code.startsWith('DV-') || code.startsWith('CCDC-') || type === 'DICH_VU' || type === 'CCDC') {
     return false;
   }
-  if (/^(RON|E5|E10|DO[_-]|DIEZEL|DIESEL|XANG|DAU)/i.test(code)) return true;
+  // Công ty không kinh doanh Xăng E5 RON 92 (chỉ dùng Xăng E10 RON 95-III / 95-V và Dầu DO)
+  if (/\bE5\b|E5[_-]?RON|RON\s*92|RON92|XANG-E5/.test(`${code} ${name}`)) return false;
+  if (/^(RON|E10|DO[_-]|DIEZEL|DIESEL|XANG|DAU)/i.test(code)) return true;
   const group = String(item.item_group || '').toUpperCase();
   return group.includes('XĂNG DẦU') || group.includes('XANG DAU') || Number(item.env_tax_per_unit || 0) > 0;
 };
@@ -166,7 +169,9 @@ export default function FuelProcurementTab({ onOpenRequestsTab }) {
       }
       if (code.includes('0001S')) return Number(rp[`DO_0001S${suffix}`] || rp.DO_0001S || 0);
       if (code.includes('005S')) return Number(rp[`DO_005S${suffix}`] || rp.DO_005S || 0);
-      if (code.includes('RON92') || code.includes('E5')) return Number(rp[`E5_RON92${suffix}`] || rp.E5_RON92 || 0);
+      if (code.includes('RON95-E10-V') || code.includes('RON95-M5') || code === 'RON95_V' || code === 'RON95-V') {
+        return Number(rp[`RON95_V${suffix}`] || rp.RON95_V || 0);
+      }
       if (code.includes('RON95') || code.includes('E10')) return Number(rp[`RON95_III${suffix}`] || rp.RON95_III || 0);
       return 0;
     },

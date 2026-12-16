@@ -17,9 +17,10 @@ import {
 } from '../components/ui/IndustrialUI';
 
 const FUEL_LABELS = {
-  RON95_III: 'Xăng RON 95 / E10',
+  RON95_III: 'Xăng E10 RON 95-III',
+  RON95_V: 'Xăng E10 RON 95-V',
   E5_RON92: 'Xăng E5 RON 92-II',
-  DO_005S: 'Dầu DO 0.05S-II',
+  DO_005S: 'Dầu DO 0,05S-II',
   DO_0001S: 'Dầu DO 0,001S-V (Mức 5)',
   'DO-0001S': 'Dầu DO 0,001S-V (Mức 5)',
 };

@@ -2126,6 +2126,7 @@ export function DataProvider({ children }) {
   const getStationRetailPrices = useCallback(
     (stationIdOrCode) => ({
       RON95_III: getStationRetailPrice('RON95_III', stationIdOrCode),
+      RON95_V: getStationRetailPrice('RON95_V', stationIdOrCode),
       E5_RON92: getStationRetailPrice('E5_RON92', stationIdOrCode),
       DO_005S: getStationRetailPrice('DO_005S', stationIdOrCode),
       DO_0001S: getStationRetailPrice('DO_0001S', stationIdOrCode),

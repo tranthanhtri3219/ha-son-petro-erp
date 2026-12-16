@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
 
 const FUEL_LABELS = {
-  RON95_III: 'Xăng RON 95-III',
+  RON95_III: 'Xăng E10 RON 95-III',
+  RON95_V: 'Xăng E10 RON 95-V',
   E5_RON92: 'Xăng E5 RON 92',
-  DO_005S: 'Dầu DO 0.05S-II',
+  DO_005S: 'Dầu DO 0,05S-II',
   DO_0001S: 'Dầu DO 0,001S-V',
 };
 

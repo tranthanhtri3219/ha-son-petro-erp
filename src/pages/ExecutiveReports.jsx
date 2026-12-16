@@ -69,8 +69,9 @@ const REPORT_TABS = [
 
 const FUEL_LABELS = {
   RON95_III: 'Xăng E10 RON 95-III',
+  RON95_V: 'Xăng E10 RON 95-V',
   E5_RON92: 'Xăng E5 RON 92-II',
-  DO_005S: 'Dầu Điêzen DO 0.05S-II',
+  DO_005S: 'Dầu Điêzen DO 0,05S-II',
   DO_0001S: 'Dầu Điêzen DO 0,001S-V (Mức 5)',
 };
 
@@ -337,7 +338,7 @@ export default function ExecutiveReports({ setActiveTab }) {
   const weightedCostByFuel = useMemo(() => {
     const defaults = {
       RON95_III: normalizeVndPrice(currentRetailPrices.RON95_III, 19845) - 640,
-      E5_RON92: normalizeVndPrice(currentRetailPrices.E5_RON92, 19399) - 580,
+      RON95_V: normalizeVndPrice(currentRetailPrices.RON95_V || currentRetailPrices.RON95_III, 20245) - 640,
       DO_005S: normalizeVndPrice(currentRetailPrices.DO_005S, 26822) - 740,
       DO_0001S: normalizeVndPrice(currentRetailPrices.DO_0001S, 28140) - 760,
     };
@@ -1050,9 +1051,9 @@ export default function ExecutiveReports({ setActiveTab }) {
               {/* Bộ chọn mặt hàng */}
               <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-[var(--radius-md)]">
                 {[
-                  { code: 'RON95_III', label: 'Xăng RON 95-III' },
-                  { code: 'E5_RON92', label: 'Xăng E10 / E5' },
-                  { code: 'DO_005S', label: 'Dầu DO 0.05S' },
+                  { code: 'RON95_III', label: 'Xăng E10 RON 95-III' },
+                  { code: 'RON95_V', label: 'Xăng E10 RON 95-V' },
+                  { code: 'DO_005S', label: 'Dầu DO 0,05S' },
                   { code: 'DO_0001S', label: 'Dầu DO 0,001S-V' },
                 ].map((f) => (
                   <button
@@ -1075,7 +1076,7 @@ export default function ExecutiveReports({ setActiveTab }) {
             {(() => {
               const uData = {
                 RON95_III: { price: 19845, cogs: 18350, loss: 24, opex: 548, interest: 182, net: 741, vol: 58400 },
-                E5_RON92: { price: 19399, cogs: 17950, loss: 22, opex: 528, interest: 180, net: 719, vol: 32200 },
+                RON95_V: { price: 20245, cogs: 18720, loss: 24, opex: 548, interest: 182, net: 771, vol: 32200 },
                 DO_005S: { price: 26822, cogs: 25200, loss: 18, opex: 706, interest: 180, net: 718, vol: 29400 },
                 DO_0001S: { price: 28140, cogs: 26000, loss: 16, opex: 720, interest: 190, net: 1214, vol: 15000 },
               }[selectedFuelCode] || { price: 19845, cogs: 18350, loss: 24, opex: 548, interest: 182, net: 741, vol: 58400 };
@@ -2254,7 +2255,7 @@ export default function ExecutiveReports({ setActiveTab }) {
                   <div className="p-3.5 bg-slate-50/70 rounded-xl border border-slate-200 space-y-2 leading-relaxed">
                     <p><b>1. Chế độ kế toán áp dụng:</b> Thông tư số 99/2025/TT-BTC ngày 27/10/2025 của Bộ trưởng Bộ Tài chính ban hành Chế độ kế toán doanh nghiệp.</p>
                     <p><b>2. Đơn vị tiền tệ sử dụng trong kế toán:</b> Đồng Việt Nam (VNĐ).</p>
-                    <p><b>3. Phương pháp kế toán hàng tồn kho:</b> Phương pháp kê khai thường xuyên. Tính giá trị hàng tồn kho và giá vốn xuất kho theo phương pháp <b>Bình quân gia quyền cuối kỳ (BQGQ)</b> cho từng mặt hàng (Xăng RON 95-III, E5 RON 92, Dầu DO 0.05S-II, Dầu DO 0,001S-V).</p>
+                    <p><b>3. Phương pháp kế toán hàng tồn kho:</b> Phương pháp kê khai thường xuyên. Tính giá trị hàng tồn kho và giá vốn xuất kho theo phương pháp <b>Bình quân gia quyền cuối kỳ (BQGQ)</b> cho từng mặt hàng (Xăng E10 RON 95-III, Xăng E10 RON 95-V, Dầu DO 0,05S-II, Dầu DO 0,001S-V).</p>
                     <p><b>4. Phương pháp trích khấu hao TSCĐ:</b> Phương pháp đường thẳng theo Thông tư 45/2013/TT-BTC và Thông tư 99/2025/TT-BTC.</p>
                     <p><b>5. Cơ chế quản lý hao hụt xăng dầu:</b> Áp dụng định mức Thông tư số 43/2015/TT-BCT của Bộ Công Thương. Hao hụt trong định mức hạch toán vào TK 632; hao hụt ngoài định mức hạch toán TK 1381 hoặc TK 811 (loại khỏi chi phí được trừ khi tính thuế TNDN theo quy định).</p>
                   </div>

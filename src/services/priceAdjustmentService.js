@@ -204,11 +204,14 @@ export function buildRetailPriceMap({
   if (effectiveAdjustment && Array.isArray(effectiveAdjustment.items) && effectiveAdjustment.items.length > 0) {
     const p = {
       RON95_III: 19100,
+      RON95_V: 0,
       E5_RON92: 18570,
       DO_005S: 26340,
       DO_0001S: 28140,
       RON95_III_ZONE1: 19100,
       RON95_III_ZONE2: 19480,
+      RON95_V_ZONE1: 0,
+      RON95_V_ZONE2: 0,
       E5_RON92_ZONE1: 18570,
       E5_RON92_ZONE2: 18940,
       DO_005S_ZONE1: 26340,
@@ -226,6 +229,18 @@ export function buildRetailPriceMap({
         p[`${code}_ZONE1`] = z1;
         if (z2 > 0) p[`${code}_ZONE2`] = z2;
       }
+      const isLevel5Gas =
+        !code.includes('0001S') &&
+        !code.includes('005S') &&
+        !name.includes('DIEZEN') &&
+        !name.includes('ĐIÊZEN') &&
+        !name.includes('DIESEL') &&
+        (code.includes('RON95-E10-V') ||
+          code.includes('RON95-M5') ||
+          code === 'RON95_V' ||
+          code === 'RON95-V' ||
+          /(?:RON\s*95|E10).*(?:MỨC\s*5|MUC\s*5|-V\b|\bV\b|M5\b)/.test(`${code} ${name}`));
+
       if (code.includes('0001S') || name.includes('0,001S') || name.includes('0.001S')) {
         if (z1 > 0) {
           p.DO_0001S = z1;
@@ -244,8 +259,14 @@ export function buildRetailPriceMap({
           p.E5_RON92_ZONE1 = z1;
         }
         if (z2 > 0) p.E5_RON92_ZONE2 = z2;
+      } else if (isLevel5Gas) {
+        if (z1 > 0) {
+          p.RON95_V = z1;
+          p.RON95_V_ZONE1 = z1;
+        }
+        if (z2 > 0) p.RON95_V_ZONE2 = z2;
       } else if (code.includes('RON95') || name.includes('RON95') || name.includes('RON 95') || code.includes('E10') || name.includes('E10')) {
-        if (z1 > 0 && (!p._hasPrimaryRon95 || code === 'RON95_III' || code === 'RON95-E10-M3')) {
+        if (z1 > 0 && (!p._hasPrimaryRon95 || code === 'RON95-E10-M3' || code === 'RON95_III')) {
           p.RON95_III = z1;
           p.RON95_III_ZONE1 = z1;
           if (z2 > 0) p.RON95_III_ZONE2 = z2;
@@ -272,7 +293,16 @@ export function buildRetailPriceMap({
     const z1 = Number(cat.retail_price_zone1 ?? cat.zone1_price ?? cat.unit_price ?? 0);
     const z2 = Number(cat.retail_price_zone2 ?? cat.zone2_price ?? 0);
     if (z1 <= 0) return;
-    if (code.includes('RON95') || name.includes('RON95') || name.includes('RON 95')) {
+    if (
+      code.includes('RON95-E10-V') ||
+      code.includes('RON95-M5') ||
+      code === 'RON95_V' ||
+      code === 'RON95-V' ||
+      /(?:RON\s*95|E10).*(?:MỨC\s*5|MUC\s*5|-V\b|\bV\b|M5\b)/.test(`${code} ${name}`)
+    ) {
+      catPrices.RON95_V = z1;
+      if (z2 > 0) catPrices.RON95_V_ZONE2 = z2;
+    } else if (code.includes('RON95') || name.includes('RON95') || name.includes('RON 95') || code.includes('E10') || name.includes('E10')) {
       catPrices.RON95_III = z1;
       if (z2 > 0) catPrices.RON95_III_ZONE2 = z2;
     } else if (code.includes('RON92') || code.includes('E5') || name.includes('RON92') || name.includes('E5')) {
@@ -288,16 +318,20 @@ export function buildRetailPriceMap({
   });
 
   const r95 = normalizeVndPrice(raw.RON95_III || catPrices.RON95_III, 19100);
+  const r95v = Number(raw.RON95_V || catPrices.RON95_V || 0);
   const e5 = normalizeVndPrice(raw.E5_RON92 || catPrices.E5_RON92, 18570);
   const do05 = normalizeVndPrice(raw.DO_005S || catPrices.DO_005S, 26340);
   const do01 = normalizeVndPrice(raw.DO_0001S || catPrices.DO_0001S, 28140);
   return {
     RON95_III: r95,
+    RON95_V: r95v,
     E5_RON92: e5,
     DO_005S: do05,
     DO_0001S: do01,
     RON95_III_ZONE1: r95,
     RON95_III_ZONE2: catPrices.RON95_III_ZONE2 || 19480,
+    RON95_V_ZONE1: r95v,
+    RON95_V_ZONE2: catPrices.RON95_V_ZONE2 || (r95v > 0 ? Math.round((r95v * 1.02) / 10) * 10 : 0),
     E5_RON92_ZONE1: e5,
     E5_RON92_ZONE2: catPrices.E5_RON92_ZONE2 || 18940,
     DO_005S_ZONE1: do05,
@@ -339,27 +373,37 @@ export function resolveStationRetailPrice({
           String(st?.name || st?.station_name || '').includes('CH02') ||
           String(st?.name || st?.station_name || '').includes('Thiên An')));
 
-  if (fuelType === 'RON95_III') {
+  if (fuelType === 'RON95_III' || fuelType === 'RON95-E10-M3') {
     return isZone2
       ? retailPrices.RON95_III_ZONE2 || 19480
       : retailPrices.RON95_III_ZONE1 || retailPrices.RON95_III || 19100;
+  }
+  if (fuelType === 'RON95_V' || fuelType === 'RON95-E10-V' || fuelType === 'RON95-M5') {
+    const exactZ2 = retailPrices.RON95_V_ZONE2 || retailPrices['RON95-E10-V_ZONE2'] || retailPrices['RON95-M5_ZONE2'] || 0;
+    const exactZ1 = retailPrices.RON95_V_ZONE1 || retailPrices.RON95_V || retailPrices['RON95-E10-V'] || retailPrices['RON95-M5'] || 0;
+    return isZone2 ? exactZ2 : exactZ1;
   }
   if (fuelType === 'E5_RON92') {
     return isZone2
       ? retailPrices.E5_RON92_ZONE2 || 18940
       : retailPrices.E5_RON92_ZONE1 || retailPrices.E5_RON92 || 18570;
   }
-  if (fuelType === 'DO_005S') {
+  if (fuelType === 'DO_005S' || fuelType === 'DO-005S-M2') {
     return isZone2
       ? retailPrices.DO_005S_ZONE2 || 26860
       : retailPrices.DO_005S_ZONE1 || retailPrices.DO_005S || 26340;
   }
-  if (fuelType === 'DO_0001S') {
+  if (fuelType === 'DO_0001S' || fuelType === 'DO-0001S-M5') {
     return isZone2
       ? retailPrices.DO_0001S_ZONE2 || 28700
       : retailPrices.DO_0001S_ZONE1 || retailPrices.DO_0001S || 28140;
   }
-  return retailPrices[fuelType] || 21150;
+  const keyUp = String(fuelType || '').toUpperCase();
+  if (keyUp) {
+    const dyn = isZone2 ? retailPrices[`${keyUp}_ZONE2`] : retailPrices[`${keyUp}_ZONE1`] || retailPrices[keyUp];
+    if (Number(dyn || 0) > 0) return Number(dyn);
+  }
+  return retailPrices[fuelType] || 0;
 }
 
 /**

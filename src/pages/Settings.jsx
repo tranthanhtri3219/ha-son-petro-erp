@@ -4053,8 +4053,8 @@ export default function Settings() {
                           accountingTax: {
                             ...prev.accountingTax,
                             defaultVatRate: 'KKTNT',
-                            envTaxRates: { RON95_III: 0, E5_RON92: 0, E10_RON95_III: 0, DO_005S: 0 },
-                            exciseTaxRates: { RON95_III: 0, E5_RON92: 0, E10_RON95_III: 0, DO_005S: 0 },
+                            envTaxRates: { RON95_III: 0, RON95_V: 0, E10_RON95_III: 0, DO_005S: 0 },
+                            exciseTaxRates: { RON95_III: 0, RON95_V: 0, E10_RON95_III: 0, DO_005S: 0 },
                           },
                         }));
                       }}
@@ -4071,8 +4071,8 @@ export default function Settings() {
                           accountingTax: {
                             ...prev.accountingTax,
                             defaultVatRate: 10,
-                            envTaxRates: { RON95_III: 2000, E5_RON92: 1900, E10_RON95_III: 1900, DO_005S: 1000 },
-                            exciseTaxRates: { RON95_III: 10, E5_RON92: 8, E10_RON95_III: 7, DO_005S: 0 },
+                            envTaxRates: { RON95_III: 1900, RON95_V: 1900, E10_RON95_III: 1900, DO_005S: 1000 },
+                            exciseTaxRates: { RON95_III: 7, RON95_V: 7, E10_RON95_III: 7, DO_005S: 0 },
                           },
                         }));
                       }}
@@ -4086,7 +4086,7 @@ export default function Settings() {
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div className="p-3 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200 space-y-1">
-                    <span className="text-slate-500 block font-medium">Xăng RON 95-III:</span>
+                    <span className="text-slate-500 block font-medium">Xăng E10 RON 95-III:</span>
                     <CurrencyInput
                       emptyWhenZero
                       placeholder="Chưa cấu hình"
@@ -4107,19 +4107,19 @@ export default function Settings() {
                   </div>
 
                   <div className="p-3 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200 space-y-1">
-                    <span className="text-slate-500 block font-medium">Xăng E5 RON 92:</span>
+                    <span className="text-slate-500 block font-medium">Xăng E10 RON 95-V:</span>
                     <CurrencyInput
                       emptyWhenZero
                       placeholder="Chưa cấu hình"
                       min={0}
                       suffix="đ/L"
-                      value={configForm?.accountingTax?.envTaxRates?.E5_RON92 ?? ''}
+                      value={configForm?.accountingTax?.envTaxRates?.RON95_V ?? ''}
                       onChange={(val) => {
                         setConfigForm((prev) => ({
                           ...prev,
                           accountingTax: {
                             ...prev.accountingTax,
-                            envTaxRates: { ...prev.accountingTax.envTaxRates, E5_RON92: val },
+                            envTaxRates: { ...prev.accountingTax.envTaxRates, RON95_V: val },
                           },
                         }));
                       }}
@@ -4178,19 +4178,19 @@ export default function Settings() {
                     Thuế Suất Tiêu Thụ Đặc Biệt (TTĐB %)
                   </h4>
                   <span className="text-[11px] text-slate-500">
-                    Dầu DO không chịu thuế TTĐB (0%). Xăng khoáng chuẩn 10%, E5 chuẩn 8%, E10 chuẩn 7% (hoặc 0% theo chính sách miễn thuế mới).
+                    Dầu DO không chịu thuế TTĐB (0%). Xăng sinh học E10 RON 95-III / 95-V chuẩn 7% (hoặc 0% theo chính sách miễn thuế mới).
                   </span>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div className="p-3 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200 space-y-1">
-                    <span className="text-slate-500 block font-medium">Xăng RON 95-III:</span>
+                    <span className="text-slate-500 block font-medium">Xăng E10 RON 95-III:</span>
                     <div className="relative">
                       <input
                         type="number"
                         min="0"
                         max="100"
-                        value={configForm?.accountingTax?.exciseTaxRates?.RON95_III ?? 10}
+                        value={configForm?.accountingTax?.exciseTaxRates?.RON95_III ?? 7}
                         onChange={(e) => {
                           const val = Number(e.target.value || 0);
                           setConfigForm((prev) => ({
@@ -4208,20 +4208,20 @@ export default function Settings() {
                   </div>
 
                   <div className="p-3 bg-slate-50 rounded-[var(--radius-md)] border border-slate-200 space-y-1">
-                    <span className="text-slate-500 block font-medium">Xăng E5 RON 92:</span>
+                    <span className="text-slate-500 block font-medium">Xăng E10 RON 95-V:</span>
                     <div className="relative">
                       <input
                         type="number"
                         min="0"
                         max="100"
-                        value={configForm?.accountingTax?.exciseTaxRates?.E5_RON92 ?? 8}
+                        value={configForm?.accountingTax?.exciseTaxRates?.RON95_V ?? 7}
                         onChange={(e) => {
                           const val = Number(e.target.value || 0);
                           setConfigForm((prev) => ({
                             ...prev,
                             accountingTax: {
                               ...prev.accountingTax,
-                              exciseTaxRates: { ...prev.accountingTax.exciseTaxRates, E5_RON92: val },
+                              exciseTaxRates: { ...prev.accountingTax.exciseTaxRates, RON95_V: val },
                             },
                           }));
                         }}

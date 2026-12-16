@@ -10,6 +10,7 @@ import PrintWatermark from '../components/PrintWatermark';
 
 const FUEL_LABELS = {
   RON95_III: 'Xăng E10 RON 95-III',
+  RON95_V: 'Xăng E10 RON 95-V',
   E5_RON92: 'Xăng E5 RON 92-II',
   DO_005S: 'Dầu DO 0,05S-II',
   DO_0001S: 'Dầu DO 0,001S-V',
@@ -57,7 +58,7 @@ export default function InventoryPnL({ setActiveTab }) {
   const weightedCostByFuel = useMemo(() => {
     const defaults = {
       RON95_III: Number(currentRetailPrices.RON95_III || 21150) - 640,
-      E5_RON92: Number(currentRetailPrices.E5_RON92 || 20890) - 580,
+      RON95_V: Number(currentRetailPrices.RON95_V || currentRetailPrices.RON95_III || 21550) - 640,
       DO_005S: Number(currentRetailPrices.DO_005S || 28690) - 740,
     };
 

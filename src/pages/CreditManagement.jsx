@@ -18,7 +18,8 @@ import SupplierDebtTab from '../components/SupplierDebtTab';
 import { normalizeTaxCodeDisplay, isValidTaxCodeForPartnerCode } from '../utils/partnerCodeNormalizer';
 
 const FUEL_SHORT = {
-  RON95_III: 'Xăng RON 95 / E10',
+  RON95_III: 'Xăng E10 RON 95-III',
+  RON95_V: 'Xăng E10 RON 95-V',
   E5_RON92: 'Xăng E5 RON 92',
   DO_005S: 'Dầu DO 0,05S',
   DO_0001S: 'Dầu DO 0,001S-V',
@@ -1807,8 +1808,8 @@ export default function CreditManagement({ searchQuery = '' }) {
                       >
                         <option value="DO_005S">Dầu DO 0,05S</option>
                         <option value="DO_0001S">Dầu DO 0,001S-V</option>
-                        <option value="RON95_III">Xăng RON 95 / E10</option>
-                        <option value="E5_RON92">Xăng E5 RON 92</option>
+                        <option value="RON95_III">Xăng E10 RON 95-III</option>
+                        <option value="RON95_V">Xăng E10 RON 95-V</option>
                       </select>
                     </div>
                   </div>

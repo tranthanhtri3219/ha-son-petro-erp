@@ -254,7 +254,8 @@ export default function Dashboard({ setActiveTab, searchQuery = '' }) {
           .split(':')[0]
           .trim() || `B-${idx + 1}`;
         const fuelLabelMap = {
-          RON95_III: 'Xăng RON 95-III',
+          RON95_III: 'Xăng E10 RON 95-III',
+          RON95_V: 'Xăng E10 RON 95-V',
           E5_RON92: 'Xăng E5 RON 92',
           DO_005S: 'Dầu DO 0,05S',
           DO_0001S: 'Dầu DO 0,001S-V',
