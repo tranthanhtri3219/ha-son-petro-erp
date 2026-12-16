@@ -816,20 +816,47 @@ export const fetchAccountantVault = async (companyId, category = 'CREDENTIALS') 
     if (error) return { data: null, error: error.message, mode: 'supabase' };
     if (!data) return { data: null, error: null, mode: 'supabase' };
 
+    const vaultVersion = Number(data.version || 2);
+    const vaultIterations = Number(data.kdf_iterations || (vaultVersion >= 2 ? 600000 : 250000));
+    const vaultCompanyId = data.company_id || companyId || 'DEFAULT';
+
     return {
       data: {
         id: data.id,
-        company_id: data.company_id,
+        company_id: vaultCompanyId,
         isInitialized: Boolean(data.is_initialized && data.salt && data.verifier_ciphertext),
-        version: data.version || 2,
-        iterations: data.kdf_iterations || 600000,
+        version: vaultVersion,
+        kdf: 'PBKDF2-SHA256',
+        iterations: vaultIterations,
         salt: data.salt || '',
-        verifier: data.verifier_iv && data.verifier_ciphertext
-          ? { iv: data.verifier_iv, ciphertext: data.verifier_ciphertext }
-          : null,
-        encryptedItems: data.payload_iv && data.encrypted_payload
-          ? { iv: data.payload_iv, ciphertext: data.encrypted_payload }
-          : null,
+        verifier:
+          data.verifier_iv && data.verifier_ciphertext
+            ? {
+                v: vaultVersion,
+                kdf: 'PBKDF2-SHA256',
+                iterations: vaultIterations,
+                salt: data.salt || '',
+                iv: data.verifier_iv,
+                ciphertext: data.verifier_ciphertext,
+                ...(vaultVersion >= 2
+                  ? { aadMeta: { company_id: vaultCompanyId, record_type: 'VAULT_VERIFIER' } }
+                  : {}),
+              }
+            : null,
+        encryptedItems:
+          data.payload_iv && data.encrypted_payload
+            ? {
+                v: vaultVersion,
+                kdf: 'PBKDF2-SHA256',
+                iterations: vaultIterations,
+                salt: data.salt || '',
+                iv: data.payload_iv,
+                ciphertext: data.encrypted_payload,
+                ...(vaultVersion >= 2
+                  ? { aadMeta: { company_id: vaultCompanyId, record_type: 'ACCOUNTANT_VAULT' } }
+                  : {}),
+              }
+            : null,
         itemCount: Number(data.item_count || 0),
         attachment_paths: Array.isArray(data.attachment_paths) ? data.attachment_paths : [],
         category: data.category || category,
@@ -1408,13 +1435,19 @@ export const createAdminComplianceActions = (getCtx) => {
 
   const saveEncryptedVault = async (nextVault) => {
     const { userProfile, safeSystemConfig, encryptedAccountantVault, setEncryptedAccountantVault, INITIAL_ACCOUNTANT_VAULT } = getCtx();
+    const base = encryptedAccountantVault || INITIAL_ACCOUNTANT_VAULT;
+    const vaultVersion = Number(nextVault?.version || base?.version || 2);
+    const vaultIterations = Number(nextVault?.iterations || base?.iterations || 600000);
+    const vaultCompanyId = nextVault?.company_id || userProfile?.company_id || base?.company_id || 'DEFAULT';
     const merged = {
-      ...(encryptedAccountantVault || INITIAL_ACCOUNTANT_VAULT),
+      ...base,
       ...nextVault,
+      version: vaultVersion,
+      iterations: vaultIterations,
+      company_id: vaultCompanyId,
       updatedAt: new Date().toISOString(),
       updatedBy: userProfile?.full_name || 'Kế toán trưởng',
     };
-    setEncryptedAccountantVault(merged);
 
     if (isSupabaseMode() && userProfile?.company_id) {
       const res = await saveAccountantVaultRemote({
@@ -1423,9 +1456,12 @@ export const createAdminComplianceActions = (getCtx) => {
         vaultPayload: merged,
         userProfile,
       });
-      if (res.error) return { error: res.error };
+      if (res?.error) {
+        return { error: res.error };
+      }
     }
-    return merged;
+    setEncryptedAccountantVault(merged);
+    return { data: merged, error: null };
   };
 
   const resetAccountantVault = async () => {

@@ -231,7 +231,10 @@ export async function decryptJson(encryptedObj, cryptoKey, options = {}) {
   }
 
   const c = getCrypto();
-  const isV2 = Number(encryptedObj.v || 1) >= 2 || Boolean(encryptedObj.aadMeta);
+  const isV2 =
+    Number(encryptedObj.v || options?.version || 1) >= 2 ||
+    Boolean(encryptedObj.aadMeta) ||
+    Boolean(options?.aad);
   const decryptParams = { name: 'AES-GCM', iv: ivBytes };
   if (isV2) {
     const expectedAad = options?.aad ? buildCanonicalAad(options.aad) : buildCanonicalAad(encryptedObj.aadMeta);
@@ -270,8 +273,21 @@ export async function createVaultVerifier(cryptoKey, options = {}) {
 
 export async function verifyVaultPassphrase(verifierObj, cryptoKey, options = {}) {
   try {
+    const isV2 =
+      Number(verifierObj?.v || options?.version || 1) >= 2 ||
+      Boolean(verifierObj?.aadMeta) ||
+      Boolean(options?.aad);
+    const resolvedAad =
+      options?.aad ||
+      (isV2
+        ? {
+            company_id: options?.company_id || verifierObj?.aadMeta?.company_id || 'DEFAULT',
+            record_type: 'VAULT_VERIFIER',
+          }
+        : undefined);
     const decrypted = await decryptJson(verifierObj, cryptoKey, {
-      aad: options?.aad || (verifierObj?.v >= 2 ? { company_id: options?.company_id || verifierObj?.aadMeta?.company_id || 'DEFAULT', record_type: 'VAULT_VERIFIER' } : undefined),
+      version: isV2 ? 2 : 1,
+      aad: resolvedAad,
     });
     return (
       decrypted &&

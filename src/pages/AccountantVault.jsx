@@ -127,6 +127,7 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
   // Khóa dẫn xuất & danh sách tài khoản CHỈ TỒN TẠI TRONG RAM React State
   const [masterKey, setMasterKey] = useState(null);
   const [decryptedItems, setDecryptedItems] = useState([]);
+  const [activeVaultCompanyId, setActiveVaultCompanyId] = useState('');
 
   // Auto-lock countdown (giây)
   const [timeLeft, setTimeLeft] = useState(INACTIVITY_TIMEOUT_SECONDS);
@@ -335,7 +336,7 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
         aad: { company_id: companyId, record_type: 'ACCOUNTANT_VAULT' },
       });
 
-      saveEncryptedVault({
+      const saveRes = await saveEncryptedVault({
         isInitialized: true,
         version: 2,
         kdf: 'PBKDF2-SHA256',
@@ -347,10 +348,16 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
         itemCount: initialItems.length,
       });
 
+      if (saveRes?.error) {
+        setSetupError(`Không thể lưu Két sắt lên máy chủ: ${saveRes.error}`);
+        return;
+      }
+
       // 7. Ghi audit log an toàn (không ghi password)
       logVaultAudit('INIT', 'Khởi tạo Két sắt Tài khoản bảo mật (AES-GCM 256-bit)', 'Hệ thống Két');
 
       // 8. Đưa key và data vào RAM, mở khóa trực tiếp
+      setActiveVaultCompanyId(companyId);
       setMasterKey(cryptoKey);
       setDecryptedItems(initialItems);
       setTimeLeft(INACTIVITY_TIMEOUT_SECONDS);
@@ -361,6 +368,81 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
     } finally {
       setIsSettingUp(false);
     }
+  };
+
+  // Helper xác thực mật khẩu + dò đúng ngữ cảnh AAD (chống báo sai MK sau F5 / Realtime)
+  const resolveVerifiedVaultContext = async (passphrase, vaultSnapshot) => {
+    const {
+      salt,
+      verifier,
+      encryptedItems,
+      version,
+      iterations,
+      company_id: vaultCompanyId,
+    } = vaultSnapshot || {};
+    if (!salt || !verifier || !encryptedItems) {
+      throw new Error('CORRUPTED_DATA: Dữ liệu Két sắt không hợp lệ hoặc đã bị lỗi cấu trúc.');
+    }
+
+    const baseVer = Number(version || verifier?.v || encryptedItems?.v || 2);
+    const primaryIter = Number(
+      iterations ||
+        encryptedItems?.iterations ||
+        verifier?.iterations ||
+        (baseVer >= 2 ? VAULT_KDF_ITERATIONS_V2 : VAULT_KDF_ITERATIONS_V1)
+    );
+
+    const candidateCompanyIds = Array.from(
+      new Set(
+        [
+          vaultCompanyId,
+          verifier?.aadMeta?.company_id,
+          encryptedItems?.aadMeta?.company_id,
+          userProfile?.company_id,
+          'DEFAULT',
+        ].filter(Boolean)
+      )
+    );
+
+    const tryWithKey = async (keyObj, verNum) => {
+      if (verNum >= 2) {
+        for (const cid of candidateCompanyIds) {
+          const ok = await verifyVaultPassphrase(verifier, keyObj, {
+            version: 2,
+            company_id: cid,
+            aad: { company_id: cid, record_type: 'VAULT_VERIFIER' },
+          });
+          if (ok) return { ok: true, derivedKey: keyObj, matchedVersion: 2, matchedCompanyId: cid, usedIterations: primaryIter };
+        }
+      }
+      // Tương thích ngược payload v1 không gắn AAD
+      const okV1 = await verifyVaultPassphrase({ iv: verifier.iv, ciphertext: verifier.ciphertext, v: 1 }, keyObj, {
+        version: 1,
+      });
+      if (okV1) {
+        return {
+          ok: true,
+          derivedKey: keyObj,
+          matchedVersion: 1,
+          matchedCompanyId: candidateCompanyIds[0] || 'DEFAULT',
+          usedIterations: primaryIter,
+        };
+      }
+      return { ok: false };
+    };
+
+    const primaryKey = await deriveKeyFromPassphrase(passphrase, salt, { iterations: primaryIter });
+    const primaryHit = await tryWithKey(primaryKey, baseVer);
+    if (primaryHit.ok) return primaryHit;
+
+    // Fallback vòng lặp v1 (250,000) nếu dữ liệu cũ bị ghi đè iterations
+    if (primaryIter !== VAULT_KDF_ITERATIONS_V1) {
+      const legacyKey = await deriveKeyFromPassphrase(passphrase, salt, { iterations: VAULT_KDF_ITERATIONS_V1 });
+      const legacyHit = await tryWithKey(legacyKey, 1);
+      if (legacyHit.ok) return { ...legacyHit, usedIterations: VAULT_KDF_ITERATIONS_V1 };
+    }
+
+    return { ok: false };
   };
 
   // =========================================================================
@@ -379,21 +461,10 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
 
     try {
       setIsUnlocking(true);
-      const { salt, verifier, encryptedItems, version, iterations, company_id: vaultCompanyId } = encryptedAccountantVault;
+      const { encryptedItems } = encryptedAccountantVault || {};
+      const verified = await resolveVerifiedVaultContext(unlockPassphrase, encryptedAccountantVault);
 
-      if (!salt || !verifier || !encryptedItems) {
-        throw new Error('CORRUPTED_DATA: Dữ liệu Két sắt không hợp lệ hoặc đã bị lỗi cấu trúc.');
-      }
-
-      const activeCompanyId = userProfile?.company_id || vaultCompanyId || 'DEFAULT';
-      const kdfIterations = Number(iterations || encryptedItems?.iterations || (Number(version || 1) >= 2 ? VAULT_KDF_ITERATIONS_V2 : VAULT_KDF_ITERATIONS_V1));
-
-      // 1. Dẫn xuất khóa từ mật khẩu vừa nhập (hỗ trợ chuẩn hóa NFC & di chuyển v1 -> v2)
-      const derivedKey = await deriveKeyFromPassphrase(unlockPassphrase, salt, { iterations: kdfIterations });
-
-      // 2. Xác minh với verifier trước
-      const isValid = await verifyVaultPassphrase(verifier, derivedKey, { company_id: activeCompanyId });
-      if (!isValid) {
+      if (!verified.ok) {
         const nextAttempts = failedAttempts + 1;
         setFailedAttempts(nextAttempts);
         logVaultAudit('UNLOCK_FAILED', `Nhập sai Mật khẩu Két (Lần ${nextAttempts})`, 'Két sắt Tài khoản');
@@ -408,13 +479,18 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
         return;
       }
 
-      // 3. Giải mã payload danh sách tài khoản (kiểm tra chặt AAD nếu v2)
-      const items = await decryptJson(encryptedItems, derivedKey, {
-        aad: Number(encryptedItems?.v || version || 1) >= 2 ? { company_id: activeCompanyId, record_type: 'ACCOUNTANT_VAULT' } : undefined,
+      // 3. Giải mã payload danh sách tài khoản bằng đúng ngữ cảnh đã khớp
+      const items = await decryptJson(encryptedItems, verified.derivedKey, {
+        version: verified.matchedVersion,
+        aad:
+          verified.matchedVersion >= 2
+            ? { company_id: verified.matchedCompanyId, record_type: 'ACCOUNTANT_VAULT' }
+            : undefined,
       });
 
       // 4. Mở két thành công: Lưu RAM, reset bộ đếm lỗi
-      setMasterKey(derivedKey);
+      setActiveVaultCompanyId(verified.matchedCompanyId);
+      setMasterKey(verified.derivedKey);
       setDecryptedItems(Array.isArray(items) ? items : []);
       setFailedAttempts(0);
       setTimeLeft(INACTIVITY_TIMEOUT_SECONDS);
@@ -431,19 +507,51 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
   // =========================================================================
   // HÀNH ĐỘNG: RESET KÉT KHẨN CẤP (EMERGENCY RESET)
   // =========================================================================
-  const handleConfirmResetVault = () => {
+  const handleConfirmResetVault = async () => {
     if (resetInputConfirm.trim() !== 'XOA KET TAI KHOAN') {
       showToast('Vui lòng nhập chính xác cụm từ: XOA KET TAI KHOAN để xác nhận.', 'error');
       return;
     }
 
-    resetAccountantVault();
+    await resetAccountantVault();
     logVaultAudit('RESET', 'Đặt lại Két sắt khẩn cấp (Toàn bộ dữ liệu mật đã được xóa)', 'Két sắt Tài khoản');
     setMasterKey(null);
     setDecryptedItems([]);
+    setActiveVaultCompanyId('');
     setIsResetConfirmModalOpen(false);
     setResetInputConfirm('');
     showToast('Đã xóa trắng Két sắt thành công. Bạn có thể thiết lập mật khẩu mới.', 'info');
+  };
+
+  // Tải bản sao lưu Két sắt (dạng JSON đã mã hóa AES-GCM — tuyệt đối không lộ plaintext)
+  const handleExportEncryptedBackup = () => {
+    if (!encryptedAccountantVault?.isInitialized || !encryptedAccountantVault?.encryptedItems?.ciphertext) {
+      showToast('Chưa có dữ liệu Két sắt để sao lưu.', 'error');
+      return;
+    }
+    const backupObj = {
+      type: 'HSP_ACCOUNTANT_VAULT_ENCRYPTED_BACKUP',
+      exported_at: new Date().toISOString(),
+      version: Number(encryptedAccountantVault.version || 2),
+      kdf: 'PBKDF2-SHA256',
+      iterations: Number(encryptedAccountantVault.iterations || VAULT_KDF_ITERATIONS_V2),
+      company_id: activeVaultCompanyId || encryptedAccountantVault.company_id || userProfile?.company_id || 'DEFAULT',
+      salt: encryptedAccountantVault.salt,
+      verifier: encryptedAccountantVault.verifier,
+      encryptedItems: encryptedAccountantVault.encryptedItems,
+      itemCount: decryptedItems.length,
+    };
+    const blob = new Blob([JSON.stringify(backupObj, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `SaoLuu_KetSatKeToan_${getTodayVN()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    logVaultAudit('EXPORT_BACKUP', `Xuất tệp sao lưu Két sắt mã hóa (${decryptedItems.length} tài khoản)`, 'Két sắt Tài khoản');
+    showToast(`Đã tải tệp sao lưu Két sắt đã mã hóa (${decryptedItems.length} tài khoản).`);
   };
 
   // =========================================================================
@@ -576,22 +684,32 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
         updatedList = [newItem, ...decryptedItems];
       }
 
-      // Mã hóa lại danh sách bằng masterKey hiện hành + AAD gắn ngữ cảnh
+      // Mã hóa lại danh sách bằng masterKey hiện hành + AAD gắn ngữ cảnh nhất quán
+      const targetCompanyId =
+        activeVaultCompanyId || encryptedAccountantVault?.company_id || userProfile?.company_id || 'DEFAULT';
       const vaultAad = {
-        company_id: userProfile?.company_id || encryptedAccountantVault?.company_id || 'DEFAULT',
+        company_id: targetCompanyId,
         record_type: 'ACCOUNTANT_VAULT',
       };
       const encryptedPayload = await encryptJson(updatedList, masterKey, {
         salt: encryptedAccountantVault?.salt,
-        iterations: VAULT_KDF_ITERATIONS_V2,
+        iterations: Number(encryptedAccountantVault?.iterations || VAULT_KDF_ITERATIONS_V2),
         aad: vaultAad,
       });
 
-      // Lưu state mã hóa
-      saveEncryptedVault({
+      // Lưu đồng bộ lên Supabase trước khi xác nhận thành công
+      const saveRes = await saveEncryptedVault({
+        company_id: targetCompanyId,
+        version: 2,
+        iterations: Number(encryptedAccountantVault?.iterations || VAULT_KDF_ITERATIONS_V2),
         encryptedItems: encryptedPayload,
         itemCount: updatedList.length,
       });
+
+      if (saveRes?.error) {
+        setItemFormError(`Không thể lưu lên máy chủ Supabase: ${saveRes.error}`);
+        return;
+      }
 
       // Cập nhật RAM state
       setDecryptedItems(updatedList);
@@ -613,20 +731,30 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
   const executeDeleteItem = async (item) => {
     try {
       const updatedList = decryptedItems.filter((it) => it.id !== item.id);
+      const targetCompanyId =
+        activeVaultCompanyId || encryptedAccountantVault?.company_id || userProfile?.company_id || 'DEFAULT';
       const vaultAad = {
-        company_id: userProfile?.company_id || encryptedAccountantVault?.company_id || 'DEFAULT',
+        company_id: targetCompanyId,
         record_type: 'ACCOUNTANT_VAULT',
       };
       const encryptedPayload = await encryptJson(updatedList, masterKey, {
         salt: encryptedAccountantVault?.salt,
-        iterations: VAULT_KDF_ITERATIONS_V2,
+        iterations: Number(encryptedAccountantVault?.iterations || VAULT_KDF_ITERATIONS_V2),
         aad: vaultAad,
       });
 
-      saveEncryptedVault({
+      const saveRes = await saveEncryptedVault({
+        company_id: targetCompanyId,
+        version: 2,
+        iterations: Number(encryptedAccountantVault?.iterations || VAULT_KDF_ITERATIONS_V2),
         encryptedItems: encryptedPayload,
         itemCount: updatedList.length,
       });
+
+      if (saveRes?.error) {
+        showToast(`Không thể cập nhật Két trên Supabase: ${saveRes.error}`, 'error');
+        return;
+      }
 
       setDecryptedItems(updatedList);
       logVaultAudit('DELETE_ITEM', `Xóa tài khoản [${item.service_name}] khỏi Két`, item.service_name);
@@ -677,18 +805,25 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
 
     try {
       setIsChangingPass(true);
-      const { salt, verifier, version, iterations, company_id: vaultCompanyId } = encryptedAccountantVault;
-      const activeCompanyId = userProfile?.company_id || vaultCompanyId || 'DEFAULT';
-      const oldIter = Number(iterations || (Number(version || 1) >= 2 ? VAULT_KDF_ITERATIONS_V2 : VAULT_KDF_ITERATIONS_V1));
 
-      // 1. Xác thực mật khẩu cũ
-      const oldKey = await deriveKeyFromPassphrase(changeOldPass, salt, { iterations: oldIter });
-      const isOldValid = await verifyVaultPassphrase(verifier, oldKey, { company_id: activeCompanyId });
-      if (!isOldValid) {
+      // Bảo vệ chống mất dữ liệu: không bao giờ ghi đè rỗng nếu két trên máy chủ đang có tài khoản
+      if (decryptedItems.length === 0 && Number(encryptedAccountantVault?.itemCount || 0) > 0) {
+        setChangePassError(
+          'Phát hiện danh sách tài khoản trong RAM đang trống trong khi Két có dữ liệu. Vui lòng khóa két và mở lại trước khi đổi mật khẩu.'
+        );
+        return;
+      }
+
+      // 1. Xác thực mật khẩu cũ (hỗ trợ cả sau F5 / Realtime)
+      const verifiedOld = await resolveVerifiedVaultContext(changeOldPass, encryptedAccountantVault);
+      if (!verifiedOld.ok) {
         setChangePassError('Mật khẩu Két hiện tại không đúng.');
         logVaultAudit('CHANGE_PASS_FAILED', 'Nhập sai mật khẩu cũ khi đổi Mật khẩu Két', 'Két sắt Tài khoản');
         return;
       }
+
+      const activeCompanyId =
+        userProfile?.company_id || verifiedOld.matchedCompanyId || encryptedAccountantVault?.company_id || 'DEFAULT';
 
       // 2. Sinh muối mới và dẫn xuất khóa v2 600,000 vòng
       const newSalt = generateSalt(16);
@@ -706,8 +841,22 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
         aad: { company_id: activeCompanyId, record_type: 'ACCOUNTANT_VAULT' },
       });
 
-      // 5. Lưu vào persistent state
-      saveEncryptedVault({
+      // 4. Tự kiểm tra giải mã khứ hồi (Round-trip Self-Test) TRƯỚC khi ghi đè Supabase
+      const verifyCheck = await verifyVaultPassphrase(newVerifier, newKey, {
+        version: 2,
+        company_id: activeCompanyId,
+      });
+      const roundTripItems = await decryptJson(reEncryptedPayload, newKey, {
+        version: 2,
+        aad: { company_id: activeCompanyId, record_type: 'ACCOUNTANT_VAULT' },
+      });
+      if (!verifyCheck || !Array.isArray(roundTripItems) || roundTripItems.length !== decryptedItems.length) {
+        throw new Error('Kiểm tra giải mã khứ hồi thất bại — đã hủy thao tác để bảo toàn dữ liệu cũ.');
+      }
+
+      // 5. Lưu đồng bộ lên Supabase trước khi xác nhận
+      const saveRes = await saveEncryptedVault({
+        isInitialized: true,
         version: 2,
         kdf: 'PBKDF2-SHA256',
         iterations: VAULT_KDF_ITERATIONS_V2,
@@ -718,15 +867,25 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
         itemCount: decryptedItems.length,
       });
 
+      if (saveRes?.error) {
+        setChangePassError(`Không thể lưu mật khẩu mới lên máy chủ Supabase: ${saveRes.error}`);
+        return;
+      }
+
       // 6. Cập nhật masterKey trong RAM
+      setActiveVaultCompanyId(activeCompanyId);
       setMasterKey(newKey);
       setIsChangePassModalOpen(false);
       setChangeOldPass('');
       setChangeNewPass('');
       setChangeConfirmPass('');
 
-      logVaultAudit('CHANGE_MASTER_KEY', 'Thay đổi Mật khẩu Két thành công (Tái mã hóa toàn bộ dữ liệu)', 'Két sắt Tài khoản');
-      showToast('Đã đổi Mật khẩu Két sắt thành công! Toàn bộ tài khoản đã được tái mã hóa bằng khóa mới.');
+      logVaultAudit(
+        'CHANGE_MASTER_KEY',
+        `Thay đổi Mật khẩu Két thành công (Bảo toàn & tái mã hóa ${decryptedItems.length} tài khoản)`,
+        'Két sắt Tài khoản'
+      );
+      showToast(`Đã đổi Mật khẩu Két sắt thành công! Bảo toàn nguyên vẹn ${decryptedItems.length} tài khoản.`);
     } catch (err) {
       console.error('Lỗi đổi mật khẩu két:', err);
       setChangePassError(`Lỗi xử lý: ${err.message}`);
@@ -1169,6 +1328,16 @@ export default function AccountantVault({ searchQuery = '', setActiveTab }) {
             <i className="ph ph-hourglass text-sm"></i>
             <span>Tự động khóa: {formatCountdown(timeLeft)}</span>
           </div>
+
+          <button
+            type="button"
+            onClick={handleExportEncryptedBackup}
+            className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-[var(--radius-md)] text-xs font-semibold transition flex items-center gap-1.5"
+            title="Tải tệp sao lưu Két sắt (đã mã hóa AES-GCM) về máy phòng ngừa mất dữ liệu"
+          >
+            <i className="ph ph-download-simple text-sm text-slate-500"></i>
+            <span>Sao lưu mã hóa</span>
+          </button>
 
           <button
             type="button"
