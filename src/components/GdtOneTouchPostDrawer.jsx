@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import {
   postPurchaseFromGdt,
@@ -6,6 +7,11 @@ import {
   getTctStatusMeta,
   isTctStatusBlocked,
 } from '../services/gdtInvoiceService';
+import {
+  fetchStationInvoiceSerials,
+  resolveStationByInvoiceSerial,
+  buildValidatedStationSplits,
+} from '../services/stationAllocationService';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import { getEffectiveChartOfAccounts } from '../utils/tt99CustomAccounts';
 import { matchFuelItem } from '../utils/fuelMatcher';
@@ -55,6 +61,7 @@ const fmtVnd = (n) => `${Math.round(Number(n || 0)).toLocaleString('vi-VN')} ₫
  * Điền sẵn 95% dữ liệu từ `public.gdt_invoices`, tự xem trước định khoản Nợ/Có đúng chuẩn TT99 & Nhóm thuế 1–5.
  */
 export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
+  const { userProfile } = useAuth();
   const {
     stations = [],
     partners = [],
@@ -151,6 +158,46 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
     return Array.from(map.entries()).map(([code, label]) => ({ code, label }));
   }, [bankAccounts, systemConfig]);
 
+  // Tự nhận diện Trạm theo Ký hiệu hóa đơn (OUTBOUND) + Phân bổ xe ghép 2 trạm (INBOUND 1561 / 1562)
+  const [serialAutoHint, setSerialAutoHint] = useState(null); // { matched, stationCode, serial, hasRules }
+  const [splitAcrossStations, setSplitAcrossStations] = useState(false);
+  const [stationSplitRows, setStationSplitRows] = useState([]);
+
+  const invoiceFuelLiters = useMemo(() => {
+    const items = Array.isArray(invoice?.items) ? invoice.items : [];
+    return items.reduce((s, it) => s + Number(it?.quantity || 0), 0);
+  }, [invoice?.items]);
+
+  const canSplitStations =
+    isInbound &&
+    stations.length >= 2 &&
+    (debitAccount === '1561' || debitAccount === '1562' || postingMode === 'INVENTORY_STOCK');
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!invoice || isInbound || !userProfile?.company_id) {
+      setSerialAutoHint(null);
+      return undefined;
+    }
+    fetchStationInvoiceSerials({ companyId: userProfile.company_id }).then((res) => {
+      if (cancelled) return;
+      const rules = Array.isArray(res?.data) ? res.data : [];
+      if (rules.length === 0) {
+        setSerialAutoHint(null);
+        return;
+      }
+      const serial = invoice.invoice_series || invoice.invoice_serial || '';
+      const m = resolveStationByInvoiceSerial(serial, rules, stations);
+      setSerialAutoHint({ matched: m.matched, stationCode: m.stationCode, serial, hasRules: true });
+      if (m.matched && m.stationId) {
+        setStationId(m.stationId);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [invoice, isInbound, userProfile?.company_id, stations]);
+
   // Tab 2: Nhập bồn (INBOUND) / Xuất kho giá vốn (OUTBOUND)
   const [tankAllocations, setTankAllocations] = useState([]);
   const [postCogs, setPostCogs] = useState(false);
@@ -212,12 +259,34 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
   const totalAmt = Number(invoice?.total_amount || subtotal + envTax + vatAmt);
 
   // Xem trước định khoản Nợ / Có tự động theo thời gian thực (khớp 100% SQL post_purchase/sales_from_gdt_rpc)
+  const splitValidation = useMemo(() => {
+    if (!splitAcrossStations || !canSplitStations) return null;
+    const no1331 = vatGroup === 2 || vatGroup === 5;
+    const baseDebit = subtotal + envTax + (no1331 ? vatAmt : 0);
+    return buildValidatedStationSplits(
+      stationSplitRows,
+      baseDebit,
+      debitAccount === '1561' ? invoiceFuelLiters : 0
+    );
+  }, [splitAcrossStations, canSplitStations, stationSplitRows, subtotal, envTax, vatAmt, vatGroup, debitAccount, invoiceFuelLiters]);
+
   const previewLines = useMemo(() => {
     const lines = [];
     if (isInbound) {
       const no1331 = vatGroup === 2 || vatGroup === 5;
       const baseDebit = subtotal + envTax + (no1331 ? vatAmt : 0);
-      if (baseDebit > 0) {
+      if (splitAcrossStations && canSplitStations && splitValidation?.valid && splitValidation.splits.length > 0) {
+        splitValidation.splits.forEach((sp) => {
+          const st = stations.find((s) => String(s.id) === String(sp.station_id));
+          const stCode = st?.station_code || st?.code || 'Trạm';
+          lines.push({
+            debit: debitAccount,
+            credit: creditAccount,
+            amount: sp.amount,
+            note: `Phân bổ về ${stCode}${sp.quantity_liters > 0 ? ` (${sp.quantity_liters.toLocaleString('vi-VN')} Lít)` : ''}`,
+          });
+        });
+      } else if (baseDebit > 0) {
         lines.push({
           debit: debitAccount,
           credit: creditAccount,
@@ -267,7 +336,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
       }
     }
     return lines;
-  }, [isInbound, subtotal, envTax, vatAmt, vatGroup, debitAccount, creditAccount, postCogs, cogsAmount]);
+  }, [isInbound, subtotal, envTax, vatAmt, vatGroup, debitAccount, creditAccount, postCogs, cogsAmount, splitAcrossStations, canSplitStations, splitValidation, stations]);
 
   if (!invoice) return null;
 
@@ -340,7 +409,8 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
     try {
       let result;
       if (isInbound) {
-        const cleanAllocs =
+        let stationAllocationsPayload = undefined;
+        let cleanAllocs =
           postingMode === 'INVENTORY_STOCK'
             ? tankAllocations
                 .filter((a) => a.tank_id && Number(a.actual_liters) > 0)
@@ -352,9 +422,34 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                 }))
             : [];
 
+        if (splitAcrossStations && canSplitStations) {
+          if (!splitValidation?.valid) {
+            setErrorMsg(splitValidation?.error || 'Số liệu phân bổ về nhiều trạm chưa khớp giá trị hóa đơn.');
+            setSubmitting(false);
+            return;
+          }
+          stationAllocationsPayload = splitValidation.splits;
+          // Nếu kế toán chọn luôn bồn ở từng trạm trong bảng chia xe ghép -> tự động đổ vào tank_allocations
+          if (postingMode === 'INVENTORY_STOCK' && cleanAllocs.length === 0) {
+            const splitTanks = splitValidation.splits
+              .filter((sp) => sp.tank_id && Number(sp.quantity_liters) > 0)
+              .map((sp) => ({
+                tank_id: sp.tank_id,
+                actual_liters: Number(sp.quantity_liters),
+                doc_liters: Number(sp.quantity_liters),
+                unit_price:
+                  Number(sp.quantity_liters) > 0
+                    ? Math.round(Number(sp.amount) / Number(sp.quantity_liters))
+                    : 0,
+                amount: Number(sp.amount),
+              }));
+            if (splitTanks.length > 0) cleanAllocs = splitTanks;
+          }
+        }
+
         result = await postPurchaseFromGdt({
           gdt_invoice_id: invoice.id,
-          station_id: stationId || null,
+          station_id: splitAcrossStations && canSplitStations ? null : stationId || null,
           supplier_id: partnerId || null,
           posting_mode: postingMode,
           debit_account: debitAccount,
@@ -364,6 +459,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
           tax_exclusion_reason: taxExclusionReason.trim() || null,
           description: description.trim(),
           tank_allocations: cleanAllocs,
+          station_allocations: stationAllocationsPayload,
           asset_kind: postingMode === 'ASSET_OR_TOOL' ? (assetKind === 'TOOL' ? 'TOOL' : 'ASSET') : undefined,
           useful_life_months: postingMode === 'ASSET_OR_TOOL' && assetKind !== 'TOOL' ? Number(usefulMonths || 60) : undefined,
           allocation_months: postingMode === 'ASSET_OR_TOOL' && assetKind === 'TOOL' ? Number(usefulMonths || 12) : undefined,
@@ -602,23 +698,217 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Trạm xăng dầu / Bộ phận {!isInbound && <span className="text-rose-600">*</span>}
-                  </label>
-                  <select
-                    value={stationId}
-                    onChange={(e) => setStationId(e.target.value)}
-                    className="w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--line)] bg-white"
-                  >
-                    {isInbound && <option value="">Văn phòng công ty (VP)</option>}
-                    {(stations || []).map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.station_code || s.code} — {s.station_name || s.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Trạm xăng dầu / Bộ phận {!isInbound && <span className="text-rose-600">*</span>}
+                    </label>
+                    {canSplitStations && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !splitAcrossStations;
+                          setSplitAcrossStations(next);
+                          if (next && stationSplitRows.length === 0) {
+                            const no1331 = vatGroup === 2 || vatGroup === 5;
+                            const baseDebit = subtotal + envTax + (no1331 ? vatAmt : 0);
+                            const firstTwo = stations.slice(0, 2);
+                            const halfLiters = invoiceFuelLiters > 0 ? Math.round(invoiceFuelLiters / 2) : 0;
+                            const halfAmt = Math.round(baseDebit / 2);
+                            setStationSplitRows(
+                              firstTwo.map((s, idx) => ({
+                                station_id: s.id,
+                                tank_id: '',
+                                quantity_liters:
+                                  debitAccount === '1561' && invoiceFuelLiters > 0
+                                    ? idx === 0
+                                      ? halfLiters
+                                      : Math.max(0, invoiceFuelLiters - halfLiters)
+                                    : 0,
+                                amount:
+                                  debitAccount === '1562' || invoiceFuelLiters <= 0
+                                    ? idx === 0
+                                      ? halfAmt
+                                      : Math.max(0, baseDebit - halfAmt)
+                                    : 0,
+                              }))
+                            );
+                          }
+                        }}
+                        className="text-[11px] font-bold text-teal-700 hover:underline cursor-pointer"
+                      >
+                        {splitAcrossStations ? '← Nhập thẳng 1 trạm' : '+ Chia xe ghép 2 trạm'}
+                      </button>
+                    )}
+                  </div>
+                  {!splitAcrossStations ? (
+                    <select
+                      value={stationId}
+                      onChange={(e) => setStationId(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--line)] bg-white"
+                    >
+                      {isInbound && <option value="">Văn phòng công ty (VP)</option>}
+                      {(stations || []).map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.station_code || s.code} — {s.station_name || s.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="px-2.5 py-2 text-xs rounded-lg border border-teal-200 bg-teal-50/70 text-teal-900 font-semibold">
+                      Đang bật chế độ chia xe ghép nhiều trạm bên dưới
+                    </div>
+                  )}
+                  {!isInbound && serialAutoHint?.hasRules && (
+                    <p
+                      className={`text-[11px] mt-1 font-medium ${
+                        serialAutoHint.matched ? 'text-emerald-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {serialAutoHint.matched
+                        ? `Tự động gắn Trạm ${serialAutoHint.stationCode} theo ký hiệu ${serialAutoHint.serial}.`
+                        : `Ký hiệu ${serialAutoHint.serial} chưa khai báo trong Cài đặt → Chi nhánh & Trạm.`}
+                    </p>
+                  )}
                 </div>
               </div>
+
+              {/* Khung chia xe ghép nhiều trạm (1561 xăng dầu hoặc 1562 cước vận chuyển) */}
+              {splitAcrossStations && canSplitStations && (
+                <div className="p-3 rounded-lg border border-teal-200 bg-teal-50/40 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">
+                      Phân bổ {debitAccount === '1562' ? 'cước vận chuyển (1562)' : 'xăng dầu nhập kho (1561)'} cho từng cửa hàng
+                    </span>
+                    <span className="text-[11px] text-slate-600 font-mono">
+                      {debitAccount === '1561' && invoiceFuelLiters > 0
+                        ? `Tổng HĐ: ${invoiceFuelLiters.toLocaleString('vi-VN')} Lít`
+                        : `Giá trị phân bổ: ${fmtVnd(subtotal + envTax + (vatGroup === 2 || vatGroup === 5 ? vatAmt : 0))}`}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    {stationSplitRows.map((row, idx) => {
+                      const rowTanks = (tankBaremTables || []).filter(
+                        (t) => String(t.station_id) === String(row.station_id)
+                      );
+                      return (
+                        <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-white p-2 rounded border border-slate-200">
+                          <div className="col-span-4">
+                            <select
+                              value={row.station_id}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setStationSplitRows((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, station_id: val, tank_id: '' } : r))
+                                );
+                              }}
+                              className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded bg-white font-semibold"
+                            >
+                              {(stations || []).map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.station_code || s.code} — {s.station_name || s.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          {debitAccount === '1561' && invoiceFuelLiters > 0 ? (
+                            <>
+                              <div className="col-span-4">
+                                <select
+                                  value={row.tank_id || ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setStationSplitRows((prev) =>
+                                      prev.map((r, i) => (i === idx ? { ...r, tank_id: val } : r))
+                                    );
+                                  }}
+                                  className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded bg-white"
+                                >
+                                  <option value="">-- Bồn chứa (tùy chọn) --</option>
+                                  {rowTanks.map((t) => (
+                                    <option key={t.id} value={t.id}>
+                                      {t.tank_code} ({t.item_code || t.fuel_type})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div className="col-span-3">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  placeholder="Số lít"
+                                  value={row.quantity_liters}
+                                  onChange={(e) => {
+                                    const val = Number(e.target.value || 0);
+                                    setStationSplitRows((prev) =>
+                                      prev.map((r, i) => (i === idx ? { ...r, quantity_liters: val } : r))
+                                    );
+                                  }}
+                                  className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded font-mono text-right font-semibold"
+                                />
+                              </div>
+                            </>
+                          ) : (
+                            <div className="col-span-7">
+                              <input
+                                type="number"
+                                min="0"
+                                step="1000"
+                                placeholder="Số tiền phân bổ (VNĐ)"
+                                value={row.amount}
+                                onChange={(e) => {
+                                  const val = Number(e.target.value || 0);
+                                  setStationSplitRows((prev) =>
+                                    prev.map((r, i) => (i === idx ? { ...r, amount: val } : r))
+                                  );
+                                }}
+                                className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded font-mono text-right font-semibold"
+                              />
+                            </div>
+                          )}
+                          <div className="col-span-1 text-right">
+                            {stationSplitRows.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => setStationSplitRows((prev) => prev.filter((_, i) => i !== idx))}
+                                className="text-rose-500 hover:text-rose-700 cursor-pointer"
+                                title="Xóa dòng"
+                              >
+                                <i className="ph ph-trash text-sm" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStationSplitRows((prev) => [
+                          ...prev,
+                          { station_id: stations[prev.length % stations.length]?.id || '', tank_id: '', quantity_liters: 0, amount: 0 },
+                        ])
+                      }
+                      className="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer"
+                    >
+                      + Thêm dòng trạm / bồn
+                    </button>
+                    {splitValidation && (
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          splitValidation.valid ? 'text-emerald-700' : 'text-rose-600'
+                        }`}
+                      >
+                        {splitValidation.valid ? 'Khớp 100% giá trị hóa đơn' : splitValidation.error}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Tài khoản Nợ / Có */}
               <div className="grid grid-cols-2 gap-3">

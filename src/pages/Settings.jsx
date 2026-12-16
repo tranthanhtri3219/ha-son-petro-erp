@@ -31,6 +31,7 @@ import StationBccSection from '../components/infrastructure/StationBccSection';
 import StationFormModal from '../components/infrastructure/StationFormModal';
 import TankFormModal from '../components/infrastructure/TankFormModal';
 import PumpNozzleFormModal from '../components/infrastructure/PumpNozzleFormModal';
+import StationInvoiceSerialsPanel from '../components/infrastructure/StationInvoiceSerialsPanel';
 import PermissionsTab from '../components/settings/PermissionsTab';
 
 export default function Settings() {
@@ -42,6 +43,9 @@ export default function Settings() {
     fuelCategories = [],
     chartOfAccounts = [],
     partners = [],
+    salesInvoices = [],
+    gdtInvoices = [],
+    refreshAccountingPeriod,
     shiftLogs = [],
     tankLogs = [],
     systemConfig,
@@ -1210,6 +1214,17 @@ export default function Settings() {
                   })
                 )}
               </div>
+
+              {/* Ánh xạ Ký hiệu / Mẫu Hóa đơn bán ra theo từng Cửa hàng (CH22: 2 mẫu, CH18: 3 mẫu...) */}
+              <StationInvoiceSerialsPanel
+                companyId={userProfile?.company_id || null}
+                userId={userProfile?.id || null}
+                stations={stations}
+                salesInvoices={salesInvoices}
+                gdtInvoices={gdtInvoices}
+                canEdit={isAuthorized}
+                onRelinked={() => refreshAccountingPeriod?.({ silent: true })}
+              />
 
               {/* Card Ma Trận Cước Vận Chuyển Kho Đầu Mối -> Cửa Hàng (110 - 250 đ/L) */}
               <div className="border border-slate-200 rounded-[var(--radius-lg)] p-5 bg-white space-y-4">

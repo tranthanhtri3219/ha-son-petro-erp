@@ -14,6 +14,7 @@
  */
 
 import { matchFuelItem } from './fuelMatcher.js';
+import { resolveStationByInvoiceSerial } from '../services/stationAllocationService.js';
 
 export const RETAIL_PARTNER_CODE = 'KHACH_LE';
 export const RETAIL_PARTNER_NAME = 'Khách lẻ tại trạm (Tiền mặt / QR / POS)';
@@ -403,6 +404,7 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
   const {
     stations = [],
     partners = [],
+    stationInvoiceSerials = [],
     defaultStationId = '',
     hasM16InPeriod = false,
   } = context;
@@ -421,7 +423,21 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
     if (isRetailSummary && String(p?.partner_code || '').trim().toUpperCase() === RETAIL_PARTNER_CODE) return true;
     return false;
   });
-  const stationId = invoice?.station_id || defaultStationId || stations?.[0]?.id || '';
+
+  // Ưu tiên cao nhất: Tự nhận diện Trạm theo Ký hiệu hóa đơn (CH22: 2 mẫu, CH18: 3 mẫu)
+  const serialMatch = resolveStationByInvoiceSerial(
+    invoice?.invoice_series || invoice?.invoice_serial,
+    stationInvoiceSerials,
+    stations
+  );
+  const hasConfiguredSerials =
+    Array.isArray(stationInvoiceSerials) && stationInvoiceSerials.some((s) => s && s.is_active !== false);
+  const serialUnmapped = Boolean(hasConfiguredSerials && !serialMatch.matched && (invoice?.invoice_series || invoice?.invoice_serial));
+  const stationId =
+    serialMatch.matched
+      ? serialMatch.stationId
+      : invoice?.station_id || defaultStationId || stations?.[0]?.id || '';
+  const stationDetectedBySerial = Boolean(serialMatch.matched);
 
   if (blocked) {
     return {
@@ -455,6 +471,8 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
       partner_id: matchedPartner?.id || '',
       partner_missing: false,
       station_id: stationId,
+      station_detected_by_serial: stationDetectedBySerial,
+      serial_unmapped: serialUnmapped,
       debit_account: '131',
       credit_account: '5111',
       description:
@@ -462,13 +480,17 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
           ? `${invoice.buyer_name} ngày ${invoice.invoice_date}`
           : invoice?.items?.[0]?.name ||
             `Doanh thu bán lẻ ngày ${invoice.invoice_date} (${invoice.invoice_series}/${invoice.invoice_no})`,
-      confidence: overlapWarning ? 'REVIEW' : 'HIGH',
-      selected: !overlapWarning,
+      confidence: overlapWarning || serialUnmapped ? 'REVIEW' : 'HIGH',
+      selected: !overlapWarning && !serialUnmapped,
       needsAi: false,
-      sourceRule: overlapWarning ? 'RETAIL_M16_OVERLAP' : 'RETAIL_NO_M16',
+      sourceRule: overlapWarning ? 'RETAIL_M16_OVERLAP' : serialUnmapped ? 'SERIAL_UNMAPPED' : 'RETAIL_NO_M16',
       reason: overlapWarning
         ? 'CẢNH BÁO: Kỳ này đã có Chốt ca M16 — bỏ chọn để tránh trùng doanh thu (dùng Ghép M16).'
-        : 'Khách lẻ không lấy HĐ (chưa có M16) → Treo Nợ 131 (KHACH_LE) / Có 5111 + 33311 để đối chiếu Tiền mặt & QR/POS.',
+        : serialUnmapped
+          ? `CẢNH BÁO: Ký hiệu ${invoice.invoice_series} chưa khai báo trong Cài đặt → Chi nhánh & Trạm. Hãy chọn trạm thủ công hoặc khai báo ký hiệu.`
+          : stationDetectedBySerial
+            ? `Tự gắn Trạm ${serialMatch.stationCode} theo ký hiệu ${invoice.invoice_series} → Treo Nợ 131 (KHACH_LE) / Có 5111 + 33311.`
+            : 'Khách lẻ không lấy HĐ (chưa có M16) → Treo Nợ 131 (KHACH_LE) / Có 5111 + 33311 để đối chiếu Tiền mặt & QR/POS.',
     };
   }
 
@@ -481,16 +503,22 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
     partner_id: matchedPartner?.id || '',
     partner_missing: !matchedPartner,
     station_id: stationId,
+    station_detected_by_serial: stationDetectedBySerial,
+    serial_unmapped: serialUnmapped,
     debit_account: '131',
     credit_account: '5111',
     description: `Hạch toán HĐ bán ra B2B ${invoice.invoice_series}/${invoice.invoice_no} — ${buyerName}`,
-    confidence: tctStatus === 'ADJUSTED' ? 'REVIEW' : 'HIGH',
-    selected: tctStatus !== 'ADJUSTED',
+    confidence: tctStatus === 'ADJUSTED' || serialUnmapped ? 'REVIEW' : 'HIGH',
+    selected: tctStatus !== 'ADJUSTED' && !serialUnmapped,
     needsAi: false,
-    sourceRule: 'SALES_B2B_131',
-    reason: matchedPartner
-      ? `HĐ bán ra B2B (khớp KH ${matchedPartner.name || buyerName}) → Nợ 131 / Có 5111 + 33311.`
-      : 'HĐ bán ra B2B (tự tạo nhanh KH theo MST) → Nợ 131 / Có 5111 + 33311.',
+    sourceRule: serialUnmapped ? 'SERIAL_UNMAPPED' : 'SALES_B2B_131',
+    reason: serialUnmapped
+      ? `CẢNH BÁO: Ký hiệu ${invoice.invoice_series} chưa khai báo trong Cài đặt → Chi nhánh & Trạm.`
+      : stationDetectedBySerial
+        ? `Tự gắn Trạm ${serialMatch.stationCode} theo ký hiệu ${invoice.invoice_series} (${matchedPartner ? `khớp KH ${matchedPartner.name || buyerName}` : 'tự tạo KH theo MST'}) → Nợ 131 / Có 5111 + 33311.`
+        : matchedPartner
+          ? `HĐ bán ra B2B (khớp KH ${matchedPartner.name || buyerName}) → Nợ 131 / Có 5111 + 33311.`
+          : 'HĐ bán ra B2B (tự tạo nhanh KH theo MST) → Nợ 131 / Có 5111 + 33311.',
   };
 }
 

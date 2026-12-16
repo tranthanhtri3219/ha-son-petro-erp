@@ -36,6 +36,13 @@ export function normalizeFuelKey(raw = '') {
     s === 'DAUDO'
   ) return 'DO_005S';
   if (
+    s === 'RON95_V' ||
+    s === 'RON95_E10_V' ||
+    s === 'RON95_M5' ||
+    s === 'XANG_A95_V' ||
+    s === 'XANG_E10_V'
+  ) return 'RON95_V';
+  if (
     s === 'RON95_III' ||
     s === 'RON95_E10_M3' ||
     s === 'RON95_M3' ||
@@ -944,5 +951,138 @@ export function buildMonthlyCOGSJournalPlan({
     requiresChiefAccountantConfirmation: totalExcessLossAmount > 0 && !options.chiefAccountantConfirmed,
     pendingSurplus3381Approval: totalSurplusAmount > 0 && !surplusApproved,
     details,
+  };
+}
+
+/**
+ * Tính Giá vốn Xuất kho BQGQ TÁCH RIÊNG THEO TỪNG CỬA HÀNG (CH22 vs CH18) kèm cước 1562 theo từng trạm
+ * và tổng hợp hợp nhất lên BCTC toàn Công ty (VAS 02 & TT 99/2025/TT-BTC).
+ */
+export function computeMonthlyCOGSByStation(params = {}) {
+  const {
+    stations = [],
+    openingBalances = {},
+    tankDeliveries = [],
+    inventoryBatches = [],
+    purchaseInvoices = [],
+    purchaseAllocations = [],
+    salesInvoices = [],
+    shiftLogs = [],
+    tankLogs = [],
+    allJournalEntries = [],
+    ...rest
+  } = params;
+
+  const activeStations = (Array.isArray(stations) ? stations : []).filter((s) => s && s.id);
+  if (activeStations.length === 0) {
+    const unified = computeMonthlyCOGSUnified(params);
+    return {
+      ...unified,
+      byStation: [],
+      consolidated: unified,
+    };
+  }
+
+  const allocsByPiId = new Map();
+  (Array.isArray(purchaseAllocations) ? purchaseAllocations : []).forEach((al) => {
+    if (!al?.purchase_invoice_id) return;
+    const k = String(al.purchase_invoice_id);
+    if (!allocsByPiId.has(k)) allocsByPiId.set(k, []);
+    allocsByPiId.get(k).push(al);
+  });
+
+  const matchesSt = (row, st) => {
+    const stId = String(st.id);
+    const stCode = String(st.station_code || st.code || '').toUpperCase();
+    if (row?.station_id && String(row.station_id) === stId) return true;
+    if (row?.station_code && stCode && String(row.station_code).toUpperCase() === stCode) return true;
+    return false;
+  };
+
+  const byStation = activeStations.map((st) => {
+    const stId = String(st.id);
+    const stCode = st.station_code || st.code || stId;
+
+    // Lọc hóa đơn mua vào (1561 + 1562): nếu có phân bổ xe ghép nhiều trạm -> cắt đúng phần của trạm này
+    const stPurchaseInvoices = [];
+    (Array.isArray(purchaseInvoices) ? purchaseInvoices : []).forEach((pi) => {
+      if (!pi) return;
+      const splits = allocsByPiId.get(String(pi.id));
+      if (splits && splits.length > 0) {
+        const mySplits = splits.filter((sp) => String(sp.station_id) === stId);
+        if (mySplits.length === 0) return;
+        const myAmt = mySplits.reduce((s, sp) => s + Number(sp.amount || 0), 0);
+        const myRatio = mySplits.reduce((s, sp) => s + Number(sp.ratio_pct || 0), 0) / 100;
+        const scaledItems = Array.isArray(pi.items)
+          ? pi.items.map((it) => ({
+              ...it,
+              quantity: Number((Number(it.quantity || 0) * (myRatio > 0 ? myRatio : 1)).toFixed(3)),
+              pre_tax_amount: Math.round(Number(it.pre_tax_amount || it.amount || 0) * (myRatio > 0 ? myRatio : 1)),
+            }))
+          : pi.items;
+        stPurchaseInvoices.push({
+          ...pi,
+          station_id: st.id,
+          station_code: stCode,
+          subtotal_amount: myAmt,
+          pre_tax_amount: myAmt,
+          env_tax_amount: 0,
+          items: scaledItems,
+        });
+      } else if (matchesSt(pi, st)) {
+        stPurchaseInvoices.push(pi);
+      }
+    });
+
+    const stOpeningBalances = {
+      ...openingBalances,
+      inventory: (Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : []).filter((r) =>
+        matchesSt(r, st)
+      ),
+    };
+
+    const cogsResult = computeMonthlyCOGSUnified({
+      ...rest,
+      stations: [st],
+      openingBalances: stOpeningBalances,
+      tankDeliveries: (Array.isArray(tankDeliveries) ? tankDeliveries : []).filter((r) => matchesSt(r, st)),
+      inventoryBatches: (Array.isArray(inventoryBatches) ? inventoryBatches : []).filter((r) => matchesSt(r, st)),
+      purchaseInvoices: stPurchaseInvoices,
+      salesInvoices: (Array.isArray(salesInvoices) ? salesInvoices : []).filter((r) => matchesSt(r, st)),
+      shiftLogs: (Array.isArray(shiftLogs) ? shiftLogs : []).filter((r) => matchesSt(r, st)),
+      tankLogs: (Array.isArray(tankLogs) ? tankLogs : []).filter((r) => matchesSt(r, st)),
+      allJournalEntries: (Array.isArray(allJournalEntries) ? allJournalEntries : []).filter((r) => matchesSt(r, st)),
+    });
+
+    return {
+      station_id: st.id,
+      station_code: stCode,
+      station_name: st.station_name || st.name || stCode,
+      cogsResult,
+    };
+  });
+
+  const validStations = byStation.filter((x) => x.cogsResult?.success);
+  const consolidated = {
+    success: true,
+    monthKey: params.monthKey,
+    totalCommercialAmount: validStations.reduce((s, x) => s + Number(x.cogsResult.totalCommercialAmount || 0), 0),
+    totalCpnbAmount: validStations.reduce((s, x) => s + Number(x.cogsResult.totalCpnbAmount || 0), 0),
+    totalExcessLossAmount: validStations.reduce((s, x) => s + Number(x.cogsResult.totalExcessLossAmount || 0), 0),
+    totalAllCOGS: validStations.reduce((s, x) => s + Number(x.cogsResult.totalAllCOGS || 0), 0),
+    incurredFreight1562: validStations.reduce((s, x) => s + Number(x.cogsResult.incurredFreight1562 || 0), 0),
+    freightAllocatedToCOGS: validStations.reduce((s, x) => s + Number(x.cogsResult.freightAllocatedToCOGS || 0), 0),
+    freightEndingBalance: validStations.reduce((s, x) => s + Number(x.cogsResult.freightEndingBalance || 0), 0),
+    grandTotalCOGSWithFreight: validStations.reduce(
+      (s, x) => s + Number(x.cogsResult.grandTotalCOGSWithFreight || 0),
+      0
+    ),
+  };
+
+  return {
+    success: true,
+    monthKey: params.monthKey,
+    byStation,
+    consolidated,
   };
 }

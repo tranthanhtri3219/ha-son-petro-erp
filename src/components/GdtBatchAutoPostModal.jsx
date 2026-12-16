@@ -7,6 +7,7 @@ import {
   postPurchaseFromGdt,
   postSalesFromGdt,
 } from '../services/gdtInvoiceService';
+import { fetchStationInvoiceSerials } from '../services/stationAllocationService';
 import {
   buildInvoiceItemsSummary,
   buildSupplierAccountHistory,
@@ -147,6 +148,10 @@ export default function GdtBatchAutoPostModal({
       const historyByTax = isInbound
         ? buildSupplierAccountHistory(ctx.purchaseInvoices, ctx.allJournalEntries)
         : new Map();
+      const serialRulesRes = !isInbound && ctx.companyId
+        ? await fetchStationInvoiceSerials({ companyId: ctx.companyId })
+        : { data: [] };
+      const stationInvoiceSerials = Array.isArray(serialRulesRes?.data) ? serialRulesRes.data : [];
       const stationFallback = ctx.defaultStationId || ctx.stations?.[0]?.id || '';
       const preSet = new Set((ctx.preselectedIds || []).map(String));
 
@@ -162,6 +167,7 @@ export default function GdtBatchAutoPostModal({
           : classifyOutboundInvoiceLocal(inv, {
               stations: ctx.stations,
               partners: ctx.partners,
+              stationInvoiceSerials,
               defaultStationId: stationFallback,
               hasM16InPeriod: ctx.hasM16InPeriod,
             });

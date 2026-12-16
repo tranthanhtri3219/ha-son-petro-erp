@@ -2255,7 +2255,7 @@ export default function ExecutiveReports({ setActiveTab }) {
                   <div className="p-3.5 bg-slate-50/70 rounded-xl border border-slate-200 space-y-2 leading-relaxed">
                     <p><b>1. Chế độ kế toán áp dụng:</b> Thông tư số 99/2025/TT-BTC ngày 27/10/2025 của Bộ trưởng Bộ Tài chính ban hành Chế độ kế toán doanh nghiệp.</p>
                     <p><b>2. Đơn vị tiền tệ sử dụng trong kế toán:</b> Đồng Việt Nam (VNĐ).</p>
-                    <p><b>3. Phương pháp kế toán hàng tồn kho:</b> Phương pháp kê khai thường xuyên. Tính giá trị hàng tồn kho và giá vốn xuất kho theo phương pháp <b>Bình quân gia quyền cuối kỳ (BQGQ)</b> cho từng mặt hàng (Xăng E10 RON 95-III, Xăng E10 RON 95-V, Dầu DO 0,05S-II, Dầu DO 0,001S-V).</p>
+                    <p><b>3. Phương pháp kế toán hàng tồn kho:</b> Phương pháp kê khai thường xuyên. Tính giá trị hàng tồn kho và giá vốn xuất kho theo phương pháp <b>Bình quân gia quyền cuối kỳ chi tiết theo từng kho cửa hàng trực thuộc</b> (gồm chi phí thu mua vận chuyển TK 1562 theo từng trạm, sau đó hợp nhất toàn Công ty) cho từng mặt hàng (Xăng E10 RON 95-III, Xăng E10 RON 95-V, Dầu DO 0,05S-II, Dầu DO 0,001S-V).</p>
                     <p><b>4. Phương pháp trích khấu hao TSCĐ:</b> Phương pháp đường thẳng theo Thông tư 45/2013/TT-BTC và Thông tư 99/2025/TT-BTC.</p>
                     <p><b>5. Cơ chế quản lý hao hụt xăng dầu:</b> Áp dụng định mức Thông tư số 43/2015/TT-BCT của Bộ Công Thương. Hao hụt trong định mức hạch toán vào TK 632; hao hụt ngoài định mức hạch toán TK 1381 hoặc TK 811 (loại khỏi chi phí được trừ khi tính thuế TNDN theo quy định).</p>
                   </div>

@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { sameStationId } from '../services/stationInfrastructureService';
+import { fetchPurchaseInvoiceAllocations } from '../services/stationAllocationService';
 import { STANDARD_FUELS } from '../utils/fuelMatcher';
 import { normalizeFuelKey } from '../utils/cogsEngine';
 import {
@@ -42,6 +43,31 @@ export default function WarehouseHub({ setActiveTab }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedFuelCode, setSelectedFuelCode] = useState('DO_005S');
   const [previewDoc, setPreviewDoc] = useState(null);
+  const [purchaseAllocations, setPurchaseAllocations] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!userProfile?.company_id) return undefined;
+    fetchPurchaseInvoiceAllocations({ companyId: userProfile.company_id }).then((res) => {
+      if (!cancelled && Array.isArray(res?.data)) {
+        setPurchaseAllocations(res.data);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [userProfile?.company_id, purchaseInvoices.length]);
+
+  const allocsByPurchaseId = useMemo(() => {
+    const m = new Map();
+    (purchaseAllocations || []).forEach((al) => {
+      if (!al?.purchase_invoice_id || al.allocation_type !== 'FUEL_1561') return;
+      const key = String(al.purchase_invoice_id);
+      if (!m.has(key)) m.set(key, []);
+      m.get(key).push(al);
+    });
+    return m;
+  }, [purchaseAllocations]);
 
   const inPeriod = (rawDate) => {
     if (!periodMonth || periodMonth === 'ALL') return true;
@@ -95,7 +121,7 @@ export default function WarehouseHub({ setActiveTab }) {
         (pm === 'INVENTORY_STOCK' ? '1561' : '');
       const isStock = pm ? pm === 'INVENTORY_STOCK' : /^(156|152|153)/.test(String(drAcc));
       if (!isStock) return;
-      if (!inPeriod(inv.invoice_date || inv.created_at) || !matchStation(inv)) return;
+      if (!inPeriod(inv.invoice_date || inv.created_at)) return;
 
       const subPlusEnv = Math.round(Number(inv.subtotal_amount ?? inv.pre_tax_amount ?? 0) + Number(inv.env_tax_amount || 0));
       const lineItems = normalizeInvoiceLineItems(inv, {
@@ -103,6 +129,44 @@ export default function WarehouseHub({ setActiveTab }) {
         fallbackAmount: subPlusEnv || Number(inv.total_amount || 0),
         itemsCatalog,
       });
+
+      const piSplits = allocsByPurchaseId.get(String(inv.id)) || [];
+      if (piSplits.length > 1) {
+        seenPiIds.add(String(inv.id));
+        if (inv.invoice_no) seenInvNos.add(String(inv.invoice_no).trim());
+        piSplits.forEach((sp, spIdx) => {
+          const spStation = { station_id: sp.station_id, station_code: stationCodeById.get(String(sp.station_id)) || 'CH' };
+          if (!matchStation(spStation)) return;
+          const ratio = Number(sp.ratio_pct || 0) > 0 ? Number(sp.ratio_pct) / 100 : 1 / piSplits.length;
+          const scaledLines = lineItems.map((l) => ({
+            ...l,
+            raw_qty: Number((Number(l.raw_qty || 0) * ratio).toFixed(3)),
+            amount: Math.round(Number(l.amount || 0) * ratio),
+          }));
+          const spQty = Number(sp.quantity_liters || 0) > 0
+            ? Number(sp.quantity_liters)
+            : scaledLines.reduce((s, l) => s + Number(l.raw_qty || 0), 0);
+          list.push({
+            id: `PI-${inv.id}-SP${spIdx}`,
+            source: 'HĐ Mua vào 1561 (Xe ghép)',
+            voucher_no: `PNK-${String(inv.invoice_no || inv.id).slice(-6)}-${spIdx + 1}`,
+            date: (inv.invoice_date || inv.created_at || '').slice(0, 10),
+            invoice_ref: `${inv.invoice_serial ? `${inv.invoice_serial}/` : ''}${inv.invoice_no || ''}`,
+            partner_name: inv.seller_name || 'Nhà cung cấp',
+            partner_tax_code: inv.seller_tax_code || '',
+            station_id: sp.station_id,
+            station_code: spStation.station_code,
+            debit_account: drAcc || '1561',
+            item_summary: `${buildInvoiceItemSummary(scaledLines, 'Xăng dầu nhập kho')} [${spStation.station_code}]`,
+            line_items: scaledLines,
+            total_qty: Number(spQty.toFixed(2)),
+            amount: Math.round(Number(sp.amount || 0)),
+          });
+        });
+        return;
+      }
+
+      if (!matchStation(inv)) return;
       const totalLiters = lineItems.reduce((s, l) => s + Number(l.raw_qty || 0), 0);
       const stCode = inv.station_code || stationCodeById.get(String(inv.station_id)) || 'VP';
 
@@ -176,7 +240,7 @@ export default function WarehouseHub({ setActiveTab }) {
     });
 
     return list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  }, [purchaseInvoices, tankDeliveries, voucherDebitMap, itemsCatalog, stationCodeById, periodMonth, stationFilter]);
+  }, [purchaseInvoices, tankDeliveries, voucherDebitMap, itemsCatalog, stationCodeById, periodMonth, stationFilter, allocsByPurchaseId]);
 
   // 2. Danh sách Phiếu Xuất Kho (PXK) từ Hóa đơn bán ra (sales_invoices)
   const pxkRows = useMemo(() => {
