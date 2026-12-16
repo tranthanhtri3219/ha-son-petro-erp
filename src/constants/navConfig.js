@@ -105,12 +105,6 @@ export const NAV_GROUPS = [
         badgeKey: 'overLimitCount',
       },
       {
-        id: 'pricing_analytics',
-        label: 'Canh giá',
-        icon: 'ph-trend-up',
-        roles: ['DIRECTOR', 'ACCOUNTANT'],
-      },
-      {
         id: 'purchasing_hub',
         label: 'Mua hàng',
         icon: 'ph-shopping-cart',

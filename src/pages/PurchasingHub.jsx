@@ -611,7 +611,7 @@ export default function PurchasingHub({ setActiveTab }) {
 
   const tabs = [
     { id: 'process', label: 'Quy trình', icon: 'ph ph-flow-arrow' },
-    { id: 'orders', label: 'Đơn mua & Canh giá', icon: 'ph ph-truck', badge: inventoryBatches.length },
+    { id: 'orders', label: 'Đặt hàng xăng dầu', icon: 'ph ph-truck', badge: inventoryBatches.length },
     { id: 'xml_invoices', label: 'HĐ đầu vào XML (1561/1562)', icon: 'ph ph-file-code', badge: purchaseRows.filter((r) => r.remaining_debt > 0).length },
     { id: 'returns_discounts', label: 'Giảm giá & Trả hàng', icon: 'ph ph-arrow-u-up-left', badge: purchaseReturnEntries.length },
     { id: 'supplier_debt', label: 'Công nợ NCC (S31-DN)', icon: 'ph ph-users-three' },
@@ -620,13 +620,13 @@ export default function PurchasingHub({ setActiveTab }) {
   const flowNodes = [
     {
       id: 'orders',
-      label: 'Đơn mua hàng / Canh giá',
-      sublabel: 'Chiết khấu đầu mối & lịch nhập bồn',
-      icon: 'ph ph-trend-up',
+      label: 'Đặt hàng & Chiết khấu ngày',
+      sublabel: 'Chiết khấu Petrolimex, ĐXMH & Đơn đặt hàng',
+      icon: 'ph ph-truck',
       accentClass: 'bg-[var(--ok-soft)] text-[var(--ok)]',
       menuItems: [
-        { id: 'po_view', label: 'Xem Lô hàng & Đơn đặt mua', desc: 'Theo dõi các đợt nhập xăng dầu', icon: 'ph ph-truck', onClick: () => setHubTab('orders') },
-        { id: 'pricing_go', label: 'Mở Bảng Canh giá đầu mối', desc: 'So sánh chiết khấu Petrolimex / PVOIL', icon: 'ph ph-chart-line-up', onClick: () => setActiveTab?.('pricing_analytics') },
+        { id: 'po_view', label: 'Đặt hàng & Bảng chiết khấu ngày', desc: 'Lập ĐXMH, Đơn đặt hàng & Đề nghị thanh toán', icon: 'ph ph-truck', onClick: () => setHubTab('orders') },
+        { id: 'market_go', label: 'Mở Bảng tin thị trường & GCS', desc: 'Theo dõi giá thế giới & dự báo kỳ 15h Thứ Năm', icon: 'ph ph-chart-line-up', onClick: () => setActiveTab?.('world_market') },
         { id: 'tank_go', label: 'Ghi nhận Nhập xe bồn tại trạm', desc: 'Kiểm định bồn trước & sau nhập', icon: 'ph ph-drop-half-bottom', onClick: () => setActiveTab?.('tanks') },
       ],
     },
@@ -671,7 +671,7 @@ export default function PurchasingHub({ setActiveTab }) {
   const bottomShortcuts = [
     { id: 's_partners', label: 'Nhà cung cấp (331)', icon: 'ph ph-buildings', onClick: () => setHubTab('supplier_debt') },
     { id: 's_items', label: 'Danh mục VTHH', icon: 'ph ph-package', onClick: () => setActiveTab?.('items_catalog') },
-    { id: 's_pricing', label: 'Canh giá đầu mối', icon: 'ph ph-trend-up', onClick: () => setActiveTab?.('pricing_analytics') },
+    { id: 's_market', label: 'Bảng tin thị trường', icon: 'ph ph-chart-line-up', onClick: () => setActiveTab?.('world_market') },
     { id: 's_bank', label: 'Tiền gửi & UNC', icon: 'ph ph-coins', onClick: () => setActiveTab?.('treasury_loans') },
     { id: 's_templates', label: 'Chứng từ & In ấn', icon: 'ph ph-printer', onClick: () => setActiveTab?.('voucher_templates') },
   ];

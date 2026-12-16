@@ -529,7 +529,7 @@ export default function InventoryPnL({ setActiveTab }) {
             <i className="ph ph-flask text-amber-600"></i> + Nhập dầu nhớt
           </button>
           <button
-            onClick={() => setActiveTab && setActiveTab('pricing_analytics')}
+            onClick={() => setActiveTab && setActiveTab('purchasing_hub')}
             className="px-4 py-2 bg-[var(--teal)] text-white rounded-lg text-sm font-medium hover:bg-[var(--teal)] flex items-center gap-2"
           >
             <i className="ph ph-truck text-base"></i> + Nhập xe bồn

@@ -19,7 +19,6 @@ const TankLoss = lazy(() => import('./pages/TankLoss'));
 const TasksReport = lazy(() => import('./pages/TasksReport'));
 const PriceUpdates = lazy(() => import('./pages/PriceUpdates'));
 const WorldMarketMacro = lazy(() => import('./pages/WorldMarketMacro'));
-const PricingAnalytics = lazy(() => import('./pages/PricingAnalytics'));
 const InventoryPnL = lazy(() => import('./pages/InventoryPnL'));
 const GeneralAccounting = lazy(() => import('./pages/GeneralAccounting'));
 const LedgersAndTax = lazy(() => import('./pages/LedgersAndTax'));
@@ -52,7 +51,8 @@ const ROUTE_ALIASES = {
   tank_loss: 'tanks',
   customers: 'customer_directory',
   credit: 'credits',
-  pricing: 'pricing_analytics',
+  pricing: 'world_market',
+  pricing_analytics: 'world_market',
   general_accounting: 'accounting_gl',
   compliance: 'compliance_maintenance',
   treasury: 'treasury_loans',
@@ -266,7 +266,6 @@ function Workspace() {
           {activeTab === 'tasks' && <TasksReport searchQuery={searchQuery} />}
           {activeTab === 'prices' && <PriceUpdates />}
           {activeTab === 'world_market' && <WorldMarketMacro setActiveTab={setActiveTab} />}
-          {activeTab === 'pricing_analytics' && <PricingAnalytics setActiveTab={setActiveTab} />}
           {activeTab === 'inventory_pnl' && <InventoryPnL setActiveTab={setActiveTab} />}
           {activeTab === 'accounting_gl' && <GeneralAccounting setActiveTab={setActiveTab} />}
           {activeTab === 'ledgers_tax' && <LedgersAndTax />}
