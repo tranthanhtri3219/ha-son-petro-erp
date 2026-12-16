@@ -11,7 +11,7 @@ import {
   fetchUnifiedDocumentArchive,
   upsertVoucherVaultRemote,
 } from '../services/documentArchiveService';
-import { getTodayVN } from '../utils/vnDate';
+import { getTodayVN, getCurrentMonthVN, getLastDayOfMonth } from '../utils/vnDate';
 import { isSupabaseMode } from '../utils/dataMode';
 import { Badge, Button } from '../components/ui/IndustrialUI';
 import {
@@ -186,13 +186,13 @@ export default function VoucherTemplates() {
   }, [userProfile?.role_code]);
 
   // Bộ lọc chuyên biệt cho Mẫu 13 (Biên bản đối chiếu công nợ BBĐCCN)
-  const [selectedB2BCustId, setSelectedB2BCustId] = useState(1);
-  const [reconcileFromDate, setReconcileFromDate] = useState('2026-11-01');
-  const [reconcileToDate, setReconcileToDate] = useState('2026-11-30');
+  const [selectedB2BCustId, setSelectedB2BCustId] = useState('');
+  const [reconcileFromDate, setReconcileFromDate] = useState(() => `${getCurrentMonthVN()}-01`);
+  const [reconcileToDate, setReconcileToDate] = useState(() => getLastDayOfMonth(getCurrentMonthVN()));
 
   // Dữ liệu điền mẫu linh hoạt cho 12 biểu mẫu còn lại (Supabase mode: sạch hoàn toàn, không gán cứng tên/số liệu mẫu)
   const [form, setForm] = useState(() => {
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getTodayVN();
     const curYear = todayIso.slice(0, 4);
     if (isSupabaseMode()) {
       return {

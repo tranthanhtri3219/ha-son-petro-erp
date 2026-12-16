@@ -5,6 +5,7 @@ import {
   validateBccVolumeTiersNoOverlap,
 } from '../../services/stationInfrastructureService';
 import CurrencyInput from '../CurrencyInput';
+import { getTodayVN } from '../../utils/vnDate';
 
 const PURPOSE_OPTIONS = [
   { value: 'ALL', label: 'Tất cả kênh bán' },
@@ -36,7 +37,7 @@ function buildInitialContractForm(station, existingContract) {
     partner_id: existingContract?.partner_id || '',
     contract_no: existingContract?.contract_no || '',
     contract_name: existingContract?.contract_name || '',
-    effective_from: existingContract?.effective_from || new Date().toISOString().slice(0, 10),
+    effective_from: existingContract?.effective_from || getTodayVN(),
     effective_to: existingContract?.effective_to || '',
     tier_calc_mode: existingContract?.tier_calc_mode === 'FLAT_SLAB' ? 'FLAT_SLAB' : 'PROGRESSIVE',
     settlement_cycle: existingContract?.settlement_cycle || 'MONTHLY',

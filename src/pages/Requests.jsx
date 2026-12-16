@@ -1772,7 +1772,21 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
                           className="px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg font-bold text-emerald-900 text-xs"
                         >
                           <option value="1111-VP">Quỹ tiền mặt VP (1111-VP)</option>
-                          <option value="1121.VCB">Tài khoản Vietcombank (1121.VCB)</option>
+                          {(Array.isArray(systemConfig?.bankAccounts) && systemConfig.bankAccounts.length > 0
+                            ? systemConfig.bankAccounts
+                            : [
+                                { sub_account: '1121-SHB', bank_name: 'Shinhan Bank' },
+                                { sub_account: '1121-ACB', bank_name: 'ACB' },
+                                { sub_account: '1121-MB', bank_name: 'MB Bank' },
+                              ]
+                          ).map((b) => {
+                            const acc = b.sub_account || b.account_code || '1121';
+                            return (
+                              <option key={acc} value={acc}>
+                                {b.bank_name || acc} ({acc})
+                              </option>
+                            );
+                          })}
                         </select>
                       </div>
                     </div>
@@ -1796,7 +1810,21 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
                           className="px-2.5 py-1.5 bg-white border border-rose-300 rounded-lg font-bold text-rose-900 text-xs"
                         >
                           <option value="1111-VP">Quỹ tiền mặt VP (1111-VP)</option>
-                          <option value="1121.VCB">Tài khoản Vietcombank (1121.VCB)</option>
+                          {(Array.isArray(systemConfig?.bankAccounts) && systemConfig.bankAccounts.length > 0
+                            ? systemConfig.bankAccounts
+                            : [
+                                { sub_account: '1121-SHB', bank_name: 'Shinhan Bank' },
+                                { sub_account: '1121-ACB', bank_name: 'ACB' },
+                                { sub_account: '1121-MB', bank_name: 'MB Bank' },
+                              ]
+                          ).map((b) => {
+                            const acc = b.sub_account || b.account_code || '1121';
+                            return (
+                              <option key={acc} value={acc}>
+                                {b.bank_name || acc} ({acc})
+                              </option>
+                            );
+                          })}
                         </select>
                       </div>
                     </div>

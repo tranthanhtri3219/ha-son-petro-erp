@@ -137,7 +137,7 @@ export default function LedgersAndTax() {
   const [serverTaxLoading, setServerTaxLoading] = useState(false);
   const [selectedLedgerAcc, setSelectedLedgerAcc] = useState('131');
   const [selectedCustomerId, setSelectedCustomerId] = useState('ALL');
-  const [taxPeriod, setTaxPeriod] = useState('2026-01');
+  const [taxPeriod, setTaxPeriod] = useState(() => getCurrentMonthVN());
   const [periodAutoSynced, setPeriodAutoSynced] = useState(false);
   const [xmlStatusBanner, setXmlStatusBanner] = useState('');
   const [uiErrorBanner, setUiErrorBanner] = useState('');
@@ -1319,18 +1319,25 @@ export default function LedgersAndTax() {
     setTimeout(() => setBankStatementMsg(''), 5000);
   };
 
-  // Kiểm tra bảng lương tháng 11/2026 đã chi tiền qua NH/Tiền mặt hay chưa (chỉ khớp bút toán Nợ 334 / Có 111x hoặc 112x, không tính nhầm khấu trừ BHXH/TNCN)
+  // Kiểm tra bảng lương của kỳ đang xem đã chi tiền qua NH/Tiền mặt hay chưa (Nợ 334 / Có 111x|112x)
   const isPayrollMonthAlreadyPaid = useMemo(() => {
-    return (allJournalEntries || []).some(
-      (je) =>
-        je.debit_account === '334' &&
-        (je.credit_account?.startsWith('111') || je.credit_account?.startsWith('112')) &&
-        (je.description?.includes('2026-11') ||
-          je.description?.includes('tháng 11') ||
-          je.description?.includes('T11') ||
-          je.description?.includes('#UNC-LUONG'))
-    );
-  }, [allJournalEntries]);
+    const activeYm = String(taxPeriod || getCurrentMonthVN()).slice(0, 7);
+    const monthNum = parseInt(activeYm.split('-')[1] || '1', 10);
+    const mmPad = String(monthNum).padStart(2, '0');
+    return (allJournalEntries || []).some((je) => {
+      if (je.debit_account !== '334') return false;
+      if (!(je.credit_account?.startsWith('111') || je.credit_account?.startsWith('112'))) return false;
+      const desc = String(je.description || '').toLowerCase();
+      return (
+        String(je.entry_date || '').startsWith(activeYm) ||
+        desc.includes(activeYm) ||
+        desc.includes(`tháng ${monthNum}`) ||
+        desc.includes(`tháng ${mmPad}`) ||
+        desc.includes(`t${mmPad}`) ||
+        desc.includes('#unc-luong')
+      );
+    });
+  }, [allJournalEntries, taxPeriod]);
 
   // Handler nạp file Sao kê Ngân hàng thực tế (.xlsx, .xls, .csv)
   const handleImportBankStatementFile = (e) => {

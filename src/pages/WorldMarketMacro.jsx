@@ -63,6 +63,7 @@ export default function WorldMarketMacro({ setActiveTab }) {
   const { userProfile } = useAuth();
   const {
     systemConfig,
+    stations = [],
     shiftLogs = [],
     tankDeliveries = [],
     tankLogs = [],
@@ -1389,8 +1390,11 @@ export default function WorldMarketMacro({ setActiveTab }) {
                 className="erp-input cursor-pointer"
               >
                 <option value="ALL">Toàn hệ thống (Tất cả bồn)</option>
-                <option value="HSP-CH01">Trạm 01 - Tô Ký (HSP-CH01)</option>
-                <option value="HSP-CH02">Trạm 02 - Thiên An (HSP-CH02)</option>
+                {(Array.isArray(stations) ? stations : []).map((st) => (
+                  <option key={st.id} value={st.station_code || st.code}>
+                    {st.station_code || st.code} — {st.station_name || st.name}
+                  </option>
+                ))}
               </select>
             </div>
 

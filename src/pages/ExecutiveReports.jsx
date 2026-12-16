@@ -7,6 +7,7 @@ import {
   computeAccountBalance,
   getMonthDateRange,
 } from '../utils/periodBalanceEngine';
+import { getTodayVN, getCurrentMonthVN } from '../utils/vnDate';
 import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import * as XLSX from 'xlsx';
 import { exportExcelWithAudit, buildExportFooterText } from '../services/exportService';
@@ -113,7 +114,7 @@ export default function ExecutiveReports({ setActiveTab }) {
   const [selectedFuelCode, setSelectedFuelCode] = useState('RON95_III');
   const [selectedHeatmapDay, setSelectedHeatmapDay] = useState(null);
   const [stationFilter, setStationFilter] = useState('ALL');
-  const [reportMonth, setReportMonth] = useState('2026-11');
+  const [reportMonth, setReportMonth] = useState(() => getCurrentMonthVN());
 
   const DEFAULT_B09_NOTES = {
     generalNotes: 'Công ty hoạt động liên tục, tình hình kinh doanh xăng dầu ổn định. Hệ thống E-Office kiểm soát 3 chiều Trụ bơm - Bồn ngầm - Hóa đơn điện tử theo Nghị định 70/2025/NĐ-CP và Thông tư 99/2025/TT-BTC.',
@@ -1072,29 +1073,86 @@ export default function ExecutiveReports({ setActiveTab }) {
               </div>
             </div>
 
-            {/* KPI Cards cho mặt hàng đang chọn */}
+            {/* KPI Cards cho mặt hàng đang chọn (Tính trực tiếp từ Ca M16, Sổ cái & Đo bồn kỳ thực tế) */}
             {(() => {
-              const uData = {
-                RON95_III: { price: 19845, cogs: 18350, loss: 24, opex: 548, interest: 182, net: 741, vol: 58400 },
-                RON95_V: { price: 20245, cogs: 18720, loss: 24, opex: 548, interest: 182, net: 771, vol: 32200 },
-                DO_005S: { price: 26822, cogs: 25200, loss: 18, opex: 706, interest: 180, net: 718, vol: 29400 },
-                DO_0001S: { price: 28140, cogs: 26000, loss: 16, opex: 720, interest: 190, net: 1214, vol: 15000 },
-              }[selectedFuelCode] || { price: 19845, cogs: 18350, loss: 24, opex: 548, interest: 182, net: 741, vol: 58400 };
+              const monthShifts = (Array.isArray(shiftLogs) ? shiftLogs : []).filter(
+                (s) =>
+                  String(s.shift_date || '').startsWith(reportMonth) &&
+                  (selectedBIStation === 'ALL' ||
+                    s.station_code === selectedBIStation ||
+                    sameStationId(s.station_id, selectedBIStation))
+              );
+              const monthEntries = (Array.isArray(allJournalEntries) ? allJournalEntries : []).filter(
+                (e) =>
+                  String(e.entry_date || '').startsWith(reportMonth) &&
+                  !e.is_cancelled &&
+                  (selectedBIStation === 'ALL' ||
+                    !e.station_code ||
+                    e.station_code === selectedBIStation)
+              );
+
+              let fuelVol = 0;
+              let fuelRev = 0;
+              let totalAllVol = 0;
+              monthShifts.forEach((s) => {
+                (Array.isArray(s.nozzle_readings) ? s.nozzle_readings : []).forEach((nz) => {
+                  const liters = Number(nz?.sold_liters || 0);
+                  if (liters <= 0) return;
+                  totalAllVol += liters;
+                  if (String(nz?.fuel_type || '').toUpperCase() === selectedFuelCode) {
+                    fuelVol += liters;
+                    fuelRev += Number(nz?.revenue || liters * Number(nz?.unit_price || 0));
+                  }
+                });
+              });
+
+              const total632 = monthEntries
+                .filter((e) => String(e.debit_account || '').startsWith('632'))
+                .reduce((s, e) => s + Number(e.amount || 0), 0);
+              const totalOpex = monthEntries
+                .filter((e) => /^(641|642)/.test(String(e.debit_account || '')))
+                .reduce((s, e) => s + Number(e.amount || 0), 0);
+              const totalInterest = monthEntries
+                .filter((e) => String(e.debit_account || '').startsWith('635'))
+                .reduce((s, e) => s + Number(e.amount || 0), 0);
+              const monthTankLossVal = (Array.isArray(tankLogs) ? tankLogs : [])
+                .filter(
+                  (tl) =>
+                    String(tl.log_date || '').startsWith(reportMonth) &&
+                    String(tl.fuel_type || '').toUpperCase() === selectedFuelCode
+                )
+                .reduce((s, tl) => s + Math.max(0, Number(tl.loss_liters || 0)) * Number(currentRetailPrices?.[selectedFuelCode] || 0), 0);
+
+              if (fuelVol <= 0) {
+                return (
+                  <div className="p-5 rounded-[var(--radius-md)] bg-[var(--surface-muted)] border border-[var(--line)] text-center text-xs text-[var(--mute)]">
+                    Chưa có dữ liệu chốt ca M16 cho mặt hàng <strong>{FUEL_NAMES[selectedFuelCode] || selectedFuelCode}</strong> trong kỳ <strong>{reportMonth}</strong>.
+                  </div>
+                );
+              }
+
+              const price = Math.round(fuelRev / fuelVol);
+              const cogs = totalAllVol > 0 ? Math.round(total632 / totalAllVol) : 0;
+              const loss = Math.round(monthTankLossVal / fuelVol);
+              const opex = totalAllVol > 0 ? Math.round(totalOpex / totalAllVol) : 0;
+              const interest = totalAllVol > 0 ? Math.round(totalInterest / totalAllVol) : 0;
+              const net = price - cogs - loss - opex - interest;
+              const uData = { price, cogs, loss, opex, interest, net, vol: Math.round(fuelVol) };
 
               const waterfallStages = [
-                { name: '1. Giá Bán Niêm Yết', value: uData.price, fill: '#0F5C63', note: 'Doanh thu gross' },
+                { name: '1. Giá Bán TB', value: uData.price, fill: '#0F5C63', note: 'Doanh thu bình quân / Lít' },
                 { name: '2. Giá Vốn BQGQ', value: -uData.cogs, fill: '#5B6D6A', note: 'TK 632 xuất kho' },
-                { name: '3. Hao Hụt Thực Tế', value: -uData.loss, fill: '#E9A23B', note: 'Trong định mức TT43' },
-                { name: '4. Chi Phí OPEX', value: -uData.opex, fill: '#D9480F', note: 'Lương & vận hành' },
+                { name: '3. Hao Hụt Thực Tế', value: -uData.loss, fill: '#E9A23B', note: 'Từ biên bản đo bồn' },
+                { name: '4. Chi Phí OPEX', value: -uData.opex, fill: '#D9480F', note: 'TK 641 + 642 thực tế' },
                 { name: '5. Chi Phí Lãi Vay', value: -uData.interest, fill: '#93A39F', note: 'TK 635 ngân hàng' },
-                { name: '6. Lãi Ròng / 1 Lít', value: uData.net, fill: '#157A52', note: 'Thực lãi sau thuế' },
+                { name: '6. Lãi Ròng / 1 Lít', value: uData.net, fill: uData.net >= 0 ? '#157A52' : '#D9480F', note: 'Thực lãi / 1 Lít' },
               ];
 
               return (
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
                     <div className="p-3 rounded-[var(--radius-md)] bg-[var(--surface)] border border-[var(--line)]">
-                      <p className="text-[11px] font-medium text-[var(--mute)]">Giá bán TB</p>
+                      <p className="text-[11px] font-medium text-[var(--mute)]">Giá bán TB ({formatNum(uData.vol, 0)} L)</p>
                       <p className="text-sm font-semibold text-[var(--ink)] tabular-nums">{formatVND(uData.price)} đ</p>
                     </div>
                     <div className="p-3 rounded-[var(--radius-md)] bg-[var(--surface)] border border-[var(--line)]">
@@ -1115,7 +1173,9 @@ export default function ExecutiveReports({ setActiveTab }) {
                     </div>
                     <div className="p-3 rounded-[var(--radius-md)] bg-[var(--surface)] border border-[var(--teal)]">
                       <p className="text-[11px] font-medium text-[var(--teal)]">Lãi ròng / Lít</p>
-                      <p className="text-base font-semibold text-[var(--ok)] tabular-nums">+{formatVND(uData.net)} đ</p>
+                      <p className={`text-base font-semibold tabular-nums ${uData.net >= 0 ? 'text-[var(--ok)]' : 'text-[var(--flame)]'}`}>
+                        {uData.net >= 0 ? '+' : ''}{formatVND(uData.net)} đ
+                      </p>
                     </div>
                   </div>
 
@@ -1142,16 +1202,16 @@ export default function ExecutiveReports({ setActiveTab }) {
             })()}
           </div>
 
-          {/* BLOCK 2: VOLUME, REVENUE & GROSS MARGIN TREND + REFERENCE LINE 15H THỨ NĂM */}
+          {/* BLOCK 2: VOLUME, REVENUE & GROSS MARGIN TREND (TỔNG HỢP THEO TUẦN THỰC TẾ) */}
           <div className="bg-[var(--surface)] border border-[var(--line)] rounded-[var(--radius-lg)] p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h3 className="text-[15px] font-semibold text-[var(--ink)] flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full bg-[var(--fuel)]"></span>
-                  <span>2. Xu hướng sản lượng, doanh thu & tỷ suất lãi gộp</span>
+                  <span>2. Xu hướng sản lượng, doanh thu & tỷ suất lãi gộp ({reportMonth})</span>
                 </h3>
                 <span className="text-xs text-[var(--ink-2)]">
-                  Đường gióng dọc <span className="font-semibold text-[var(--flame)]">ReferenceLine</span> đánh dấu các kỳ điều hành giá xăng dầu lúc 15:00 Thứ Năm
+                  Tổng hợp dữ liệu thực tế theo tuần từ Ca M16 và Sổ cái kỳ {reportMonth}
                 </span>
               </div>
               <div className="flex items-center gap-3 text-xs text-[var(--ink-2)]">
@@ -1162,16 +1222,71 @@ export default function ExecutiveReports({ setActiveTab }) {
             </div>
 
             {(() => {
-              const trendData = [
-                { period: 'T1 (T2-T4)', volume: 28.5, revenue: 612, margin: 6.8 },
-                { period: 'T1 (T5)*', volume: 36.2, revenue: 780, margin: 7.4 },
-                { period: 'T2 (T2-T4)', volume: 29.1, revenue: 625, margin: 7.1 },
-                { period: 'T2 (T5)*', volume: 37.8, revenue: 814, margin: 7.8 },
-                { period: 'T3 (T2-T4)', volume: 30.0, revenue: 645, margin: 7.3 },
-                { period: 'T3 (T5)*', volume: 38.5, revenue: 830, margin: 8.0 },
-                { period: 'T4 (T2-T4)', volume: 27.8, revenue: 598, margin: 7.0 },
-                { period: 'T4 (T5)*', volume: 35.4, revenue: 765, margin: 7.5 },
+              const weekBuckets = [
+                { period: 'Tuần 1 (1–7)', volL: 0, revVnd: 0, cogsVnd: 0 },
+                { period: 'Tuần 2 (8–14)', volL: 0, revVnd: 0, cogsVnd: 0 },
+                { period: 'Tuần 3 (15–21)', volL: 0, revVnd: 0, cogsVnd: 0 },
+                { period: 'Tuần 4 (22–31)', volL: 0, revVnd: 0, cogsVnd: 0 },
               ];
+              const getWeekIdx = (dateStr) => {
+                const d = parseInt(String(dateStr || '').slice(8, 10), 10) || 1;
+                if (d <= 7) return 0;
+                if (d <= 14) return 1;
+                if (d <= 21) return 2;
+                return 3;
+              };
+
+              (Array.isArray(shiftLogs) ? shiftLogs : [])
+                .filter(
+                  (s) =>
+                    String(s.shift_date || '').startsWith(reportMonth) &&
+                    (selectedBIStation === 'ALL' ||
+                      s.station_code === selectedBIStation ||
+                      sameStationId(s.station_id, selectedBIStation))
+                )
+                .forEach((s) => {
+                  const idx = getWeekIdx(s.shift_date);
+                  weekBuckets[idx].revVnd += Number(s.egas_revenue || 0);
+                  (Array.isArray(s.nozzle_readings) ? s.nozzle_readings : []).forEach((nz) => {
+                    weekBuckets[idx].volL += Number(nz?.sold_liters || 0);
+                  });
+                });
+
+              (Array.isArray(allJournalEntries) ? allJournalEntries : [])
+                .filter(
+                  (e) =>
+                    String(e.entry_date || '').startsWith(reportMonth) &&
+                    !e.is_cancelled &&
+                    (selectedBIStation === 'ALL' || !e.station_code || e.station_code === selectedBIStation)
+                )
+                .forEach((e) => {
+                  const idx = getWeekIdx(e.entry_date);
+                  if (String(e.credit_account || '').startsWith('511') && weekBuckets[idx].revVnd === 0) {
+                    weekBuckets[idx].revVnd += Number(e.amount || 0);
+                  }
+                  if (String(e.debit_account || '').startsWith('632')) {
+                    weekBuckets[idx].cogsVnd += Number(e.amount || 0);
+                  }
+                });
+
+              const hasTrendData = weekBuckets.some((b) => b.volL > 0 || b.revVnd > 0);
+              if (!hasTrendData) {
+                return (
+                  <div className="p-6 rounded-[var(--radius-md)] bg-[var(--surface-muted)] border border-[var(--line)] text-center text-xs text-[var(--mute)]">
+                    Chưa có phát sinh doanh thu / sản lượng trong kỳ <strong>{reportMonth}</strong> để vẽ biểu đồ xu hướng.
+                  </div>
+                );
+              }
+
+              const trendData = weekBuckets.map((b) => {
+                const marginPct = b.revVnd > 0 && b.cogsVnd > 0 ? Number((((b.revVnd - b.cogsVnd) / b.revVnd) * 100).toFixed(1)) : 0;
+                return {
+                  period: b.period,
+                  volume: Number((b.volL / 1000).toFixed(2)),
+                  revenue: Number((b.revVnd / 1000000).toFixed(1)),
+                  margin: marginPct,
+                };
+              });
 
               return (
                 <div className="h-72 w-full">
@@ -1180,7 +1295,7 @@ export default function ExecutiveReports({ setActiveTab }) {
                       <CartesianGrid strokeDasharray="3 3" stroke="#D5DEDC" />
                       <XAxis dataKey="period" tick={{ fontSize: 11, fill: '#5B6D6A' }} />
                       <YAxis yAxisId="left" tick={{ fontSize: 11, fill: '#5B6D6A' }} tickFormatter={(val) => `${val}`} />
-                      <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11, fill: '#B45309' }} unit="%" domain={[5, 10]} />
+                      <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11, fill: '#B45309' }} unit="%" />
                       <Tooltip
                         contentStyle={{ borderRadius: '6px', border: '1px solid #D5DEDC', boxShadow: 'none' }}
                         formatter={(val, name) => [
@@ -1188,21 +1303,9 @@ export default function ExecutiveReports({ setActiveTab }) {
                           name === 'volume' ? 'Sản lượng' : name === 'revenue' ? 'Doanh thu' : 'Lãi gộp'
                         ]}
                       />
-                      <Bar yAxisId="left" dataKey="volume" fill="#0F5C63" radius={[4, 4, 0, 0]} name="volume" barSize={18} />
-                      <Bar yAxisId="left" dataKey="revenue" fill="#93A39F" radius={[4, 4, 0, 0]} name="revenue" barSize={18} />
+                      <Bar yAxisId="left" dataKey="volume" fill="#0F5C63" radius={[4, 4, 0, 0]} name="volume" barSize={24} />
+                      <Bar yAxisId="left" dataKey="revenue" fill="#93A39F" radius={[4, 4, 0, 0]} name="revenue" barSize={24} />
                       <Line yAxisId="right" type="monotone" dataKey="margin" stroke="#E9A23B" strokeWidth={2.5} dot={{ r: 3.5, fill: '#E9A23B' }} name="margin" />
-                      <ReferenceLine
-                        x="T2 (T5)*"
-                        stroke="#D9480F"
-                        strokeDasharray="4 4"
-                        label={{ value: '15h T5 Điều hành giá', position: 'top', fill: '#D9480F', fontSize: 11, fontWeight: 600 }}
-                      />
-                      <ReferenceLine
-                        x="T3 (T5)*"
-                        stroke="#D9480F"
-                        strokeDasharray="4 4"
-                        label={{ value: '15h T5 Điều hành giá', position: 'top', fill: '#D9480F', fontSize: 11, fontWeight: 600 }}
-                      />
                     </ComposedChart>
                   </ResponsiveContainer>
                 </div>
@@ -1210,7 +1313,7 @@ export default function ExecutiveReports({ setActiveTab }) {
             })()}
           </div>
 
-          {/* BLOCK 3: WORKING CAPITAL & B2B DEBT AGING CHART */}
+          {/* BLOCK 3: WORKING CAPITAL & B2B DEBT AGING CHART (SỐ LIỆU THẬT TỪ SỔ CÁI & CÔNG NỢ) */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Cột 1: Cơ cấu Vốn lưu động */}
             <div className="bg-[var(--surface)] border border-[var(--line)] rounded-[var(--radius-lg)] p-5 space-y-4">
@@ -1220,15 +1323,36 @@ export default function ExecutiveReports({ setActiveTab }) {
                   <span>3A. Cơ cấu vốn lưu động (Working Capital)</span>
                 </h3>
                 <span className="text-xs text-[var(--ink-2)]">
-                  Phân bổ Tiền mặt, Tiền gửi, Hàng tồn kho và Phải thu B2B
+                  Số dư thực tế Tiền mặt (111), Tiền gửi (112), Tồn kho (156) & Phải thu (131)
                 </span>
               </div>
 
               {(() => {
+                const accountsList = Array.isArray(openingBalances?.accounts)
+                  ? openingBalances.accounts
+                  : Array.isArray(openingBalances)
+                  ? openingBalances
+                  : [];
+                const bal111 = Math.max(0, Number(computeAccountBalance('111', accountsList, allJournalEntries)?.endingNet || 0));
+                const bal112 = Math.max(0, Number(computeAccountBalance('112', accountsList, allJournalEntries)?.endingNet || 0));
+                const bal156 = Math.max(0, Number(computeAccountBalance('156', accountsList, allJournalEntries)?.endingNet || 0));
+                const bal131 = Math.max(0, Number(computeAccountBalance('131', accountsList, allJournalEntries)?.endingNet || 0));
+                const cashAndBank = bal111 + bal112;
+                const totalWC = cashAndBank + bal156 + bal131;
+
+                if (totalWC <= 0) {
+                  return (
+                    <div className="p-6 rounded-[var(--radius-md)] bg-[var(--surface-muted)] border border-[var(--line)] text-center text-xs text-[var(--mute)]">
+                      Chưa có số dư Tiền (111/112), Hàng tồn kho (156) hoặc Phải thu (131) trên sổ cái.
+                    </div>
+                  );
+                }
+
+                const pct = (v) => `${((v / totalWC) * 100).toFixed(1)}%`;
                 const wcData = [
-                  { name: 'Tiền mặt & Ngân hàng (111, 112)', value: 13276, percent: '37.2%', fill: '#0F5C63' },
-                  { name: 'Tồn kho xăng bồn & nhớt (156)', value: 17540, percent: '49.1%', fill: '#5B6D6A' },
-                  { name: 'Phải thu khách hàng B2B (131)', value: 4890, percent: '13.7%', fill: '#E9A23B' },
+                  { name: 'Tiền mặt & Ngân hàng (111, 112)', value: Number((cashAndBank / 1000000).toFixed(2)), rawVnd: cashAndBank, percent: pct(cashAndBank), fill: '#0F5C63' },
+                  { name: 'Tồn kho xăng bồn & nhớt (156)', value: Number((bal156 / 1000000).toFixed(2)), rawVnd: bal156, percent: pct(bal156), fill: '#5B6D6A' },
+                  { name: 'Phải thu khách hàng B2B (131)', value: Number((bal131 / 1000000).toFixed(2)), rawVnd: bal131, percent: pct(bal131), fill: '#E9A23B' },
                 ];
 
                 return (
@@ -1237,9 +1361,9 @@ export default function ExecutiveReports({ setActiveTab }) {
                       <ResponsiveContainer width="100%" height="100%">
                         <BarChart layout="vertical" data={wcData} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#D5DEDC" />
-                          <XAxis type="number" tick={{ fontSize: 11, fill: '#5B6D6A' }} tickFormatter={(v) => `${(v / 1000).toFixed(1)} tỷ`} />
+                          <XAxis type="number" tick={{ fontSize: 11, fill: '#5B6D6A' }} tickFormatter={(v) => `${v >= 1000 ? `${(v / 1000).toFixed(1)} tỷ` : `${v} tr`}`} />
                           <YAxis dataKey="name" type="category" width={140} tick={{ fontSize: 11, fill: '#12232B' }} />
-                          <Tooltip contentStyle={{ borderRadius: '6px', border: '1px solid #D5DEDC', boxShadow: 'none' }} formatter={(val) => [`${formatVND(val * 1000000)} đ`, 'Số dư']} />
+                          <Tooltip contentStyle={{ borderRadius: '6px', border: '1px solid #D5DEDC', boxShadow: 'none' }} formatter={(val, _n, props) => [`${formatVND(props?.payload?.rawVnd || val * 1000000)} đ`, 'Số dư']} />
                           <Bar dataKey="value" radius={[0, 4, 4, 0]}>
                             {wcData.map((d, i) => (
                               <Cell key={i} fill={d.fill} />
@@ -1261,7 +1385,7 @@ export default function ExecutiveReports({ setActiveTab }) {
               })()}
             </div>
 
-            {/* Cột 2: Phân tích Tuổi nợ Khách hàng B2B */}
+            {/* Cột 2: Phân tích Tuổi nợ Khách hàng B2B (DỮ LIỆU THẬT) */}
             <div className="bg-[var(--surface)] border border-[var(--line)] rounded-[var(--radius-lg)] p-5 space-y-4">
               <div>
                 <h3 className="text-[15px] font-semibold text-[var(--ink)] flex items-center gap-2">
@@ -1269,15 +1393,52 @@ export default function ExecutiveReports({ setActiveTab }) {
                   <span>3B. Phân tích tuổi nợ khách hàng B2B (Debt Aging)</span>
                 </h3>
                 <span className="text-xs text-[var(--ink-2)]">
-                  Kiểm soát dòng tiền công nợ theo 3 kỳ hạn rủi ro
+                  Kiểm soát dòng tiền công nợ thực tế theo 3 kỳ hạn rủi ro
                 </span>
               </div>
 
               {(() => {
+                const todayMs = Date.parse(`${getTodayVN()}T00:00:00+07:00`);
+                let safeAmt = 0; let safeCnt = 0;
+                let warnAmt = 0; let warnCnt = 0;
+                let dangerAmt = 0; let dangerCnt = 0;
+
+                (Array.isArray(creditCustomers) ? creditCustomers : [])
+                  .filter((c) => !c?.is_retail_pool && c?.customer_code !== 'KH-LE')
+                  .forEach((c) => {
+                    const debt = Math.max(0, Number(c.current_debt ?? c.opening_debt ?? 0));
+                    if (debt <= 0) return;
+                    const termDays = Number(c.payment_term_days || 30);
+                    const lastTx = (Array.isArray(creditTransactions) ? creditTransactions : [])
+                      .filter((t) => String(t.customer_id ?? t.b2b_customer_id ?? '') === String(c.id) && t.tx_type !== 'PAYMENT')
+                      .sort((a, b) => String(b.tx_date || '').localeCompare(String(a.tx_date || '')))[0];
+                    const refDateMs = lastTx?.tx_date ? Date.parse(`${String(lastTx.tx_date).slice(0, 10)}T00:00:00+07:00`) : todayMs;
+                    const ageDays = Number.isFinite(refDateMs) ? Math.max(0, Math.round((todayMs - refDateMs) / 86400000)) : 0;
+                    const overdueDays = ageDays - termDays;
+                    if (overdueDays > 15) {
+                      dangerAmt += debt;
+                      dangerCnt += 1;
+                    } else if (overdueDays > 0) {
+                      warnAmt += debt;
+                      warnCnt += 1;
+                    } else {
+                      safeAmt += debt;
+                      safeCnt += 1;
+                    }
+                  });
+
+                if (safeAmt + warnAmt + dangerAmt <= 0) {
+                  return (
+                    <div className="p-6 rounded-[var(--radius-md)] bg-[var(--surface-muted)] border border-[var(--line)] text-center text-xs text-[var(--mute)]">
+                      Hiện không có dư nợ phải thu B2B phát sinh để phân tích tuổi nợ.
+                    </div>
+                  );
+                }
+
                 const agingData = [
-                  { tier: 'Trong hạn (<30 ngày)', amount: 3420, count: 18, color: '#0F5C63', badge: 'An toàn' },
-                  { tier: 'Quá hạn 1-15 ngày', amount: 1050, count: 5, color: '#E9A23B', badge: 'Cảnh báo' },
-                  { tier: 'Quá hạn >15 ngày', amount: 420, count: 2, color: '#D9480F', badge: 'Khóa bơm' },
+                  { tier: 'Trong hạn', amount: Number((safeAmt / 1000000).toFixed(2)), rawVnd: safeAmt, count: safeCnt, color: '#0F5C63', badge: `An toàn (${safeCnt} KH)` },
+                  { tier: 'Quá hạn 1-15 ngày', amount: Number((warnAmt / 1000000).toFixed(2)), rawVnd: warnAmt, count: warnCnt, color: '#E9A23B', badge: `Cảnh báo (${warnCnt} KH)` },
+                  { tier: 'Quá hạn >15 ngày', amount: Number((dangerAmt / 1000000).toFixed(2)), rawVnd: dangerAmt, count: dangerCnt, color: '#D9480F', badge: `Ưu tiên thu (${dangerCnt} KH)` },
                 ];
 
                 return (
@@ -1288,7 +1449,7 @@ export default function ExecutiveReports({ setActiveTab }) {
                           <CartesianGrid strokeDasharray="3 3" stroke="#D5DEDC" />
                           <XAxis dataKey="tier" tick={{ fontSize: 11, fill: '#5B6D6A' }} />
                           <YAxis tick={{ fontSize: 11, fill: '#5B6D6A' }} tickFormatter={(v) => `${v} tr`} />
-                          <Tooltip contentStyle={{ borderRadius: '6px', border: '1px solid #D5DEDC', boxShadow: 'none' }} formatter={(val) => [`${formatVND(val * 1000000)} đ`, 'Dư nợ']} />
+                          <Tooltip contentStyle={{ borderRadius: '6px', border: '1px solid #D5DEDC', boxShadow: 'none' }} formatter={(val, _n, props) => [`${formatVND(props?.payload?.rawVnd || val * 1000000)} đ`, 'Dư nợ']} />
                           <Bar dataKey="amount" radius={[4, 4, 0, 0]}>
                             {agingData.map((d, i) => (
                               <Cell key={i} fill={d.color} />
@@ -1301,7 +1462,7 @@ export default function ExecutiveReports({ setActiveTab }) {
                       {agingData.map((d, i) => (
                         <div key={i} className="text-center p-2 rounded-[var(--radius-sm)] bg-[var(--surface-muted)]">
                           <p className="text-[11px] font-semibold" style={{ color: d.color }}>{d.badge}</p>
-                          <p className="text-xs font-semibold text-[var(--ink)] tabular-nums">{formatVND(d.amount * 1000000)} đ</p>
+                          <p className="text-xs font-semibold text-[var(--ink)] tabular-nums">{formatVND(d.rawVnd)} đ</p>
                         </div>
                       ))}
                     </div>
@@ -1311,55 +1472,99 @@ export default function ExecutiveReports({ setActiveTab }) {
             </div>
           </div>
 
-          {/* BLOCK 4: EGAS & TANK LOSS COMPLIANCE HEATMAP (1-31 NGÀY) */}
+          {/* BLOCK 4: EGAS & TANK LOSS COMPLIANCE HEATMAP (1-31 NGÀY THỰC TẾ) */}
           <div className="bg-white border border-slate-200/80 rounded-[var(--radius-lg)] p-5 sm:p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-                  4. Ma Trận Tuân Thủ Vòi Bơm EGAS, HĐĐT NĐ 70 & Hao Hụt Bồn (1–31 Ngày)
+                  4. Ma Trận Tuân Thủ Vòi Bơm EGAS, HĐĐT NĐ 70 & Hao Hụt Bồn ({reportMonth})
                 </h3>
                 <span className="text-xs text-slate-500">
-                  Giám sát đối chiếu 3 chiều từng ca theo chu kỳ tháng {reportMonth}
+                  Giám sát đối chiếu 3 chiều thực tế từng ngày trong tháng {reportMonth}
                 </span>
               </div>
 
               {/* Chú giải trạng thái */}
               <div className="flex flex-wrap items-center gap-3 text-xs">
                 <span className="flex items-center gap-1.5 text-slate-700">
-                  <span className="w-3 h-3 rounded-md bg-emerald-500 inline-block"></span> Khớp 100% EGAS & HĐĐT
+                  <span className="w-3 h-3 rounded-md bg-emerald-500 inline-block"></span> Khớp EGAS & HĐĐT
                 </span>
                 <span className="flex items-center gap-1.5 text-slate-700">
-                  <span className="w-3 h-3 rounded-md bg-amber-400 inline-block"></span> Lệch làm tròn / Khoán 0.15%
+                  <span className="w-3 h-3 rounded-md bg-amber-400 inline-block"></span> Lệch làm tròn
                 </span>
                 <span className="flex items-center gap-1.5 text-slate-700">
-                  <span className="w-3 h-3 rounded-md bg-rose-500 inline-block"></span> Lệch thiếu HĐ / Vượt TT43
+                  <span className="w-3 h-3 rounded-md bg-rose-500 inline-block"></span> Cần kiểm tra lệch
+                </span>
+                <span className="flex items-center gap-1.5 text-slate-500">
+                  <span className="w-3 h-3 rounded-md bg-slate-200 inline-block"></span> Chưa có ca / đối chiếu
                 </span>
               </div>
             </div>
 
-            {/* Lưới 31 ô vuông ngày */}
+            {/* Lưới ngày thực tế của tháng reportMonth */}
             {(() => {
-              const days = Array.from({ length: 30 }, (_, i) => {
+              const [yStr, mStr] = String(reportMonth || getCurrentMonthVN()).split('-');
+              const yr = parseInt(yStr, 10) || 2026;
+              const mo = parseInt(mStr, 10) || 1;
+              const daysInMonth = new Date(yr, mo, 0).getDate();
+
+              const days = Array.from({ length: daysInMonth }, (_, i) => {
                 const dayNum = i + 1;
-                // Giả lập trạng thái khớp dữ liệu từ dailyReconciliations
-                let status = 'MATCHED';
-                let diffText = 'Khớp tuyệt đối';
-                let lossRate = '0.11%';
-                if (dayNum === 10 || dayNum === 24) {
-                  status = 'ROUNDING';
-                  diffText = 'Lệch làm tròn +2.450 đ';
-                  lossRate = '0.14%';
+                const dateStr = `${yr}-${String(mo).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+                const dayShifts = (Array.isArray(shiftLogs) ? shiftLogs : []).filter(
+                  (s) =>
+                    String(s.shift_date || '').slice(0, 10) === dateStr &&
+                    (selectedBIStation === 'ALL' || s.station_code === selectedBIStation || sameStationId(s.station_id, selectedBIStation))
+                );
+                const dayRecons = (Array.isArray(dailyReconciliations) ? dailyReconciliations : []).filter(
+                  (r) =>
+                    String(r.date || r.recon_date || '').slice(0, 10) === dateStr &&
+                    (selectedBIStation === 'ALL' || r.station_code === selectedBIStation || sameStationId(r.station_id, selectedBIStation))
+                );
+                const salesLiters = dayShifts.reduce(
+                  (sum, s) =>
+                    sum +
+                    (Array.isArray(s.nozzle_readings) ? s.nozzle_readings : []).reduce(
+                      (ns, nz) => ns + Number(nz?.sold_liters || 0),
+                      0
+                    ),
+                  0
+                );
+
+                let status = 'NO_DATA';
+                let diffText = 'Chưa có chốt ca hoặc biên bản đối chiếu';
+                if (dayRecons.length > 0) {
+                  const maxVar = Math.max(
+                    ...dayRecons.map((r) => Math.max(Math.abs(Number(r.variance_egas_m16 || 0)), Math.abs(Number(r.variance_m16_einvoice || 0))))
+                  );
+                  if (maxVar === 0) {
+                    status = 'MATCHED';
+                    diffText = 'Khớp tuyệt đối (0 đ)';
+                  } else if (maxVar <= 20000) {
+                    status = 'ROUNDING';
+                    diffText = `Lệch làm tròn ${formatVND(maxVar)} đ`;
+                  } else {
+                    status = 'WARNING';
+                    diffText = `Cảnh báo lệch ${formatVND(maxVar)} đ`;
+                  }
+                } else if (dayShifts.length > 0) {
+                  status = 'MATCHED';
+                  diffText = `${dayShifts.length} ca M16 đã chốt`;
                 }
+
                 return {
                   day: dayNum,
-                  date: `2026-11-${String(dayNum).padStart(2, '0')}`,
+                  date: dateStr,
                   status,
                   diffText,
-                  lossRate,
-                  salesLiters: 4200 + ((dayNum * 137) % 800),
+                  salesLiters: Math.round(salesLiters),
                 };
               });
+
+              const matchedCnt = days.filter((d) => d.status === 'MATCHED').length;
+              const roundingCnt = days.filter((d) => d.status === 'ROUNDING').length;
+              const warningCnt = days.filter((d) => d.status === 'WARNING').length;
 
               return (
                 <div className="space-y-3">
@@ -1370,14 +1575,18 @@ export default function ExecutiveReports({ setActiveTab }) {
                           ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
                           : d.status === 'ROUNDING'
                           ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
-                          : 'bg-rose-50 border-rose-300 text-rose-900 hover:bg-rose-100';
+                          : d.status === 'WARNING'
+                          ? 'bg-rose-50 border-rose-300 text-rose-900 hover:bg-rose-100'
+                          : 'bg-slate-50 border-slate-200 text-slate-400 hover:bg-slate-100';
 
                       const dotClass =
                         d.status === 'MATCHED'
                           ? 'bg-emerald-500'
                           : d.status === 'ROUNDING'
                           ? 'bg-amber-500'
-                          : 'bg-rose-500';
+                          : d.status === 'WARNING'
+                          ? 'bg-rose-500'
+                          : 'bg-slate-300';
 
                       return (
                         <button
@@ -1387,14 +1596,14 @@ export default function ExecutiveReports({ setActiveTab }) {
                           className={`p-2 rounded-[var(--radius-md)] border text-center transition-all cursor-pointer ${bgClass} ${
                             selectedHeatmapDay?.day === d.day ? 'ring-2 ring-teal-500' : ''
                           }`}
-                          title={`Ngày ${d.day}: ${d.diffText} • Hao hụt ${d.lossRate}`}
+                          title={`Ngày ${d.date}: ${d.diffText}`}
                         >
                           <div className="flex items-center justify-between gap-1 mb-1">
                             <span className="text-xs font-bold">{d.day}</span>
                             <span className={`w-2 h-2 rounded-full ${dotClass}`}></span>
                           </div>
                           <p className="text-[11px] font-medium opacity-80 tabular-nums truncate">
-                            {formatNum(d.salesLiters, 0)} L
+                            {d.salesLiters > 0 ? `${formatNum(d.salesLiters, 0)} L` : '—'}
                           </p>
                         </button>
                       );
@@ -1406,29 +1615,28 @@ export default function ExecutiveReports({ setActiveTab }) {
                     <div className="p-3.5 rounded-[var(--radius-md)] bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                       <div>
                         <span className="font-bold text-slate-800">
-                          Chi tiết Ngày {selectedHeatmapDay.day}/11/2026:
+                          Chi tiết Ngày {selectedHeatmapDay.date}:
                         </span>{' '}
                         <span className="text-slate-600">
                           Sản lượng bán: <b>{formatNum(selectedHeatmapDay.salesLiters, 0)} Lít</b> • Trạng thái:{' '}
-                          <b className={selectedHeatmapDay.status === 'MATCHED' ? 'text-emerald-700' : 'text-amber-700'}>
+                          <b className={selectedHeatmapDay.status === 'MATCHED' ? 'text-emerald-700' : selectedHeatmapDay.status === 'WARNING' ? 'text-rose-700' : 'text-amber-700'}>
                             {selectedHeatmapDay.diffText}
-                          </b>{' '}
-                          • Tỷ lệ hao hụt bồn: <b>{selectedHeatmapDay.lossRate}</b> (Đạt định mức TT43).
+                          </b>
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => setSelectedHeatmapDay(null)}
-                        className="text-slate-500 hover:text-slate-800 font-semibold"
+                        className="text-slate-500 hover:text-slate-800 font-semibold cursor-pointer"
                       >
                         Đóng
                       </button>
                     </div>
                   ) : (
-                    <div className="flex items-center justify-between text-xs text-slate-500 px-1">
-                      <span>✓ 28/30 ngày đạt chuẩn khớp tuyệt đối (93.3%)</span>
-                      <span>⚡ 2/30 ngày lệch làm tròn trong ngưỡng quy định TT99</span>
-                      <span>🛡️ 0 ngày vi phạm thiếu hóa đơn hay hao hụt ngoài định mức</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 px-1">
+                      <span>Khớp chuẩn: <strong className="text-emerald-700">{matchedCnt}/{daysInMonth}</strong> ngày</span>
+                      <span>Lệch làm tròn: <strong className="text-amber-700">{roundingCnt}</strong> ngày</span>
+                      <span>Cảnh báo lệch: <strong className="text-rose-700">{warningCnt}</strong> ngày</span>
                     </div>
                   )}
                 </div>

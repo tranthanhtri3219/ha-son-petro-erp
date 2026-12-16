@@ -180,7 +180,26 @@ export function runAccountingHealthCheck(monthKey = '2026-11', snapshot = {}) {
         );
       }
 
-      const cashAccounts = ['1111', '1111-VP', '1111-CH01', '1111-CH02'];
+      // Tự động gom toàn bộ tài khoản két tiền mặt 1111 từ danh sách trạm thực tế + sổ cái (CH22, CH18, VP...)
+      const cashAccountSet = new Set(['1111', '1111-VP']);
+      const cfgStations = Array.isArray(snapshot.stations)
+        ? snapshot.stations
+        : Array.isArray(snapshot.systemConfig?.stations)
+        ? snapshot.systemConfig.stations
+        : [];
+      cfgStations.forEach((st) => {
+        const rawCode = String(st?.station_code || st?.code || '').trim().toUpperCase();
+        if (!rawCode) return;
+        const suffix = rawCode.replace(/^HSP-/, '');
+        if (suffix) cashAccountSet.add(`1111-${suffix}`);
+      });
+      entriesInMonth.forEach((e) => {
+        const dr = String(e.debit_account || '').trim();
+        const cr = String(e.credit_account || '').trim();
+        if (dr.startsWith('1111')) cashAccountSet.add(dr);
+        if (cr.startsWith('1111')) cashAccountSet.add(cr);
+      });
+      const cashAccounts = Array.from(cashAccountSet);
       const negativeCashDays = [];
 
       cashAccounts.forEach((acc) => {

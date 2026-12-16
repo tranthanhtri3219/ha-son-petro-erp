@@ -4,7 +4,7 @@ import { useData } from '../contexts/DataContext';
 import ErpProcessHub from '../components/ErpProcessHub';
 import CurrencyInput from '../components/CurrencyInput';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
-import { getTodayVN, formatDateVN } from '../utils/vnDate';
+import { getTodayVN, getCurrentMonthVN, formatDateVN } from '../utils/vnDate';
 import { computePartnerBalances, getMonthDateRange } from '../utils/periodBalanceEngine';
 import { normalizeInvoiceLineItems, buildInvoiceItemSummary } from '../utils/invoiceItemNormalizer';
 import {
@@ -32,14 +32,14 @@ export default function SalesHub({ setActiveTab }) {
     bankAccounts = [],
     allJournalEntries = [],
     openingBalances = {},
-    accountingLockDate = '2026-10-31',
+    accountingLockDate = '',
     getStationRetailPrices,
     createCashOrBankVoucher,
     addManualVoucherBatch,
   } = useData();
 
   const [hubTab, setHubTab] = useState('process');
-  const [periodMonth, setPeriodMonth] = useState('2026-11');
+  const [periodMonth, setPeriodMonth] = useState(() => getCurrentMonthVN());
   const [searchTerm, setSearchTerm] = useState('');
   const [toastMsg, setToastMsg] = useState(null);
 

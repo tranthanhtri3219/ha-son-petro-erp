@@ -56,10 +56,10 @@ const SEED_BLANK_TEMPLATES = [
   },
   {
     id: 'vault-seed-3',
-    service_name: 'Quản trị Trạm Xăng dầu EGAS (CH01)',
+    service_name: 'Quản trị Trạm Xăng dầu EGAS',
     category: 'petro_ops',
-    login_url: 'https://ch01.egas.petrolimex.com.vn',
-    station_scope: 'HSP-CH01',
+    login_url: 'https://egas.petrolimex.com.vn',
+    station_scope: 'ALL',
     username: '',
     password: '',
     pin_code: '',

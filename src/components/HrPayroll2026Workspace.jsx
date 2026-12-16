@@ -10,6 +10,7 @@ import {
   upsertEmployeeBasicAndSensitive,
 } from '../services/hrPayrollService';
 import { isSupabaseMode } from '../utils/dataMode';
+import { getTodayVN } from '../utils/vnDate';
 
 const fmtVnd = (n) => new Intl.NumberFormat('vi-VN').format(Math.round(Number(n || 0)));
 
@@ -337,7 +338,7 @@ export function EmployeeDirectoryPanel({
           id: emp.id,
           employment_status: nextStatus,
           is_active: nextStatus === 'ACTIVE',
-          resigned_date: nextStatus === 'RESIGNED' ? new Date().toISOString().slice(0, 10) : null,
+          resigned_date: nextStatus === 'RESIGNED' ? getTodayVN() : null,
         },
       });
       if (res.error) {

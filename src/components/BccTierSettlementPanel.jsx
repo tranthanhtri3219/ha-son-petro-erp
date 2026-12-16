@@ -25,6 +25,7 @@ export default function BccTierSettlementPanel() {
     postBCCStationSettlement,
     payoutBCCPartner,
     refreshAccountingPeriod,
+    bankAccounts = [],
   } = useData();
 
   const activeContracts = useMemo(
@@ -124,7 +125,7 @@ export default function BccTierSettlementPanel() {
         settlementId: settlement.id,
         voucherNo: settlement.settlement_code,
         amount: Math.abs(Number(settlement.net_settlement_amount || 0)),
-        bankAccount: '1121.VCB',
+        bankAccount: bankAccounts?.[0]?.sub_account || '1121',
         partnerId: settlement.partner_id,
         partnerName: preview?.partnerName || 'Đối tác BCC',
         stationId: settlement.station_id,

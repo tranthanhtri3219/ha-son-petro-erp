@@ -32,7 +32,21 @@ export default function MobileCashDeposit({ isOpen = true, onClose, onDepositSuc
   }, [stationId, stations, userProfile?.station_id]);
 
   const [destination, setDestination] = useState('BANK'); // 'BANK' | 'OFFICE_CASH'
-  const [targetBank, setTargetBank] = useState('1121.VCB');
+  const dynamicBankOptions = useMemo(() => {
+    const configured = Array.isArray(systemConfig?.bankAccounts) ? systemConfig.bankAccounts : [];
+    if (configured.length > 0) {
+      return configured.map((b) => ({
+        id: b.sub_account || b.account_code || '1121',
+        label: b.short_name || b.bank_name || b.sub_account || '1121',
+      }));
+    }
+    return [
+      { id: '1121-SHB', label: 'Shinhan' },
+      { id: '1121-ACB', label: 'ACB' },
+      { id: '1121-MB', label: 'MB Bank' },
+    ];
+  }, [systemConfig?.bankAccounts]);
+  const [targetBank, setTargetBank] = useState(() => dynamicBankOptions[0]?.id || '1121-SHB');
   const [amount, setAmount] = useState('');
   // Giữ File nén tạm trong RAM (upload erp-attachments/cash-deposits/ lúc Gửi) + preview tạm có revokeObjectURL
   const [pendingReceiptFile, setPendingReceiptFile] = useState(null);
@@ -312,11 +326,7 @@ export default function MobileCashDeposit({ isOpen = true, onClose, onDepositSuc
               <div className="mt-2.5 flex items-center gap-2">
                 <span className="text-[11px] font-bold text-slate-500 shrink-0">Ngân hàng:</span>
                 <div className="grid grid-cols-3 gap-1.5 flex-1">
-                  {[
-                    { id: '1121.VCB', label: 'Vietcombank' },
-                    { id: '1121.BIDV', label: 'BIDV' },
-                    { id: '1121.AGRI', label: 'Agribank' },
-                  ].map((b) => (
+                  {dynamicBankOptions.map((b) => (
                     <button
                       key={b.id}
                       type="button"

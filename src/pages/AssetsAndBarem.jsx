@@ -6,6 +6,7 @@ import TankFormModal from '../components/infrastructure/TankFormModal';
 import { sameStationId } from '../services/stationInfrastructureService';
 import { checkEntityUsage } from '../utils/deleteGuard';
 import ExcelImportExportBar from '../components/ExcelImportExportBar';
+import { getTodayVN, getCurrentMonthVN } from '../utils/vnDate';
 
 export default function AssetsAndBarem() {
   const { userProfile } = useAuth();
@@ -37,7 +38,7 @@ export default function AssetsAndBarem() {
   }, [itemsCatalog]);
 
   const [activeSubTab, setActiveSubTab] = useState('BAREM');
-  const [depreciationMonth, setDepreciationMonth] = useState('2026-11');
+  const [depreciationMonth, setDepreciationMonth] = useState(() => getCurrentMonthVN());
   const [statusBanner, setStatusBanner] = useState('');
   const [showTankModal, setShowTankModal] = useState(false);
   const [editingTank, setEditingTank] = useState(null);
@@ -57,14 +58,14 @@ export default function AssetsAndBarem() {
   }, [selectedTankId, tankBaremTables]);
 
   // Form Ghi tăng TSCĐ (TK 211)
-  const [assetForm, setAssetForm] = useState({
+  const [assetForm, setAssetForm] = useState(() => ({
     asset_name: '',
-    station_code: 'HSP-CH01',
-    put_in_use_date: '2026-11-15',
+    station_code: stations?.[0]?.station_code || '',
+    put_in_use_date: getTodayVN(),
     original_cost: 65000000,
     useful_months: 60,
     expense_account: '641',
-  });
+  }));
 
   // Form Ghi tăng CCDC (TK 242)
   const [toolForm, setToolForm] = useState({

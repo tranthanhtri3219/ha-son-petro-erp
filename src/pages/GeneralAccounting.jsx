@@ -17,7 +17,7 @@ import { isSupabaseMode } from '../utils/dataMode';
 import { reverseVoucherRpc } from '../services/voucherService';
 import { runAccountingHealthCheck } from '../utils/accountingHealthCheck';
 import { downloadOpeningBalanceTemplate } from '../utils/excelTemplateGenerator';
-import { getTodayVN } from '../utils/vnDate';
+import { getTodayVN, getCurrentMonthVN } from '../utils/vnDate';
 import * as XLSX from 'xlsx';
 import {
   Badge,
@@ -163,11 +163,11 @@ export default function GeneralAccounting({ setActiveTab }) {
       setBccStationId(list.find((s) => s.ownership_type === 'BCC')?.id || list[0]?.id || '');
     }
   }, [safeSystemConfig?.stations, stations, bccStationId]);
-  const [bccPeriodMonth, setBccPeriodMonth] = useState('2026-11');
+  const [bccPeriodMonth, setBccPeriodMonth] = useState(() => getCurrentMonthVN());
   const [bccBanner, setBccBanner] = useState('');
   const [showBccPrintModal, setShowBccPrintModal] = useState(false);
   const [showBccPayoutModal, setShowBccPayoutModal] = useState(false);
-  const [payoutBankAcc, setPayoutBankAcc] = useState('1121.VCB');
+  const [payoutBankAcc, setPayoutBankAcc] = useState('1121');
   const [payoutAmount, setPayoutAmount] = useState(0);
 
   const bccData = useMemo(() => {
@@ -179,7 +179,7 @@ export default function GeneralAccounting({ setActiveTab }) {
 
   // Subtab cấp 2 cho Phân hệ 1 (Nhật ký & Vốn góp)
   const [subTab, setSubTab] = useState('JOURNALS');
-  const [periodMonth, setPeriodMonth] = useState('2026-11');
+  const [periodMonth, setPeriodMonth] = useState(() => getCurrentMonthVN());
   const [accountFilter, setAccountFilter] = useState('ALL');
   const [entryOriginFilter, setEntryOriginFilter] = useState('ALL'); // 'ALL' | 'MANUAL' | 'AUTO'
   const [closingBanner, setClosingBanner] = useState('');
@@ -247,16 +247,16 @@ export default function GeneralAccounting({ setActiveTab }) {
   const [editingFaItem, setEditingFaItem] = useState(null);
   const [showFaPrintModal, setShowFaPrintModal] = useState(false);
   const [faBanner, setFaBanner] = useState('');
-  const [faForm, setFaForm] = useState({
+  const [faForm, setFaForm] = useState(() => ({
     code: '',
     name: '',
-    station_id: 'HSP-CH01',
-    start_date: '2026-01-01',
+    station_id: stations?.[0]?.station_code || '',
+    start_date: `${getCurrentMonthVN()}-01`,
     original_cost: 0,
     useful_months: 60,
     opening_accumulated: 0,
     expense_account: '641',
-  });
+  }));
 
   // State Bộ kiểm tra đối chiếu sổ sách 8 chốt chặn (NOTE 3 / P1-7)
   const [healthCheckResult, setHealthCheckResult] = useState(null);
@@ -279,19 +279,19 @@ export default function GeneralAccounting({ setActiveTab }) {
     env_tax_per_unit: 2000,
     warehouse_account: '1561',
     costing_method: 'BQGQ',
-    station_id: stations[0]?.code || 'HSP-CH01',
+    station_id: stations?.[0]?.station_code || stations?.[0]?.code || '',
     pump_tank: '',
     opening_qty: 0,
     unit_price: 0,
   });
 
-  // Danh mục tất cả mặt hàng (Xăng dầu chuẩn + Danh mục VTHH)
+  // Danh mục tất cả mặt hàng (Xăng dầu chuẩn thực tế + Danh mục VTHH, bỏ E5 RON 92)
   const allCatalogItems = useMemo(() => {
     const list = [
-      { code: 'RON95_III', name: 'Xăng RON 95-III', unit: 'Lít', account: '1561' },
-      { code: 'E5_RON92', name: 'Xăng E5 RON 92', unit: 'Lít', account: '1561' },
-      { code: 'DO_005S', name: 'Dầu DO 0.05S-II', unit: 'Lít', account: '1561' },
-      { code: 'DO_0001S', name: 'Dầu Điêzen 0,001S Mức 5', unit: 'Lít', account: '1561' },
+      { code: 'RON95_III', name: 'Xăng E10 RON 95-III', unit: 'Lít', account: '1561' },
+      { code: 'RON95_V', name: 'Xăng E10 RON 95-V', unit: 'Lít', account: '1561' },
+      { code: 'DO_005S', name: 'Dầu DO 0,05S-II', unit: 'Lít', account: '1561' },
+      { code: 'DO_0001S', name: 'Dầu DO 0,001S-V', unit: 'Lít', account: '1561' },
     ];
     (Array.isArray(itemsCatalog) ? itemsCatalog : []).forEach((cat) => {
       if (cat?.item_code && !list.some((it) => it.code === cat.item_code)) {
@@ -380,7 +380,7 @@ export default function GeneralAccounting({ setActiveTab }) {
       env_tax_per_unit: 2000,
       warehouse_account: '1561',
       costing_method: 'BQGQ',
-      station_id: stations[0]?.code || 'HSP-CH01',
+      station_id: stations?.[0]?.station_code || stations?.[0]?.code || '',
       pump_tank: '',
       opening_qty: 0,
       unit_price: 0,
@@ -389,15 +389,15 @@ export default function GeneralAccounting({ setActiveTab }) {
 
   // Form Vốn góp & Cổ đông (TK 4111)
   const [showSmartImport, setShowSmartImport] = useState(false);
-  const [equityForm, setEquityForm] = useState({
+  const [equityForm, setEquityForm] = useState(() => ({
     tx_type: 'EQUITY_TRANSFER',
-    tx_date: new Date().toISOString().slice(0, 10),
+    tx_date: getTodayVN(),
     from_partner: '',
     to_partner: '',
     amount: 0,
     legal_doc_no: '',
     note: '',
-  });
+  }));
 
   // Chứng từ nghiệp vụ khác (NVK) đa dòng định khoản chuẩn TT99/2025
   const createBlankNvkLine = (overrides = {}) => ({
@@ -6412,10 +6412,21 @@ export default function GeneralAccounting({ setActiveTab }) {
                   onChange={(e) => setPayoutBankAcc(e.target.value)}
                   className="w-full p-2.5 border border-slate-200 rounded-[var(--radius-md)] text-slate-800 font-semibold"
                 >
-                  <option value="1121.VCB">1121.VCB - Vietcombank (Chi nhánh Tân Bình)</option>
-                  <option value="1121.MB">1121.MB - MB Bank ({companyShortName})</option>
-                  <option value="1121.ACB">1121.ACB - ACB ({companyShortName})</option>
-                  <option value="1121.BIDV">1121.BIDV - BIDV ({companyShortName})</option>
+                  {(Array.isArray(systemConfig?.bankAccounts) && systemConfig.bankAccounts.length > 0
+                    ? systemConfig.bankAccounts
+                    : [
+                        { sub_account: '1121-SHB', bank_name: 'Shinhan Bank' },
+                        { sub_account: '1121-ACB', bank_name: 'ACB' },
+                        { sub_account: '1121-MB', bank_name: 'MB Bank' },
+                      ]
+                  ).map((b) => {
+                    const acc = b.sub_account || b.account_code || '1121';
+                    return (
+                      <option key={acc} value={acc}>
+                        {acc} - {b.bank_name || b.short_name || acc}{b.account_no ? ` (${b.account_no})` : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 

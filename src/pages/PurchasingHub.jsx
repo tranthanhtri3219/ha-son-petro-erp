@@ -7,7 +7,7 @@ import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import FuelProcurementTab from '../components/FuelProcurementTab';
 import ProcurementPrintModal from '../components/ProcurementPrintTemplates';
 import { createPaymentRequestLinkedRemote } from '../services/fuelProcurementService';
-import { getTodayVN, formatDateVN } from '../utils/vnDate';
+import { getTodayVN, getCurrentMonthVN, formatDateVN } from '../utils/vnDate';
 import { computePartnerBalances, getMonthDateRange } from '../utils/periodBalanceEngine';
 import { normalizeInvoiceLineItems, buildInvoiceItemSummary } from '../utils/invoiceItemNormalizer';
 import {
@@ -32,7 +32,7 @@ export default function PurchasingHub({ setActiveTab }) {
     openingBalances = {},
     bankAccounts = [],
     stations = [],
-    accountingLockDate = '2026-10-31',
+    accountingLockDate = '',
     safeSystemConfig,
     systemConfig,
     createCashOrBankVoucher,
@@ -48,7 +48,7 @@ export default function PurchasingHub({ setActiveTab }) {
   );
 
   const [hubTab, setHubTab] = useState('process');
-  const [periodMonth, setPeriodMonth] = useState('2026-11');
+  const [periodMonth, setPeriodMonth] = useState(() => getCurrentMonthVN());
   const [xmlCategoryFilter, setXmlCategoryFilter] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [toastMsg, setToastMsg] = useState(null);

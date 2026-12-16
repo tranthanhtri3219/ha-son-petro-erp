@@ -240,17 +240,28 @@ export default function ComplianceAndMaintenance({ searchQuery = '' }) {
       title: COMPLIANCE_DOC_TYPES[docForm.doc_type]?.label || docForm.doc_no || 'Hồ sơ pháp lý',
     };
 
-    if (editingDoc) {
-      await updateComplianceDoc(editingDoc.id, payload, docAttachmentFile);
-      setStatusBanner(`✓ Đã cập nhật hồ sơ pháp lý ${docForm.doc_no} thành công!`);
-    } else {
-      await addComplianceDoc(payload, docAttachmentFile);
-      setStatusBanner(`✓ Đã thêm mới hồ sơ pháp lý ${docForm.doc_no} thành công!`);
+    try {
+      if (editingDoc) {
+        const res = await updateComplianceDoc(editingDoc.id, payload, docAttachmentFile);
+        if (res?.error) {
+          setStatusBanner(`Lỗi cập nhật hồ sơ: ${res.error}`);
+          return;
+        }
+        setStatusBanner(`Đã cập nhật hồ sơ pháp lý ${docForm.doc_no} thành công.`);
+      } else {
+        const res = await addComplianceDoc(payload, docAttachmentFile);
+        if (res?.error) {
+          setStatusBanner(`Lỗi thêm mới hồ sơ: ${res.error}`);
+          return;
+        }
+        setStatusBanner(`Đã thêm mới hồ sơ pháp lý ${docForm.doc_no} thành công.`);
+      }
+      setDocAttachmentFile(null);
+      setShowAddDocModal(false);
+      setTimeout(() => setStatusBanner(''), 6000);
+    } catch (err) {
+      setStatusBanner(`Lỗi lưu hồ sơ pháp lý: ${err?.message || 'Không xác định'}`);
     }
-
-    setDocAttachmentFile(null);
-    setShowAddDocModal(false);
-    setTimeout(() => setStatusBanner(''), 6000);
   };
 
   // Lưu nhật ký bảo trì
@@ -270,15 +281,23 @@ export default function ComplianceAndMaintenance({ searchQuery = '' }) {
       cost_amount: Number(logForm.cost_amount || 0),
     };
 
-    await addMaintenanceLog(payload, logPhotoFile);
-    setLogPhotoFile(null);
-    setShowAddLogModal(false);
-    setStatusBanner(
-      `✓ Đã ghi nhận lịch sử bảo trì cho ${logForm.equipment_name} (${stObj.station_code})!${
-        logForm.seal_opened ? ' Đã ghi nhận cảnh báo mở kẹp chì niêm phong lên nhật ký kiểm định.' : ''
-      }`
-    );
-    setTimeout(() => setStatusBanner(''), 7000);
+    try {
+      const res = await addMaintenanceLog(payload, logPhotoFile);
+      if (res?.error) {
+        setStatusBanner(`Lỗi ghi nhận bảo trì: ${res.error}`);
+        return;
+      }
+      setLogPhotoFile(null);
+      setShowAddLogModal(false);
+      setStatusBanner(
+        `Đã ghi nhận lịch sử bảo trì cho ${logForm.equipment_name} (${stObj.station_code}).${
+          logForm.seal_opened ? ' Đã ghi nhận cảnh báo mở kẹp chì niêm phong lên nhật ký kiểm định.' : ''
+        }`
+      );
+      setTimeout(() => setStatusBanner(''), 7000);
+    } catch (err) {
+      setStatusBanner(`Lỗi ghi nhận bảo trì: ${err?.message || 'Không xác định'}`);
+    }
   };
 
   // Nạp mẫu hồ sơ nhanh

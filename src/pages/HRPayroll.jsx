@@ -73,7 +73,10 @@ export default function HRPayroll({ setActiveTab }) {
 
   // Tab chuyển đổi: MATRIX (Ma trận chấm công) | PAYROLL (Bảng tính lương & BHXH) | PRINT (In bảng công A4)
   const [activeSubTab, setActiveSubTab] = useState('MATRIX');
-  const [periodMonth, setPeriodMonth] = useState('2026-11');
+  const [periodMonth, setPeriodMonth] = useState(() => {
+    const now = new Date(Date.now() + (new Date().getTimezoneOffset() + 420) * 60000);
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
   const [stationFilter, setStationFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [successBanner, setSuccessBanner] = useState('');

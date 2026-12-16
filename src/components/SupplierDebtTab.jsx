@@ -21,7 +21,7 @@ export default function SupplierDebtTab({ partnerBalancesMap, onNotify, openPayS
     openingBalances = {},
     allJournalEntries = [],
     bankAccounts = [],
-    accountingLockDate = '2026-10-31',
+    accountingLockDate = '',
     createCashOrBankVoucher,
   } = useData();
 

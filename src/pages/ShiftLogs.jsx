@@ -84,7 +84,7 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
   const [unlockingDoc, setUnlockingDoc] = useState(null);
 
   // States cho Tab Đối Chiếu EGAS & HĐĐT theo Ngày
-  const [reconDate, setReconDate] = useState('2026-11-12');
+  const [reconDate, setReconDate] = useState(() => getTodayVN());
   const [reconStationId, setReconStationId] = useState(() => userProfile.station_id || stations[0]?.id || '');
   const [reconStatusFilter, setReconStatusFilter] = useState('ALL');
   const [localEgasInvoices, setLocalEgasInvoices] = useState(null);
@@ -97,7 +97,7 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
   const [confirmingDeposit, setConfirmingDeposit] = useState(null);
   const [depositDestination, setDepositDestination] = useState('BANK'); // 'BANK' | 'OFFICE_CASH'
   const [confirmedDepositAmount, setConfirmedDepositAmount] = useState('');
-  const [targetBank, setTargetBank] = useState('1121.VCB');
+  const [targetBank, setTargetBank] = useState('1121');
   const [confirmSuccessBanner, setConfirmSuccessBanner] = useState('');
   const [errorBanner, setErrorBanner] = useState('');
   const [loadingMoreShifts, setLoadingMoreShifts] = useState(false);
@@ -3613,9 +3613,21 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                     onChange={(e) => setTargetBank(e.target.value)}
                     className="erp-input w-full"
                   >
-                    <option value="1121.VCB">TK 1121.VCB - Ngân hàng Vietcombank (CN TP.HCM)</option>
-                    <option value="1121.BIDV">TK 1121.BIDV - Ngân hàng BIDV (CN Đông Sài Gòn)</option>
-                    <option value="1121.CTG">TK 1121.CTG - Ngân hàng VietinBank (CN Gia Định)</option>
+                    {(Array.isArray(systemConfig?.bankAccounts) && systemConfig.bankAccounts.length > 0
+                      ? systemConfig.bankAccounts
+                      : [
+                          { sub_account: '1121-SHB', bank_name: 'Shinhan Bank' },
+                          { sub_account: '1121-ACB', bank_name: 'ACB' },
+                          { sub_account: '1121-MB', bank_name: 'MB Bank' },
+                        ]
+                    ).map((b) => {
+                      const acc = b.sub_account || b.account_code || '1121';
+                      return (
+                        <option key={acc} value={acc}>
+                          TK {acc} - {b.bank_name || b.short_name || acc}{b.account_no ? ` (${b.account_no})` : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               )}

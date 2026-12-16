@@ -1036,23 +1036,30 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     }
   };
 
-  const commitCreateLoan = (facility, bName) => {
-    if (typeof addBankLoan === 'function') {
-      addBankLoan({
-        ...newLoanForm,
-        credit_limit_total: facility.credit_limit_total || 10e9,
-        principal_amount: Number(newLoanForm.principal_amount || 0),
-        interest_rate_yearly: Number(newLoanForm.interest_rate_yearly || 0),
-      });
+  const commitCreateLoan = async (facility, bName) => {
+    try {
+      if (typeof addBankLoan === 'function') {
+        const res = await addBankLoan({
+          ...newLoanForm,
+          credit_limit_total: facility.credit_limit_total || 10e9,
+          principal_amount: Number(newLoanForm.principal_amount || 0),
+          interest_rate_yearly: Number(newLoanForm.interest_rate_yearly || 0),
+        });
+        if (res?.error || res?.success === false) {
+          notifyUiError(res?.error || res?.message || 'Không thể lưu khế ước nhận nợ.');
+          return;
+        }
+      }
+      setShowAddModal(false);
+      setSettleSuccessMsg(`Đã tạo thành công Khế ước nhận nợ ${newLoanForm.contract_no} tại ${bName}.`);
+      setTimeout(() => setSettleSuccessMsg(''), 5000);
+    } catch (err) {
+      notifyUiError(err?.message || 'Lỗi tạo khế ước nhận nợ.');
     }
-
-    setShowAddModal(false);
-    setSettleSuccessMsg(`Đã tạo thành công Khế ước nhận nợ ${newLoanForm.contract_no} tại ${bName}.`);
-    setTimeout(() => setSettleSuccessMsg(''), 5000);
   };
 
   // Xử lý tạo KUNN mới
-  const handleCreateLoanSubmit = (e) => {
+  const handleCreateLoanSubmit = async (e) => {
     e.preventDefault();
     const bName = newLoanForm.bank_name || 'ACB';
     const facility = BANK_FACILITIES?.[bName] || { credit_limit_total: 10e9 };
@@ -1065,30 +1072,38 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
         message: `Số tiền vay (${formatVND(newLoanForm.principal_amount)} ₫) vượt quá hạn mức khả dụng của ngân hàng ${bName} (còn ${formatVND(remainingLimit)} ₫). Bạn có muốn tiếp tục giải ngân không?`,
         tone: 'danger',
         confirmLabel: 'Xác nhận giải ngân',
-        onConfirm: () => {
+        onConfirm: async () => {
           setConfirmDialog(null);
-          commitCreateLoan(facility, bName);
+          await commitCreateLoan(facility, bName);
         },
       });
       return;
     }
 
-    commitCreateLoan(facility, bName);
+    await commitCreateLoan(facility, bName);
   };
 
   // Xử lý tất toán KUNN
-  const handleConfirmSettleLoan = () => {
+  const handleConfirmSettleLoan = async () => {
     if (!settleModalLoan) return;
-    if (typeof settleBankLoan === 'function') {
-      settleBankLoan(settleModalLoan.id, effectiveSettleBankAcc);
+    try {
+      if (typeof settleBankLoan === 'function') {
+        const res = await settleBankLoan(settleModalLoan.id, effectiveSettleBankAcc);
+        if (res?.error || res?.success === false) {
+          notifyUiError(res?.error || res?.message || 'Không thể tất toán khế ước.');
+          return;
+        }
+      }
+      setSettleSuccessMsg(
+        `Đã tất toán thành công Khế ước ${settleModalLoan.contract_no}! Hệ thống đã tự động định khoản Nợ TK 3411 / Có TK ${effectiveSettleBankAcc} số tiền ${formatVND(
+          settleModalLoan.principal_amount
+        )} ₫.`
+      );
+      setSettleModalLoan(null);
+      setTimeout(() => setSettleSuccessMsg(''), 6000);
+    } catch (err) {
+      notifyUiError(err?.message || 'Lỗi tất toán khế ước nhận nợ.');
     }
-    setSettleSuccessMsg(
-      `Đã tất toán thành công Khế ước ${settleModalLoan.contract_no}! Hệ thống đã tự động định khoản Nợ TK 3411 / Có TK ${effectiveSettleBankAcc} số tiền ${formatVND(
-        settleModalLoan.principal_amount
-      )} ₫.`
-    );
-    setSettleModalLoan(null);
-    setTimeout(() => setSettleSuccessMsg(''), 6000);
   };
 
   if (!isAuthorizedBank) {
@@ -2903,9 +2918,13 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                                     message: `Xác nhận xóa khế ước nhận nợ ${loan.contract_no} khỏi danh sách theo dõi?`,
                                     tone: 'danger',
                                     confirmLabel: 'Xóa khế ước',
-                                    onConfirm: () => {
+                                    onConfirm: async () => {
                                       setConfirmDialog(null);
-                                      deleteBankLoan(loan.id);
+                                      try {
+                                        await deleteBankLoan(loan.id);
+                                      } catch (err) {
+                                        notifyUiError(err?.message || 'Không thể xóa khế ước nhận nợ.');
+                                      }
                                     },
                                   });
                                 }}

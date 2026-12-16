@@ -401,27 +401,34 @@ export default function CashFund({ setActiveTab }) {
     const safeObj = authorizedSafes.find((s) => s.code === voucherModal.safe_account);
 
     setIsSavingVoucher(true);
-    const res = await createCashOrBankVoucher(
-      {
-        voucher_type: voucherModal.voucher_type,
-        voucher_date: voucherModal.voucher_date,
-        station_id: safeObj?.stationCode || 'VP',
-        partner_name: voucherModal.partner_name || 'Khách hàng / Nội bộ',
-        partner_tax_code: voucherModal.partner_tax_code || '',
-        reason: voucherModal.reason,
-        debit_account: debitAcc,
-        credit_account: creditAcc,
-        amount: voucherModal.amount,
-        attached_docs_count: voucherModal.attached_docs_count,
-        attached_docs_note: voucherModal.attached_docs_note,
-        attached_image_urls: voucherModal.attached_image_urls,
-        request_id: voucherModal.request_id,
-        is_tax_valid: voucherModal.is_tax_valid,
-        source_ref_id: voucherModal.request_id ? String(voucherModal.request_id) : 'MANUAL_CASH',
-      },
-      userProfile
-    );
-    setIsSavingVoucher(false);
+    let res = null;
+    try {
+      res = await createCashOrBankVoucher(
+        {
+          voucher_type: voucherModal.voucher_type,
+          voucher_date: voucherModal.voucher_date,
+          station_id: safeObj?.stationCode || 'VP',
+          partner_name: voucherModal.partner_name || 'Khách hàng / Nội bộ',
+          partner_tax_code: voucherModal.partner_tax_code || '',
+          reason: voucherModal.reason,
+          debit_account: debitAcc,
+          credit_account: creditAcc,
+          amount: voucherModal.amount,
+          attached_docs_count: voucherModal.attached_docs_count,
+          attached_docs_note: voucherModal.attached_docs_note,
+          attached_image_urls: voucherModal.attached_image_urls,
+          request_id: voucherModal.request_id,
+          is_tax_valid: voucherModal.is_tax_valid,
+          source_ref_id: voucherModal.request_id ? String(voucherModal.request_id) : 'MANUAL_CASH',
+        },
+        userProfile
+      );
+    } catch (err) {
+      setVoucherError(err?.message || 'Lỗi hệ thống khi lưu chứng từ!');
+      return;
+    } finally {
+      setIsSavingVoucher(false);
+    }
 
     if (!res?.success) {
       setVoucherError(res?.error || 'Không thể lưu chứng từ!');
