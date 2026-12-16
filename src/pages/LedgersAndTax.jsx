@@ -646,6 +646,9 @@ export default function LedgersAndTax() {
         });
         if (error) throw error;
         pulled = data?.invoices || [];
+      } else if (isSupabaseMode()) {
+        notifyUiError('Kết nối M-Invoice đang ở chế độ chưa kích hoạt LIVE. Ở môi trường Production không dùng hóa đơn mô phỏng — vui lòng cấu hình LIVE trong Cài đặt hoặc Import Excel/XML thực tế.');
+        return;
       } else {
         await new Promise((r) => setTimeout(r, 600));
         pulled = generateSandboxMInvoiceData(minvoiceFromDate, minvoiceToDate, selectedSerials);
@@ -653,15 +656,19 @@ export default function LedgersAndTax() {
 
       setLocalStagedInvoices(pulled);
       setMinvoiceBanner(
-        `✓ Đã kéo thành công ${pulled.length} hóa đơn từ Cổng M-Invoice (${mode === 'LIVE' ? 'LIVE Edge Function' : 'SANDBOX Mô phỏng'}). Vui lòng xem trước phân tầng và bấm "Lưu & Hạch toán Doanh thu TT99".`
+        `Đã kéo thành công ${pulled.length} hóa đơn từ Cổng M-Invoice (${mode === 'LIVE' ? 'LIVE Edge Function' : 'SANDBOX'}). Vui lòng xem trước phân tầng và bấm "Lưu & Hạch toán Doanh thu TT99".`
       );
     } catch (err) {
       console.error(err);
-      const fallback = generateSandboxMInvoiceData(minvoiceFromDate, minvoiceToDate, selectedSerials);
-      setLocalStagedInvoices(fallback);
-      setMinvoiceBanner(
-        `⚠️ Cổng M-Invoice LIVE chưa phản hồi, hệ thống đã chuyển sang dữ liệu SANDBOX (${fallback.length} hóa đơn) để bạn tiếp tục kiểm thử.`
-      );
+      if (isSupabaseMode()) {
+        notifyUiError(`Cổng M-Invoice LIVE chưa phản hồi (${err?.message || 'Lỗi kết nối'}). Vui lòng kiểm tra cấu hình API hoặc nhập file Excel/XML từ M-Invoice.`);
+      } else {
+        const fallback = generateSandboxMInvoiceData(minvoiceFromDate, minvoiceToDate, selectedSerials);
+        setLocalStagedInvoices(fallback);
+        setMinvoiceBanner(
+          `Cổng M-Invoice LIVE chưa phản hồi, hệ thống đã chuyển sang dữ liệu SANDBOX (${fallback.length} hóa đơn) để kiểm thử nội bộ.`
+        );
+      }
     } finally {
       setIsPullingMinvoice(false);
     }
@@ -796,7 +803,7 @@ export default function LedgersAndTax() {
 
   // Toggle Treo nợ B2B cho nhóm COMPANY_CASH
   const handleToggleTreoNoB2B = (invId, targetCustId) => {
-    const cust = creditCustomers.find((c) => Number(c.id) === Number(targetCustId));
+    const cust = creditCustomers.find((c) => String(c.id) === String(targetCustId));
     if (!cust) return;
 
     const updater = (list) =>
@@ -834,7 +841,7 @@ export default function LedgersAndTax() {
       credit_limit: Number(quickCustForm.credit_limit || 50000000),
       credit_limit_liters: Number(quickCustForm.credit_limit_liters || 2000),
       payment_term_days: Number(quickCustForm.payment_term_days || 15),
-      station_id: quickCustForm.station_id || 1,
+      station_id: quickCustForm.station_id || stations?.[0]?.id || null,
     });
 
     if (newCust && treoModalInvoice) {
@@ -1377,8 +1384,12 @@ export default function LedgersAndTax() {
     }
   };
 
-  // Nạp 14 giao dịch sao kê mẫu chuẩn Tháng 11/2026 (Khớp sao_ke_acb_11_2026.xlsx)
+  // Nạp 14 giao dịch sao kê mẫu (chỉ cho phép ở chế độ dev/local, chặn ở Production/Supabase)
   const handleLoadSampleStatement = () => {
+    if (isSupabaseMode()) {
+      notifyUiError('Chế độ Production / Supabase không nạp sao kê mẫu giả lập. Vui lòng tải file sao kê thực tế từ ngân hàng (Shinhan, ACB, MB Bank).');
+      return;
+    }
     const contextData = {
       partners,
       creditCustomers,
@@ -1873,10 +1884,12 @@ export default function LedgersAndTax() {
     const periodLabel = vatPeriodType === 'QUARTER' ? vatQuarter : taxPeriod;
     const wb = XLSX.utils.book_new();
 
+    const legalName = systemConfig?.companyLegal?.companyName || 'CHƯA CẤU HÌNH TÊN DOANH NGHIỆP';
+    const legalTax = systemConfig?.companyLegal?.taxCode || 'CHƯA CẤU HÌNH MST';
     const vatRows = [
       ['BẢNG TỔNG HỢP TỜ KHAI THUẾ GTGT (MẪU 01/GTGT - NẠP HTKK)'],
-      ['Kỳ kê khai:', periodLabel, 'Đơn vị nộp:', 'CÔNG TY TNHH MTV XĂNG DẦU HÀ SƠN'],
-      ['Mã số thuế:', '0102030405', 'Ngày lập:', new Date().toLocaleDateString('vi-VN')],
+      ['Kỳ kê khai:', periodLabel, 'Đơn vị nộp:', legalName],
+      ['Mã số thuế:', legalTax, 'Ngày lập:', new Date().toLocaleDateString('vi-VN')],
       [],
       ['Chỉ Tiêu Tờ Khai 01/GTGT', 'Mã Chỉ Tiêu', 'Giá Trị HHDV (VNĐ)', 'Thuế GTGT (VNĐ)', 'Căn Cứ Hạch Toán / Ghi Chú'],
       ['Không phát sinh hoạt động mua, bán trong kỳ', '[21]', '', '', 'Không'],
@@ -2975,28 +2988,32 @@ export default function LedgersAndTax() {
   };
 
   // Handler lưu Hóa đơn Đầu vào
-  const handleSavePinvForm = () => {
+  const handleSavePinvForm = async () => {
     if (!pinvForm.serial || !pinvForm.invoice_no || !pinvForm.seller_tax_code) {
       notifyUiError('Vui lòng điền đầy đủ Ký hiệu, Số hóa đơn và Mã số thuế người bán.');
       return;
     }
 
-    if (editingPinv) {
-      const res = updatePurchaseInvoice(editingPinv.id, pinvForm, userProfile);
-      if (res?.success) {
-        setPinvActionBanner(`Đã cập nhật thành công hóa đơn ${pinvForm.serial}/${pinvForm.invoice_no}.`);
-        setShowPinvModal(false);
+    try {
+      if (editingPinv) {
+        const res = await updatePurchaseInvoice(editingPinv.id, pinvForm, userProfile);
+        if (res?.success) {
+          setPinvActionBanner(`Đã cập nhật thành công hóa đơn ${pinvForm.serial}/${pinvForm.invoice_no}.`);
+          setShowPinvModal(false);
+        } else {
+          notifyUiError(res?.message || 'Có lỗi khi cập nhật hóa đơn.');
+        }
       } else {
-        notifyUiError(res?.message || 'Có lỗi khi cập nhật hóa đơn.');
+        const res = await addPurchaseInvoice(pinvForm, userProfile);
+        if (res?.success) {
+          setPinvActionBanner(`Đã thêm mới thành công hóa đơn ${pinvForm.serial}/${pinvForm.invoice_no}.`);
+          setShowPinvModal(false);
+        } else {
+          notifyUiError(res?.message || 'Có lỗi khi thêm hóa đơn.');
+        }
       }
-    } else {
-      const res = addPurchaseInvoice(pinvForm, userProfile);
-      if (res?.success) {
-        setPinvActionBanner(`Đã thêm mới thành công hóa đơn ${pinvForm.serial}/${pinvForm.invoice_no}.`);
-        setShowPinvModal(false);
-      } else {
-        notifyUiError(res?.message || 'Có lỗi khi thêm hóa đơn.');
-      }
+    } catch (err) {
+      notifyUiError(err?.message || 'Lỗi lưu hóa đơn đầu vào.');
     }
   };
 
@@ -3007,13 +3024,17 @@ export default function LedgersAndTax() {
       message: 'Xác nhận xóa hóa đơn mua vào này khỏi danh sách bản nháp? Thao tác sẽ được ghi nhận vào Audit Log.',
       tone: 'danger',
       confirmLabel: 'Xóa hóa đơn',
-      onConfirm: () => {
+      onConfirm: async () => {
         setConfirmDialog(null);
-        const res = deletePurchaseInvoice(id, 'Xóa bởi kế toán viên', userProfile);
-        if (res?.success) {
-          setPinvActionBanner('Đã xóa thành công hóa đơn mua vào.');
-        } else {
-          notifyUiError(res?.message || 'Không thể xóa hóa đơn.');
+        try {
+          const res = await deletePurchaseInvoice(id, 'Xóa bởi kế toán viên', userProfile);
+          if (res?.success) {
+            setPinvActionBanner('Đã xóa thành công hóa đơn mua vào.');
+          } else {
+            notifyUiError(res?.message || 'Không thể xóa hóa đơn.');
+          }
+        } catch (err) {
+          notifyUiError(err?.message || 'Không thể xóa hóa đơn.');
         }
       },
     });

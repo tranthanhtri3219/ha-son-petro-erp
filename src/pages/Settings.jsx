@@ -1851,7 +1851,7 @@ export default function Settings() {
                         : (INITIAL_SYSTEM_CONFIG?.fuelCategories || [])
                       ).map((cat, cIdx) => (
                         <tr
-                          key={cat.code || cIdx}
+                          key={cat.id || cat.item_code || cat.code || cIdx}
                           className={`hover:bg-slate-50/70 transition-colors ${
                             cat.is_active === false ? 'opacity-50 bg-slate-50/40' : ''
                           }`}
@@ -1859,7 +1859,7 @@ export default function Settings() {
                           <td className="py-2.5 px-3 font-mono font-bold">
                             <input
                               type="text"
-                              value={cat.code}
+                              value={cat.code || cat.item_code || cat.fuel_code || ''}
                               onChange={(e) => {
                                 const val = e.target.value;
                                 setConfigForm((prev) => {
@@ -1868,7 +1868,7 @@ export default function Settings() {
                                       ? prev.fuelCategories
                                       : INITIAL_SYSTEM_CONFIG.fuelCategories),
                                   ];
-                                  list[cIdx] = { ...list[cIdx], code: val, fuel_type: val };
+                                  list[cIdx] = { ...list[cIdx], code: val, item_code: val, fuel_type: val };
                                   return { ...prev, fuelCategories: list };
                                 });
                               }}
@@ -1878,7 +1878,7 @@ export default function Settings() {
                           <td className="py-2.5 px-3">
                             <input
                               type="text"
-                              value={cat.name}
+                              value={cat.name || cat.item_name || cat.fuel_name || ''}
                               onChange={(e) => {
                                 const val = e.target.value;
                                 setConfigForm((prev) => {
@@ -1887,7 +1887,7 @@ export default function Settings() {
                                       ? prev.fuelCategories
                                       : INITIAL_SYSTEM_CONFIG.fuelCategories),
                                   ];
-                                  list[cIdx] = { ...list[cIdx], name: val };
+                                  list[cIdx] = { ...list[cIdx], name: val, item_name: val };
                                   return { ...prev, fuelCategories: list };
                                 });
                               }}
@@ -1897,7 +1897,7 @@ export default function Settings() {
                           <td className="py-2.5 px-3">
                             <input
                               type="text"
-                              value={cat.short_name}
+                              value={cat.short_name || cat.item_name || cat.name || ''}
                               onChange={(e) => {
                                 const val = e.target.value;
                                 setConfigForm((prev) => {

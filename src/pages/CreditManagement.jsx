@@ -153,12 +153,12 @@ export default function CreditManagement({ searchQuery = '' }) {
   });
 
   const [txForm, setTxForm] = useState({
-    station_id: userProfile?.station_id || 1,
+    station_id: userProfile?.station_id || '',
     seller_name: userProfile?.full_name || '',
     receiver_name: '',
     fuel_type: 'DO_005S',
     volume_liters: 100,
-    unit_price: currentRetailPrices.DO_005S || 28690,
+    unit_price: currentRetailPrices.DO_005S || 0,
     exact_invoice_amount: '',
     amount: 0,
     vehicle_plate: '',
@@ -170,7 +170,7 @@ export default function CreditManagement({ searchQuery = '' }) {
   });
 
   const [excelImportForm, setExcelImportForm] = useState({
-    station_id: userProfile?.station_id || 1,
+    station_id: userProfile?.station_id || '',
     file_name: '',
     report_date: getTodayVN(),
     seller_name: userProfile?.full_name || '',
@@ -178,7 +178,7 @@ export default function CreditManagement({ searchQuery = '' }) {
     do_sold_liters: 0,
     total_revenue: 0,
     credit_amount: 0,
-    customer_id: 1,
+    customer_id: '',
     vehicle_plate: '',
     customer_bank_transfer: 0,
     bank_deposited: 0,
@@ -444,7 +444,7 @@ export default function CreditManagement({ searchQuery = '' }) {
 
   const activeLedgerCustomer = useMemo(() => {
     return (
-      scopedCustomers.find((c) => Number(c.id) === Number(selectedLedgerCustId)) ||
+      scopedCustomers.find((c) => String(c.id) === String(selectedLedgerCustId)) ||
       scopedCustomers[0] ||
       null
     );
@@ -479,10 +479,10 @@ export default function CreditManagement({ searchQuery = '' }) {
     setTxMode(mode);
     setExceptionOverride(false);
     const firstPlate = (cust?.allowed_plates || '').split(',')[0]?.trim() || '';
-    const defaultPrice = currentRetailPrices.DO_005S || 28690;
+    const defaultPrice = currentRetailPrices.DO_005S || 0;
     const defaultDebt = Number(cust?.debtBalance ?? cust?.current_debt ?? 0);
     setTxForm({
-      station_id: userProfile?.station_id || cust?.station_id || 1,
+      station_id: userProfile?.station_id || cust?.station_id || allowedStations?.[0]?.id || '',
       seller_name: userProfile?.full_name || '',
       receiver_name: cust?.contact_person || '',
       fuel_type: 'DO_005S',

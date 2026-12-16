@@ -78,17 +78,27 @@ export default function TasksReport({ searchQuery = '' }) {
   const canAssignTask =
     userProfile.role_code === 'DIRECTOR' || userProfile.role_code === 'ACCOUNTANT';
 
-  const filteredTasks = useMemo(() => {
-    return tasks.filter((t) => {
-      if (statusFilter !== 'ALL' && t.status !== statusFilter) return false;
-      if (priorityFilter !== 'ALL' && t.priority !== priorityFilter) return false;
+  const isTaskDone = (st) => st === 'DONE' || st === 'COMPLETED';
 
-      const q = searchQuery.trim().toLowerCase();
+  const filteredTasks = useMemo(() => {
+    return (Array.isArray(tasks) ? tasks : []).filter((t) => {
+      if (statusFilter === 'COMPLETED') {
+        if (!isTaskDone(t.status)) return false;
+      } else if (statusFilter !== 'ALL' && t.status !== statusFilter) {
+        return false;
+      }
+      if (priorityFilter === 'NORMAL') {
+        if (t.priority !== 'NORMAL' && t.priority !== 'MEDIUM') return false;
+      } else if (priorityFilter !== 'ALL' && t.priority !== priorityFilter) {
+        return false;
+      }
+
+      const q = String(searchQuery || '').trim().toLowerCase();
       if (q) {
-        const matchCode = t.task_code.toLowerCase().includes(q);
-        const matchTitle = t.title.toLowerCase().includes(q);
-        const matchAssignee = t.assigned_to_name.toLowerCase().includes(q);
-        const matchStation = (t.station_name || '').toLowerCase().includes(q);
+        const matchCode = String(t.task_code || '').toLowerCase().includes(q);
+        const matchTitle = String(t.title || '').toLowerCase().includes(q);
+        const matchAssignee = String(t.assigned_to_name || '').toLowerCase().includes(q);
+        const matchStation = String(t.station_name || '').toLowerCase().includes(q);
         if (!matchCode && !matchTitle && !matchAssignee && !matchStation) return false;
       }
       return true;
@@ -161,7 +171,7 @@ export default function TasksReport({ searchQuery = '' }) {
         <div className="bg-white rounded-[var(--radius-md)] p-5 border border-gray-100">
           <p className="text-xs font-medium text-green-600 ">Đã Hoàn Thành</p>
           <p className="text-2xl font-bold text-green-600 mt-1">
-            {tasks.filter((t) => t.status === 'COMPLETED').length} việc
+            {tasks.filter((t) => isTaskDone(t.status)).length} việc
           </p>
           <p className="text-xs text-gray-400 mt-1">Đã có báo cáo & nghiệm thu</p>
         </div>
@@ -303,7 +313,7 @@ export default function TasksReport({ searchQuery = '' }) {
                             </button>
                           )}
 
-                          {t.status !== 'COMPLETED' ? (
+                          {!isTaskDone(t.status) ? (
                             <button
                               onClick={() => {
                                 setSelectedTask(t);

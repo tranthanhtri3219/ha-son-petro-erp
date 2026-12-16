@@ -1853,10 +1853,11 @@ export default function TankLoss() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                const targetSt = (stations || []).find((s) => String(s.id) === String(lubeImportForm.station_id));
                 const res = await importAncillaryGoods(
                   {
                     station_id: lubeImportForm.station_id,
-                    station_code: lubeImportForm.station_id === 2 ? 'HSP-CH02' : 'HSP-CH01',
+                    station_code: targetSt?.station_code || targetSt?.code || '',
                     lube_code: lubeImportForm.lube_code,
                     lube_name: lubeImportForm.lube_name,
                     unit_name: lubeImportForm.unit_name,
@@ -1881,7 +1882,7 @@ export default function TankLoss() {
                 <select
                   value={lubeImportForm.station_id}
                   onChange={(e) =>
-                    setLubeImportForm({ ...lubeImportForm, station_id: Number(e.target.value) })
+                    setLubeImportForm({ ...lubeImportForm, station_id: e.target.value })
                   }
                   className="erp-input w-full"
                 >
@@ -2026,10 +2027,11 @@ export default function TankLoss() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                const targetSt = (stations || []).find((s) => String(s.id) === String(lubeSaleForm.station_id));
                 const res = await recordAncillarySale(
                   {
                     station_id: lubeSaleForm.station_id,
-                    station_code: lubeSaleForm.station_id === 2 ? 'HSP-CH02' : 'HSP-CH01',
+                    station_code: targetSt?.station_code || targetSt?.code || '',
                     lube_code: lubeSaleForm.lube_code,
                     qty: lubeSaleForm.qty,
                     unit_price: lubeSaleForm.unit_price,
@@ -2050,7 +2052,7 @@ export default function TankLoss() {
                 <select
                   value={lubeSaleForm.station_id}
                   onChange={(e) =>
-                    setLubeSaleForm({ ...lubeSaleForm, station_id: Number(e.target.value) })
+                    setLubeSaleForm({ ...lubeSaleForm, station_id: e.target.value })
                   }
                   className="erp-input w-full"
                 >
@@ -2069,7 +2071,7 @@ export default function TankLoss() {
                   onChange={(e) => {
                     const code = e.target.value;
                     const found = (Array.isArray(lubeInventory) ? lubeInventory : []).find(
-                      (i) => i.lube_code === code && Number(i.station_id) === Number(lubeSaleForm.station_id)
+                      (i) => i.lube_code === code && String(i.station_id) === String(lubeSaleForm.station_id)
                     );
                     setLubeSaleForm({
                       ...lubeSaleForm,
@@ -2080,7 +2082,7 @@ export default function TankLoss() {
                   className="erp-input w-full"
                 >
                   {(Array.isArray(lubeInventory) ? lubeInventory : [])
-                    .filter((i) => Number(i.station_id) === Number(lubeSaleForm.station_id))
+                    .filter((i) => String(i.station_id) === String(lubeSaleForm.station_id))
                     .map((item) => (
                       <option key={item.id} value={item.lube_code}>
                         {item.lube_name} (Tồn: {item.closing_qty} {item.unit_name || 'chai'})

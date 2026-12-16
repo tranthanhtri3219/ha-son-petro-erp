@@ -602,6 +602,7 @@ export const postManualVoucherBundleRemote = async ({
   sourceRefId = null,
   idempotencyKey = null,
   lines = [],
+  entries = [],
   stations = [],
   partners = [],
   b2bCustomers = [],
@@ -609,7 +610,8 @@ export const postManualVoucherBundleRemote = async ({
   if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
     return { data: null, error: null, mode: 'local' };
   }
-  const safeLines = (Array.isArray(lines) ? lines : [])
+  const sourceLines = Array.isArray(lines) && lines.length > 0 ? lines : Array.isArray(entries) ? entries : [];
+  const safeLines = sourceLines
     .map((ln) => {
       const drAcc = String(ln.debit_account || '').trim();
       const crAcc = String(ln.credit_account || '').trim();

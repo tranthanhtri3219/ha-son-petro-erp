@@ -47,6 +47,7 @@ export default function MobileShiftWizard({ onShiftCompleted, setActiveTab }) {
     getStationRetailPrice,
     getRetailPriceAt,
     createShiftLog,
+    getStationSafeCash,
     compressFieldImage,
     systemConfig,
   } = useData();
@@ -203,8 +204,9 @@ export default function MobileShiftWizard({ onShiftCompleted, setActiveTab }) {
     }
   }, [draftStorageKey]);
 
-  // 2. Cơ chế Auto-save Draft vào localStorage (lọc sạch tuyệt đối mọi field ảnh / blob: / data:)
+  // 2. Cơ chế Auto-save Draft vào localStorage (tắt ở chế độ Production / Supabase theo ARCHITECTURE_RULES)
   useEffect(() => {
+    if (isSupabaseMode()) return;
     try {
       const cleanNozzleInputs = sanitizeNozzleInputsForDraft(nozzleInputs);
       const draftData = {
@@ -455,7 +457,10 @@ export default function MobileShiftWizard({ onShiftCompleted, setActiveTab }) {
         shift_type: isPriceChangeCut ? 'CHOT_DOI_GIA_15H' : shiftType,
         shift_time_label: isPriceChangeCut ? 'Chốt Cắt Ca Đổi Giá (15:00)' : SHIFT_LABELS[shiftType] || shiftType,
         is_price_change_shift: isPriceChangeCut || shiftType === 'CHOT_DOI_GIA_15H',
-        opening_cash_balance: 43071300,
+        opening_cash_balance:
+          typeof getStationSafeCash === 'function'
+            ? Number(getStationSafeCash(targetStation.station_code || targetStation.code || '') || 0)
+            : 0,
         customer_bank_transfer: Number(channels.qr_transfer || 0),
         pos_card_collected: Number(channels.pos_card || 0),
         credit_sales_amount: Number(channels.b2b_credit || 0),
@@ -483,14 +488,7 @@ export default function MobileShiftWizard({ onShiftCompleted, setActiveTab }) {
         })),
         nozzle_photo_files: pendingPhotoFiles,
         lube_sales: [],
-        shift_credit_items: Number(channels.b2b_credit || 0) > 0 ? [
-          {
-            customer_id: 1,
-            vehicle_plate: '51C-815.02',
-            fuel_type: 'DO_005S',
-            amount: Number(channels.b2b_credit || 0),
-          }
-        ] : [],
+        shift_credit_items: [],
         note: `Chốt qua Mobile Field Wizard lúc ${new Date().toLocaleTimeString('vi-VN')}`,
       };
       payload.idempotency_key = ensureShiftIdempotencyKey(payload);

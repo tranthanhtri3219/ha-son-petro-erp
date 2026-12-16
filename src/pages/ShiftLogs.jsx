@@ -328,7 +328,10 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
         shift_type: mobileShiftType,
         shift_time_label: SHIFT_LABELS[mobileShiftType] || mobileShiftType,
         is_price_change_shift: mobileShiftType === 'CHOT_DOI_GIA_15H',
-        opening_cash_balance: 43071300,
+        opening_cash_balance:
+          typeof getStationSafeCash === 'function'
+            ? Number(getStationSafeCash(targetSt.station_code || targetSt.code || '') || 0)
+            : 0,
         customer_bank_transfer: Number(mobileChannels.qr_collected || 0),
         pos_card_collected: Number(mobileChannels.card_collected || 0),
         credit_sales_amount: Number(mobileChannels.b2b_collected || 0),
@@ -355,14 +358,7 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
           meter_img: nz.meter_img || null,
         })),
         lube_sales: lubeRows || [],
-        shift_credit_items: Number(mobileChannels.b2b_collected || 0) > 0 ? [
-          {
-            customer_id: 1,
-            vehicle_plate: '51C-815.02',
-            fuel_type: 'DO_005S',
-            amount: Number(mobileChannels.b2b_collected || 0),
-          }
-        ] : [],
+        shift_credit_items: [],
         note: `Chốt nhanh qua Mobile Field Mode lúc ${new Date().toLocaleTimeString('vi-VN')}`,
       };
 
@@ -373,7 +369,7 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
       }
       setErrorBanner('');
       setMobileSavedBanner(
-        `Đã chốt ca và gửi về Văn phòng thành công. Trạm: ${newShift.station_code || 'HSP-CH0' + mobileStationId} - Ca: ${SHIFT_LABELS[mobileShiftType] || mobileShiftType} (DT: ${formatVND(newShift.egas_revenue)} ₫, Nộp NH: ${formatVND(newShift.bank_deposited)} ₫)`
+        `Đã chốt ca và gửi về Văn phòng thành công. Trạm: ${newShift.station_code || targetSt.station_code || ''} - Ca: ${SHIFT_LABELS[mobileShiftType] || mobileShiftType} (DT: ${formatVND(newShift.egas_revenue)} ₫, Nộp NH: ${formatVND(newShift.bank_deposited)} ₫)`
       );
       setTimeout(() => setMobileSavedBanner(''), 7000);
     } catch (err) {
@@ -824,10 +820,11 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
   // ===============================================================
   const selectedReconStation = useMemo(() => {
     return (
-      (stations || []).find((s) => Number(s.id) === Number(reconStationId)) || {
+      (stations || []).find((s) => sameStationId(s.id, reconStationId)) ||
+      (stations || [])[0] || {
         id: reconStationId,
-        station_code: `CH0${reconStationId}`,
-        name: `Cửa Hàng Xăng Dầu 0${reconStationId}`,
+        station_code: '',
+        name: 'Cửa Hàng Xăng Dầu',
       }
     );
   }, [stations, reconStationId]);
@@ -1997,7 +1994,7 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                   <select
                     value={reconStationId}
                     onChange={(e) => {
-                      setReconStationId(Number(e.target.value));
+                      setReconStationId(e.target.value);
                       setLocalEgasInvoices(null);
                     }}
                     className="erp-input min-w-[220px]"

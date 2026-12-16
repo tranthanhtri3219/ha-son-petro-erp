@@ -4438,8 +4438,8 @@ export function DataProvider({ children }) {
         monthInvs
           .filter(
             (inv) =>
-              Number(inv.matched_customer_id) === Number(cust.id) ||
-              (inv.buyer_tax_code && inv.buyer_tax_code === cust.tax_code)
+              (inv.matched_customer_id != null && String(inv.matched_customer_id) === String(cust.id)) ||
+              (inv.buyer_tax_code && cust.tax_code && inv.buyer_tax_code === cust.tax_code)
           )
           .forEach((inv) => {
             (inv.lines || []).forEach((l) => {
@@ -4449,14 +4449,10 @@ export function DataProvider({ children }) {
 
         if (totalLiters === 0) {
           monthTxs
-            .filter((tx) => Number(tx.customer_id) === Number(cust.id))
+            .filter((tx) => tx.customer_id != null && String(tx.customer_id) === String(cust.id))
             .forEach((tx) => {
               totalLiters += Number(tx.volume_liters || 0);
             });
-        }
-
-        if (totalLiters === 0 && policy?.discount_enabled) {
-          totalLiters = cust.id === 1 ? 25400 : 16800;
         }
 
         let applicableTier = null;
@@ -4669,30 +4665,39 @@ export function DataProvider({ children }) {
         doc_status: 'POSTED',
       };
       if (isSupabaseMode() && userProfile?.company_id) {
-        await patchSystemConfigExtraRemote({
+        const cfgRes = await patchSystemConfigExtraRemote({
           companyId: userProfile.company_id,
           patch: { lube_inventory: nextLubeList },
           userId: userProfile?.id || null,
         });
-        await postManualVoucherBundleRemote({
-          companyId: userProfile.company_id,
-          stationId: matchedSt?.id || null,
+        if (cfgRes?.error) {
+          return { success: false, message: `Lỗi lưu kho phụ trợ lên Supabase: ${cfgRes.error}` };
+        }
+        const glRes = await postManualVoucherBundleRemote({
           voucherType: 'NK',
           voucherDate: entryDate,
-          voucherNo,
           description: entry.description,
+          stationId: matchedSt?.id || null,
+          partnerName: supplier_name,
+          isAuto: true,
           sourceModule: entry.source_module,
-          entries: [
+          idempotencyKey: `lube-in:${voucherNo}`,
+          stations,
+          partners,
+          lines: [
             {
               debit_account: entry.debit_account,
               credit_account: entry.credit_account,
               amount: totalAmount,
               description: entry.description,
+              station_id: matchedSt?.id || null,
               partner_name: supplier_name,
             },
           ],
-          idempotencyKey: `lube-in:${voucherNo}`,
         });
+        if (glRes?.error) {
+          return { success: false, message: `Lỗi ghi bút toán nhập kho lên Supabase: ${glRes.error}` };
+        }
         await refreshAccountingPeriod({ silent: true });
       } else {
         setManualJournalEntries((prev) => [entry, ...(Array.isArray(prev) ? prev : [])]);
@@ -4769,29 +4774,37 @@ export function DataProvider({ children }) {
       ];
 
       if (isSupabaseMode() && userProfile?.company_id) {
-        await patchSystemConfigExtraRemote({
+        const cfgRes = await patchSystemConfigExtraRemote({
           companyId: userProfile.company_id,
           patch: { lube_inventory: nextLubeList },
           userId: userProfile?.id || null,
         });
-        await postManualVoucherBundleRemote({
-          companyId: userProfile.company_id,
-          stationId: matchedSt?.id || null,
+        if (cfgRes?.error) {
+          return { success: false, message: `Lỗi cập nhật tồn kho phụ trợ: ${cfgRes.error}` };
+        }
+        const glRes = await postManualVoucherBundleRemote({
           voucherType: 'XK',
           voucherDate: today,
-          voucherNo,
           description: `Xuất bán phụ trợ ${itemFound.lube_name} (${numQty} ${itemFound.unit_name || 'chai'})`,
+          stationId: matchedSt?.id || null,
+          isAuto: true,
           sourceModule: 'Bán lẻ Phụ trợ',
-          entries: entries
+          idempotencyKey: `lube-out:${voucherNo}`,
+          stations,
+          partners,
+          lines: entries
             .filter((e) => Number(e.amount || 0) > 0)
             .map((e) => ({
               debit_account: e.debit_account,
               credit_account: e.credit_account,
               amount: e.amount,
               description: e.description,
+              station_id: matchedSt?.id || null,
             })),
-          idempotencyKey: `lube-out:${voucherNo}`,
         });
+        if (glRes?.error) {
+          return { success: false, message: `Lỗi ghi bút toán xuất bán phụ trợ: ${glRes.error}` };
+        }
         await refreshAccountingPeriod({ silent: true });
       } else {
         setManualJournalEntries((prev) => [...entries, ...(Array.isArray(prev) ? prev : [])]);
@@ -5953,29 +5966,37 @@ export function DataProvider({ children }) {
       // Atomic commit (Supabase Single Source of Truth + Local fallback)
       if (isSupabaseMode() && userProfile?.company_id) {
         if (typeof addPurchaseInvoice === 'function') {
-          await addPurchaseInvoice(newPurchaseInvoice);
+          const piRes = await addPurchaseInvoice(newPurchaseInvoice);
+          if (piRes?.error) {
+            return { success: false, message: `Lỗi lưu hóa đơn nhập xăng dầu: ${piRes.error}` };
+          }
         }
         if (typeof addTankDeliveryRef.current === 'function') {
           await addTankDeliveryRef.current([newTankDelivery]);
         }
-        await postManualVoucherBundleRemote({
-          companyId: userProfile.company_id,
-          stationId: stObj.id || null,
+        const glRes = await postManualVoucherBundleRemote({
           voucherType: 'NK',
           voucherDate: invDate,
-          voucherNo,
           description: newPurchaseInvoice.description,
+          stationId: stObj.id || null,
+          partnerName: newPurchaseInvoice.seller_name,
+          isAuto: true,
           sourceModule: 'PURCHASE_INVOICE_XML',
-          entries: newJournalEntries.map((e) => ({
+          idempotencyKey: `xml-fuel:${uniqueKey}`,
+          stations,
+          partners,
+          lines: newJournalEntries.map((e) => ({
             debit_account: e.debit_account,
             credit_account: e.credit_account,
             amount: e.amount,
             description: e.description,
+            station_id: stObj.id || null,
             partner_name: e.partner_name,
-            partner_tax_code: e.partner_tax_code,
           })),
-          idempotencyKey: `xml-fuel:${uniqueKey}`,
         });
+        if (glRes?.error) {
+          return { success: false, message: `Lỗi ghi sổ cái nhập xăng dầu: ${glRes.error}` };
+        }
         await refreshAccountingPeriod({ silent: true });
       } else {
         setPurchaseInvoices((prev) => [newPurchaseInvoice, ...(Array.isArray(prev) ? prev : [])]);
@@ -6459,6 +6480,7 @@ export function DataProvider({ children }) {
   );
 
   const clearAllDemoData = () => {
+    if (import.meta.env.PROD || isSupabaseMode()) return;
     setRequests([]);
     setShiftLogs([]);
     setCreditTransactions([]);
@@ -7111,6 +7133,9 @@ export function DataProvider({ children }) {
 
   // Nạp bộ dữ liệu kiểm thử 1 tháng chuẩn (Tháng 11/2026) - NOTE 3
   const loadStandardTestDataset = useCallback((dataset) => {
+    if (import.meta.env.PROD || isSupabaseMode()) {
+      return { success: false, message: 'Bị chặn ở môi trường Production / Supabase để bảo vệ dữ liệu thật.' };
+    }
     if (!dataset) return { success: false, message: 'Dữ liệu không hợp lệ!' };
     if (dataset.stations) setStations(dataset.stations);
     if (dataset.staffList) setStaffList(dataset.staffList);

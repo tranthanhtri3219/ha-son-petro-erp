@@ -561,8 +561,8 @@ export default function StationBccSection({
                       >
                         <option value="">Tất cả mặt hàng</option>
                         {(Array.isArray(fuelCategories) ? fuelCategories : []).map((fc) => (
-                          <option key={fc.id || fc.code} value={fc.id || ''}>
-                            {fc.fuel_name || fc.name} ({fc.fuel_code || fc.code})
+                          <option key={fc.id || fc.item_code || fc.code} value={fc.id || ''}>
+                            {fc.item_name || fc.fuel_name || fc.name || 'Mặt hàng'} ({fc.item_code || fc.fuel_code || fc.code || ''})
                           </option>
                         ))}
                       </select>

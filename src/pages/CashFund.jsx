@@ -84,20 +84,26 @@ export default function CashFund({ setActiveTab }) {
     });
 
     if (isStationMgr) {
-      const userSuffix = normalizeStationSuffix(userProfile?.station_code || `CH0${userProfile?.station_id || 1}`);
       const matched = stationSafes.filter(
-        (sf) => normalizeStationSuffix(sf.stationCode) === userSuffix || sf.stationId === userProfile?.station_id
+        (sf) =>
+          (userProfile?.station_id && String(sf.stationId) === String(userProfile.station_id)) ||
+          (userProfile?.station_code &&
+            normalizeStationSuffix(sf.stationCode) === normalizeStationSuffix(userProfile.station_code))
       );
       if (matched.length > 0) return matched;
-      return [
-        {
-          code: `1111-${userSuffix}`,
-          stationCode: userProfile?.station_code || userSuffix,
-          stationId: userProfile?.station_id || 1,
-          label: `Két Trạm ${userSuffix} (1111-${userSuffix})`,
-          shortLabel: `1111-${userSuffix}`,
-        },
-      ];
+      if (userProfile?.station_code) {
+        const userSuffix = normalizeStationSuffix(userProfile.station_code);
+        return [
+          {
+            code: `1111-${userSuffix}`,
+            stationCode: userProfile.station_code,
+            stationId: userProfile.station_id || null,
+            label: `Két Trạm ${userSuffix} (1111-${userSuffix})`,
+            shortLabel: `1111-${userSuffix}`,
+          },
+        ];
+      }
+      return [];
     }
 
     return [
@@ -133,6 +139,12 @@ export default function CashFund({ setActiveTab }) {
   const [activeSubTab, setActiveSubTab] = useState('process'); // process | requests_advances | cash_vouchers | cash_count | cash_reports
   const [reportSubView, setReportSubView] = useState('S07_DN'); // DAILY_BALANCES | S07_DN | S03A1_DN | S03A2_DN
   const [selectedSafeFilter, setSelectedSafeFilter] = useState(() => authorizedSafes[0]?.code || 'ALL');
+  React.useEffect(() => {
+    if (authorizedSafes.length === 0) return;
+    if (selectedSafeFilter !== 'ALL' && !authorizedSafeCodes.has(selectedSafeFilter)) {
+      setSelectedSafeFilter(authorizedSafes[0].code);
+    }
+  }, [authorizedSafes, authorizedSafeCodes, selectedSafeFilter]);
   const [voucherSearch, setVoucherSearch] = useState('');
   const [previewVoucherData, setPreviewVoucherData] = useState(null);
   const [actionBanner, setActionBanner] = useState('');

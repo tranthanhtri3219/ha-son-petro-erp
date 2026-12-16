@@ -33,6 +33,8 @@ export const normalizeServerProfile = (rawProfile) => {
   return {
     ...rawProfile,
     name: rawProfile.full_name || rawProfile.name || '',
+    station_code: rawProfile.station_code || rawProfile.stations?.station_code || '',
+    station_name: rawProfile.station_name || rawProfile.stations?.station_name || '',
     role: roleCode,
     role_code: roleCode,
     role_name: rawProfile.role_name || ROLE_LABELS[roleCode] || 'Nhân sự',
@@ -147,7 +149,19 @@ export const fetchUserProfile = async ({ userId, client = supabase } = {}) => {
       .maybeSingle();
 
     if (error || !data) return null;
-    const normalized = normalizeServerProfile(data);
+    let enriched = { ...data };
+    if (enriched.station_id && (!enriched.station_code || !enriched.station_name)) {
+      const { data: stRow } = await client
+        .from('stations')
+        .select('station_code, station_name')
+        .eq('id', enriched.station_id)
+        .maybeSingle();
+      if (stRow) {
+        enriched.station_code = stRow.station_code || enriched.station_code || '';
+        enriched.station_name = stRow.station_name || enriched.station_name || '';
+      }
+    }
+    const normalized = normalizeServerProfile(enriched);
     if (!normalized || normalized.status !== 'ACTIVE' || !normalized.is_active) {
       return {
         disabled: true,

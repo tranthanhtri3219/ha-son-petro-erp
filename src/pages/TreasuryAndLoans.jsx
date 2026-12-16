@@ -272,9 +272,14 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
         return false;
       }
 
-      // Lọc trạng thái
-      if (selectedStatusFilter !== 'ALL' && loan.status !== selectedStatusFilter) {
-        return false;
+      // Lọc trạng thái (đồng bộ DB 'SETTLED' và UI 'PAID')
+      if (selectedStatusFilter !== 'ALL') {
+        const isSettled = ['SETTLED', 'PAID', 'CLOSED'].includes(String(loan.status || '').toUpperCase());
+        if (selectedStatusFilter === 'PAID' || selectedStatusFilter === 'SETTLED') {
+          if (!isSettled) return false;
+        } else if (loan.status !== selectedStatusFilter) {
+          return false;
+        }
       }
 
       // Lọc kỳ hạn đáo hạn
@@ -2815,7 +2820,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                               {loan.disbursement_date} &rarr; <b>{loan.due_date}</b>
                             </div>
                             <div className="mt-1">
-                              {loan.status === 'PAID' ? (
+                              {['SETTLED', 'PAID', 'CLOSED'].includes(String(loan.status || '').toUpperCase()) ? (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-semibold bg-slate-100 text-slate-600">
                                   <i className="ph ph-check"></i> Đã tất toán
                                 </span>

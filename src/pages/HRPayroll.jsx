@@ -128,16 +128,22 @@ export default function HRPayroll({ setActiveTab }) {
   const isStationMgr = roleCode === 'STATION_MGR';
   const isSales = roleCode === 'SALES';
 
+  // Giải mã mã trạm phụ trách động từ userProfile.station_code hoặc danh sách stations (UUID-safe)
+  const mgrStationCode = useMemo(() => {
+    if (!isStationMgr) return '';
+    if (userProfile?.station_code) return userProfile.station_code;
+    const matched = (Array.isArray(stations) ? stations : []).find(
+      (s) => String(s.id) === String(userProfile?.station_id)
+    );
+    return matched?.station_code || '';
+  }, [isStationMgr, userProfile?.station_code, userProfile?.station_id, stations]);
+
   // Khóa lọc trạm đối với Cửa hàng trưởng (STATION_MGR)
   useEffect(() => {
-    if (isStationMgr) {
-      if (userProfile?.station_id === 1) {
-        setStationFilter('HSP-CH01');
-      } else if (userProfile?.station_id === 2) {
-        setStationFilter('HSP-CH02');
-      }
+    if (isStationMgr && mgrStationCode) {
+      setStationFilter(mgrStationCode);
     }
-  }, [isStationMgr, userProfile]);
+  }, [isStationMgr, mgrStationCode]);
 
   // Kiểm tra trạng thái khóa sổ kỳ kế toán & trạng thái chốt công tháng
   const periodLocked = isPeriodLocked ? isPeriodLocked(`${periodMonth}-01`) : false;
@@ -171,10 +177,9 @@ export default function HRPayroll({ setActiveTab }) {
   // Lọc danh sách nhân viên theo phân quyền và bộ lọc
   const filteredEmployees = useMemo(() => {
     return (payrollRecords || []).filter((emp) => {
-      // Phân quyền STATION_MGR: chỉ thấy nhân viên thuộc trạm mình
+      // Phân quyền STATION_MGR: chỉ thấy nhân viên thuộc trạm mình (fail-closed)
       if (isStationMgr) {
-        const allowedDept = userProfile?.station_id === 1 ? 'HSP-CH01' : 'HSP-CH02';
-        if (emp.department_code !== allowedDept) return false;
+        if (!mgrStationCode || emp.department_code !== mgrStationCode) return false;
       } else if (stationFilter !== 'ALL') {
         if (emp.department_code !== stationFilter) return false;
       }
@@ -525,40 +530,60 @@ export default function HRPayroll({ setActiveTab }) {
       message: `Xác nhận chốt công tháng ${periodMonth}? Sau khi chốt, trạm không thể tự ý sửa đổi dữ liệu chấm công.`,
       tone: 'primary',
       confirmLabel: 'Xác nhận chốt công',
-      onConfirm: () => {
+      onConfirm: async () => {
         setConfirmDialog(null);
-        lockAttendanceMonth(periodMonth, userProfile);
-        setSuccessBanner(`Đã chốt công tháng ${periodMonth} thành công.`);
-        setTimeout(() => setSuccessBanner(''), 5000);
+        try {
+          const res = await lockAttendanceMonth(periodMonth, userProfile);
+          if (res?.success === false) {
+            setUnlockError(res?.message || 'Không thể chốt công tháng.');
+            return;
+          }
+          setSuccessBanner(`Đã chốt công tháng ${periodMonth} thành công.`);
+          setTimeout(() => setSuccessBanner(''), 5000);
+        } catch (err) {
+          setUnlockError(err?.message || 'Lỗi chốt công tháng.');
+        }
       },
     });
   };
 
   // Mở khóa sửa tháng (Dành riêng cho DIRECTOR/ACCOUNTANT)
-  const handleConfirmUnlock = () => {
+  const handleConfirmUnlock = async () => {
     if (!unlockReason || unlockReason.trim().length < 5) {
       setUnlockError('Vui lòng nhập lý do mở khóa chi tiết (tối thiểu 5 ký tự).');
       return;
     }
-    const res = unlockAttendanceMonth(periodMonth, unlockReason, userProfile);
-    if (res.success) {
-      setIsUnlockModalOpen(false);
-      setUnlockReason('');
-      setUnlockError('');
-      setSuccessBanner(`Đã mở khóa bảng công tháng ${periodMonth}. Hệ thống đã ghi nhận lý do vào Nhật ký kiểm toán.`);
-      setTimeout(() => setSuccessBanner(''), 6000);
-    } else {
-      setUnlockError(res.message);
+    try {
+      const res = await unlockAttendanceMonth(periodMonth, unlockReason, userProfile);
+      if (res?.success) {
+        setIsUnlockModalOpen(false);
+        setUnlockReason('');
+        setUnlockError('');
+        setSuccessBanner(`Đã mở khóa bảng công tháng ${periodMonth}. Hệ thống đã ghi nhận lý do vào Nhật ký kiểm toán.`);
+        setTimeout(() => setSuccessBanner(''), 6000);
+      } else {
+        setUnlockError(res?.message || 'Không thể mở khóa bảng công.');
+      }
+    } catch (err) {
+      setUnlockError(err?.message || 'Lỗi mở khóa bảng công.');
     }
   };
 
   // Xử lý xác nhận sau khi Import từ Modal
-  const handleConfirmImport = (importedRecords, writeMode, meta) => {
-    batchUpdateAttendance(periodMonth, importedRecords, writeMode, userProfile);
-    setSuccessBanner(
-      `Đã import thành công chấm công cho ${meta.validCount} nhân sự (${meta.mode === 'MATRIX' ? 'File mẫu Ma trận' : 'Máy chấm công'}).`
-    );
-    setTimeout(() => setSuccessBanner(''), 6000);
+  const handleConfirmImport = async (importedRecords, writeMode, meta) => {
+    try {
+      const res = await batchUpdateAttendance(periodMonth, importedRecords, writeMode, userProfile);
+      if (res?.success === false) {
+        setUnlockError(res?.message || 'Không thể import dữ liệu chấm công.');
+        return;
+      }
+      setSuccessBanner(
+        `Đã import thành công chấm công cho ${meta.validCount} nhân sự (${meta.mode === 'MATRIX' ? 'File mẫu Ma trận' : 'Máy chấm công'}).`
+      );
+      setTimeout(() => setSuccessBanner(''), 6000);
+    } catch (err) {
+      setUnlockError(err?.message || 'Lỗi import dữ liệu chấm công.');
+    }
   };
 
   return (

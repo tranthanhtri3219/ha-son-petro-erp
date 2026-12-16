@@ -675,7 +675,7 @@ export default function ExecutiveReports({ setActiveTab }) {
       );
       filteredCustomers.forEach((c) => {
         const custTxs = creditTransactions.filter(
-          (t) => Number(t.customer_id) === Number(c.id)
+          (t) => String(t.customer_id ?? t.b2b_customer_id ?? '') === String(c.id)
         );
         const inc = custTxs
           .filter((t) => t.tx_type === 'FUEL_PICKUP')

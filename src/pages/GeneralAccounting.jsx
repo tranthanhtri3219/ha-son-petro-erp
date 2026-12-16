@@ -152,8 +152,17 @@ export default function GeneralAccounting({ setActiveTab }) {
   const [openingSubTab, setOpeningSubTab] = useState('ACCOUNTS'); // 'ACCOUNTS' | 'INVENTORY' | 'PARTNERS'
   const [previewVoucherNo, setPreviewVoucherNo] = useState(null);
 
-  // Phân hệ Quyết toán Trạm BCC (NOTE 4)
-  const [bccStationId, setBccStationId] = useState(2);
+  // Phân hệ Quyết toán Trạm BCC (NOTE 4) — UUID-safe
+  const [bccStationId, setBccStationId] = useState(() => {
+    const list = safeSystemConfig?.stations || stations || [];
+    return list.find((s) => s.ownership_type === 'BCC')?.id || list[0]?.id || '';
+  });
+  useEffect(() => {
+    const list = safeSystemConfig?.stations || stations || [];
+    if (list.length > 0 && !list.some((s) => String(s.id) === String(bccStationId))) {
+      setBccStationId(list.find((s) => s.ownership_type === 'BCC')?.id || list[0]?.id || '');
+    }
+  }, [safeSystemConfig?.stations, stations, bccStationId]);
   const [bccPeriodMonth, setBccPeriodMonth] = useState('2026-11');
   const [bccBanner, setBccBanner] = useState('');
   const [showBccPrintModal, setShowBccPrintModal] = useState(false);
@@ -3939,7 +3948,7 @@ export default function GeneralAccounting({ setActiveTab }) {
                   <span className="text-xs font-bold text-slate-500">Cửa hàng:</span>
                   <select
                     value={bccStationId}
-                    onChange={(e) => setBccStationId(Number(e.target.value))}
+                    onChange={(e) => setBccStationId(e.target.value)}
                     className="bg-transparent text-xs font-bold text-slate-800 focus:outline-hidden"
                   >
                     {(safeSystemConfig?.stations || stations || []).map((s) => (

@@ -276,7 +276,7 @@ export default function VoucherTemplates() {
 
   const selectedCustomer = useMemo(() => {
     return (
-      creditCustomers.find((c) => Number(c.id) === Number(selectedB2BCustId)) ||
+      creditCustomers.find((c) => String(c.id) === String(selectedB2BCustId)) ||
       b2bCustomers[0] ||
       creditCustomers[0] ||
       null
@@ -298,8 +298,10 @@ export default function VoucherTemplates() {
       };
     }
 
-    const cId = Number(selectedCustomer.id);
-    const allCustTxs = creditTransactions.filter((t) => Number(t.customer_id) === cId);
+    const cId = String(selectedCustomer.id);
+    const allCustTxs = creditTransactions.filter(
+      (t) => String(t.customer_id ?? t.b2b_customer_id ?? '') === cId
+    );
 
     // Bút toán trước ngày reconcileFromDate để tính Dư nợ đầu kỳ
     const priorPickups = allCustTxs.filter(
@@ -1529,7 +1531,7 @@ export default function VoucherTemplates() {
                 </label>
                 <select
                   value={selectedB2BCustId}
-                  onChange={(e) => setSelectedB2BCustId(Number(e.target.value))}
+                  onChange={(e) => setSelectedB2BCustId(e.target.value)}
                   className="w-full px-2.5 py-2 border border-gray-300 rounded-lg font-bold text-gray-900 bg-white"
                 >
                   {creditCustomers.map((c) => (
