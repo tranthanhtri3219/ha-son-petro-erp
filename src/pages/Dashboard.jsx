@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import StatusBadge from '../components/StatusBadge';
@@ -8,7 +8,11 @@ import {
   DataTableShell,
   EmptyState,
 } from '../components/ui/IndustrialUI';
-import { getTodayVN, getCurrentMonthVN } from '../utils/vnDate';
+import { getTodayVN, getCurrentMonthVN, formatDateVN } from '../utils/vnDate';
+import {
+  fetchRecurringPaymentBundle,
+  computeUpcomingPaymentObligations,
+} from '../services/paymentReminderService';
 import {
   canActorCheckRequest,
   canActorApproveRequest,
@@ -98,6 +102,8 @@ export default function Dashboard({ setActiveTab, searchQuery = '' }) {
     manualJournalEntries = [],
     purchaseInvoices = [],
     salesInvoices = [],
+    bankLoans = [],
+    complianceDocs = [],
     voucherVault = [],
     advanceSettlements = [],
     creditCustomers = [],
@@ -116,6 +122,63 @@ export default function Dashboard({ setActiveTab, searchQuery = '' }) {
   const [approvalNote, setApprovalNote] = useState('');
   const [actionFeedback, setActionFeedback] = useState({ tone: '', text: '' });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [recurringBundle, setRecurringBundle] = useState({ schedules: [], logs: [] });
+
+  const isExecutiveOrAccountant = ['DIRECTOR', 'ACCOUNTANT'].includes(roleCode);
+
+  useEffect(() => {
+    let active = true;
+    if (!isExecutiveOrAccountant || !userProfile?.company_id) return undefined;
+    fetchRecurringPaymentBundle({ companyId: userProfile.company_id }).then((res) => {
+      if (active && !res.error) {
+        setRecurringBundle({ schedules: res.schedules || [], logs: res.logs || [] });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isExecutiveOrAccountant, userProfile?.company_id]);
+
+  const paymentObligations = useMemo(() => {
+    if (!isExecutiveOrAccountant) {
+      return {
+        items: [],
+        overdueCount: 0,
+        dueSoonCount: 0,
+        urgentCount: 0,
+        totalUpcomingAmount: 0,
+        totalUrgentAmount: 0,
+      };
+    }
+    return computeUpcomingPaymentObligations({
+      schedules: recurringBundle.schedules,
+      logs: recurringBundle.logs,
+      requests: allRequests || requests,
+      purchaseInvoices,
+      bankLoans,
+      complianceDocs,
+      stations,
+      todayStr: getTodayVN(),
+      horizonDays: 30,
+    });
+  }, [
+    isExecutiveOrAccountant,
+    recurringBundle.schedules,
+    recurringBundle.logs,
+    allRequests,
+    requests,
+    purchaseInvoices,
+    bankLoans,
+    complianceDocs,
+    stations,
+  ]);
+
+  const openPaymentRemindersView = () => {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.setItem('hsp_pending_requests_view', 'REMINDERS');
+    }
+    setActiveTab('requests');
+  };
 
   const showNotice = (tone, text) => {
     setActionFeedback({ tone, text: String(text || '').replace(/!+$/g, '') });
@@ -402,6 +465,17 @@ export default function Dashboard({ setActiveTab, searchQuery = '' }) {
         count: healthCheckFailCount,
         targetTab: ['DIRECTOR', 'ACCOUNTANT'].includes(roleCode) ? 'accounting_gl' : 'dashboard',
       },
+      ...(isExecutiveOrAccountant
+        ? [
+            {
+              id: 'payment_reminders',
+              label: 'Khoản chi sắp đến hạn',
+              count: paymentObligations.urgentCount,
+              targetTab: 'requests',
+              openReminders: true,
+            },
+          ]
+        : []),
     ],
     [
       waitingCount,
@@ -410,6 +484,8 @@ export default function Dashboard({ setActiveTab, searchQuery = '' }) {
       unpostedDocsCount,
       healthCheckFailCount,
       roleCode,
+      isExecutiveOrAccountant,
+      paymentObligations.urgentCount,
     ]
   );
 
@@ -725,7 +801,7 @@ export default function Dashboard({ setActiveTab, searchQuery = '' }) {
                 <button
                   key={chip.id}
                   type="button"
-                  onClick={() => setActiveTab(chip.targetTab)}
+                  onClick={() => (chip.openReminders ? openPaymentRemindersView() : setActiveTab(chip.targetTab))}
                   className={`h-[40px] px-[12px] inline-flex items-center gap-[8px] bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--line-strong)] rounded-[var(--radius-md)] text-[13px] leading-5 cursor-pointer ${
                     isActive ? 'text-[var(--ink)] font-semibold' : 'text-[var(--mute)] font-normal'
                   }`}
@@ -841,6 +917,106 @@ export default function Dashboard({ setActiveTab, searchQuery = '' }) {
           </div>
         </div>
       </section>
+
+      {/* =====================================================================
+          KHỐI 2B: LỊCH CẦN CHI SẮP TỚI (KẾ TOÁN & GIÁM ĐỐC)
+          ===================================================================== */}
+      {isExecutiveOrAccountant && (
+        <section aria-label="Lịch cần chi sắp tới" className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="erp-card-title">Lịch cần chi sắp tới (30 ngày)</h2>
+              {paymentObligations.overdueCount > 0 && (
+                <Badge tone="flame" variant="soft">
+                  {paymentObligations.overdueCount} quá hạn
+                </Badge>
+              )}
+              {paymentObligations.dueSoonCount > 0 && (
+                <Badge tone="amber" variant="soft">
+                  {paymentObligations.dueSoonCount} sắp đến hạn
+                </Badge>
+              )}
+              {paymentObligations.totalUpcomingAmount > 0 && (
+                <span className="text-[12px] text-[var(--mute)] tabular-nums">
+                  Dự chi: <strong className="text-[var(--ink)]">{formatMoney(paymentObligations.totalUpcomingAmount)}</strong>
+                </span>
+              )}
+            </div>
+            <Button variant="link" size="sm" onClick={openPaymentRemindersView}>
+              Quản lý lịch chi ({paymentObligations.items.length})
+            </Button>
+          </div>
+
+          {paymentObligations.items.length === 0 ? (
+            <div className="px-4 py-3 bg-[var(--surface)] border border-[var(--line)] rounded-[var(--radius-md)] flex flex-wrap items-center justify-between gap-2 text-[13px] text-[var(--mute)]">
+              <span>
+                Không có khoản chi định kỳ, hóa đơn NCC hoặc khoản vay nào đến hạn trong 30 ngày tới.
+              </span>
+              <Button variant="secondary" size="sm" onClick={openPaymentRemindersView}>
+                Thiết lập lịch chi định kỳ
+              </Button>
+            </div>
+          ) : (
+            <DataTableShell>
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <th>Hạn chi</th>
+                    <th>Tình trạng</th>
+                    <th>Nguồn</th>
+                    <th>Nội dung cần chi</th>
+                    <th className="num">Số tiền dự kiến</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paymentObligations.items.slice(0, 5).map((item) => (
+                    <tr
+                      key={item.uid}
+                      onClick={openPaymentRemindersView}
+                      className="cursor-pointer hover:bg-[var(--surface-muted)]/60"
+                    >
+                      <td className="erp-mono text-[13px] whitespace-nowrap">{formatDateVN(item.dueDate)}</td>
+                      <td className="whitespace-nowrap">
+                        <Badge
+                          tone={
+                            item.urgency === 'OVERDUE' || item.urgency === 'DUE_TODAY'
+                              ? 'flame'
+                              : item.urgency === 'DUE_SOON'
+                              ? 'amber'
+                              : 'slate'
+                          }
+                          variant="soft"
+                        >
+                          {item.urgency === 'OVERDUE'
+                            ? `Quá hạn ${Math.abs(item.daysLeft)} ngày`
+                            : item.urgency === 'DUE_TODAY'
+                            ? 'Hôm nay'
+                            : `Còn ${item.daysLeft} ngày`}
+                        </Badge>
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <Badge tone={item.source === 'RECURRING' ? 'teal' : 'slate'} variant="soft">
+                          {item.sourceLabel}
+                        </Badge>
+                      </td>
+                      <td className="text-[13px]">
+                        <div className="font-medium text-[var(--ink)]">{item.title}</div>
+                        <div className="text-[11px] text-[var(--mute)]">
+                          {item.stationCode}
+                          {item.partnerName && item.partnerName !== '—' ? ` · ${item.partnerName}` : ''}
+                        </div>
+                      </td>
+                      <td className="num font-semibold whitespace-nowrap">
+                        {item.amount > 0 ? formatMoney(item.amount) : 'Chưa ấn định'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </DataTableShell>
+          )}
+        </section>
+      )}
 
       {/* =====================================================================
           KHỐI 3: MỨC TỒN BỒN (BẢNG PHẲNG, TỐI ĐA 6 DÒNG, ẨN VỚI SALES)

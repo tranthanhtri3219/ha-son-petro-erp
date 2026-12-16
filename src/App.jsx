@@ -258,7 +258,7 @@ function Workspace() {
           {activeTab === 'purchasing_hub' && <PurchasingHub setActiveTab={setActiveTab} />}
           {activeTab === 'sales_hub' && <SalesHub setActiveTab={setActiveTab} />}
           {activeTab === 'warehouse_hub' && <WarehouseHub setActiveTab={setActiveTab} />}
-          {activeTab === 'requests' && <Requests searchQuery={searchQuery} />}
+          {activeTab === 'requests' && <Requests searchQuery={searchQuery} setActiveTab={setActiveTab} />}
           {activeTab === 'shifts' && <ShiftLogs searchQuery={searchQuery} setActiveTab={setActiveTab} />}
           {activeTab === 'credits' && <CreditManagement searchQuery={searchQuery} />}
           {activeTab === 'customer_directory' && <CustomerDirectory searchQuery={searchQuery} />}

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import StatusBadge from '../components/StatusBadge';
@@ -7,6 +7,7 @@ import DocumentUnlockModal from '../components/DocumentUnlockModal';
 import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import ProcurementPrintModal from '../components/ProcurementPrintTemplates';
+import PaymentRemindersPanel from '../components/PaymentRemindersPanel';
 import CurrencyInput from '../components/CurrencyInput';
 import PrivateAttachmentPreview from '../components/PrivateAttachmentPreview';
 import { Badge, Button } from '../components/ui/IndustrialUI';
@@ -58,8 +59,27 @@ const REQUEST_TYPE_LABELS = {
   REPORT: 'Báo cáo nội bộ',
 };
 
-export default function Requests({ searchQuery = '', embedded = false, onCreateVoucherFromRequest = null }) {
+export default function Requests({ searchQuery = '', embedded = false, onCreateVoucherFromRequest = null, setActiveTab = null }) {
   const { userProfile } = useAuth();
+  const canAccessReminders =
+    !embedded && ['DIRECTOR', 'ACCOUNTANT'].includes(String(userProfile?.role_code || '').toUpperCase());
+  const [activeView, setActiveView] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const pending = window.sessionStorage.getItem('hsp_pending_requests_view');
+      if (pending === 'REMINDERS') {
+        window.sessionStorage.removeItem('hsp_pending_requests_view');
+        return 'REMINDERS';
+      }
+    }
+    return 'REQUESTS';
+  });
+  const [urgentRemindersCount, setUrgentRemindersCount] = useState(0);
+
+  useEffect(() => {
+    if (!canAccessReminders && activeView === 'REMINDERS') {
+      setActiveView('REQUESTS');
+    }
+  }, [canAccessReminders, activeView]);
   const {
     requests,
     stations,
@@ -249,17 +269,60 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
 
       {/* Page Header */}
       {!embedded ? (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-3">
-          <h1 className="text-[22px] leading-[30px] font-bold tracking-[-0.02em] text-[var(--ink)]">Đề nghị chi & Tạm ứng</h1>
-          <Button
-            type="button"
-            variant="primary"
-            onClick={() => setShowCreateModal(true)}
-            className="self-start sm:self-auto"
-          >
-            <i className="ph ph-plus text-sm"></i>
-            <span>Tạo đề xuất</span>
-          </Button>
+        <div className="mb-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h1 className="text-[22px] leading-[30px] font-bold tracking-[-0.02em] text-[var(--ink)]">
+                {canAccessReminders && activeView === 'REMINDERS'
+                  ? 'Lịch chi định kỳ & Nhắc hạn thanh toán'
+                  : 'Đề nghị chi & Tạm ứng'}
+              </h1>
+            </div>
+            {(!canAccessReminders || activeView === 'REQUESTS') && (
+              <Button
+                type="button"
+                variant="primary"
+                onClick={() => setShowCreateModal(true)}
+                className="self-start sm:self-auto"
+              >
+                <i className="ph ph-plus text-sm"></i>
+                <span>Tạo đề xuất</span>
+              </Button>
+            )}
+          </div>
+
+          {canAccessReminders && (
+            <div className="inline-flex items-center p-1 rounded-[var(--radius-md)] bg-[var(--surface-muted)] border border-[var(--line)] gap-1">
+              <button
+                type="button"
+                onClick={() => setActiveView('REQUESTS')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  activeView === 'REQUESTS'
+                    ? 'bg-white text-[var(--ink)] shadow-sm'
+                    : 'text-[var(--mute)] hover:text-[var(--ink)]'
+                }`}
+              >
+                Đề nghị Chi & Tạm ứng
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('REMINDERS')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                  activeView === 'REMINDERS'
+                    ? 'bg-white text-[var(--ink)] shadow-sm'
+                    : 'text-[var(--mute)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <i className="ph ph-bell-ringing text-sm"></i>
+                <span>Lịch chi định kỳ & Nhắc hạn</span>
+                {urgentRemindersCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[var(--flame-soft)] text-[var(--flame)] tabular-nums">
+                    {urgentRemindersCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="flex items-center justify-between mb-4 gap-3">
@@ -274,6 +337,15 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
           </Button>
         </div>
       )}
+
+      {canAccessReminders && activeView === 'REMINDERS' ? (
+        <PaymentRemindersPanel
+          setActiveTab={setActiveTab}
+          onSwitchToRequests={() => setActiveView('REQUESTS')}
+          onUrgentCountChange={setUrgentRemindersCount}
+        />
+      ) : (
+      <>
 
       {uiErrorBanner && (
         <div className="mb-4 px-4 py-3 rounded-[var(--radius-md)] bg-[var(--flame-soft)] border border-[var(--flame)]/25 text-xs font-medium text-[var(--flame)] flex items-center justify-between gap-2">
@@ -828,6 +900,8 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
           </table>
         </div>
       </div>
+      </>
+      )}
 
       {/* MODAL 1: TẠO ĐỀ XUẤT MỚI & UPLOAD CHỨNG TỪ */}
       {showCreateModal && (
