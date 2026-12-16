@@ -18,6 +18,7 @@ import {
   fetchEmployeesDirectory,
   fetchPayrollByMonth,
 } from './hrPayrollService.js';
+import { postPeriodOrAdjustmentVoucherRemote } from './accountingPersistenceService.js';
 
 const MAX_BRANDING_BYTES = 2 * 1024 * 1024; // 2 MB
 const ALLOWED_BRANDING_MIMES = new Set([
@@ -1504,11 +1505,13 @@ export const createAdminComplianceActions = (getCtx) => {
     });
   };
 
-  const runOfficeCostAllocation = ({ method = 'LITERS', periodMonth = '2026-11' } = {}) => {
+  const runOfficeCostAllocation = async ({ method = 'LITERS', periodMonth = getTodayVN().slice(0, 7) } = {}) => {
     const {
       allJournalEntries,
       stations,
       tankLogs,
+      userProfile,
+      refreshAccountingPeriod,
       setManualJournalEntries,
       setOfficeCostAllocationConfig,
     } = getCtx();
@@ -1575,20 +1578,52 @@ export const createAdminComplianceActions = (getCtx) => {
         is_auto: false,
       }));
 
-    if (allocEntries.length > 0) {
+    const nextAllocConfig = {
+      method,
+      periodMonth,
+      lastRun: new Date().toISOString(),
+      totalOfficeExpense,
+      allocations,
+    };
+
+    if (isSupa && userProfile?.company_id) {
+      if (allocEntries.length > 0) {
+        const glRes = await postPeriodOrAdjustmentVoucherRemote({
+          voucherType: 'NVK',
+          voucherDate: getLastDayOfMonth(periodMonth),
+          description: `Phân bổ chi phí văn phòng tháng ${periodMonth}`,
+          isAuto: true,
+          sourceModule: 'Phân bổ chi phí VP TT99',
+          idempotencyKey: `${voucherPrefix}:${userProfile.company_id}`,
+          stations,
+          lines: allocEntries.map((ae) => ({
+            debit_account: ae.debit_account,
+            credit_account: ae.credit_account,
+            amount: ae.amount,
+            description: ae.description,
+            station_code: ae.station_code,
+          })),
+        });
+        if (glRes?.error) {
+          return { success: false, message: `Lỗi ghi bút toán phân bổ chi phí VP: ${glRes.error}` };
+        }
+      }
+      await patchSystemConfigExtraRemote({
+        companyId: userProfile.company_id,
+        patch: { office_cost_allocation_config: nextAllocConfig },
+        userId: userProfile?.id || null,
+      });
+      if (typeof refreshAccountingPeriod === 'function') {
+        await refreshAccountingPeriod({ silent: true });
+      }
+    } else if (allocEntries.length > 0) {
       setManualJournalEntries((prev) => [
         ...allocEntries,
         ...(prev || []).filter((e) => !(e.voucher_no || '').startsWith(voucherPrefix)),
       ]);
     }
 
-    setOfficeCostAllocationConfig({
-      method,
-      periodMonth,
-      lastRun: new Date().toISOString(),
-      totalOfficeExpense,
-      allocations,
-    });
+    setOfficeCostAllocationConfig(nextAllocConfig);
 
     logAuditEvent({
       action: 'ALLOCATE_HQ_COST',

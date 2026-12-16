@@ -32,6 +32,10 @@ import {
   fetchVoucherVaultByPeriod,
 } from './voucherService.js';
 import {
+  updatePurchaseInvoiceDbRemote,
+  upsertSalesInvoicesDbRemote,
+} from './accountingPersistenceService.js';
+import {
   fetchFixedAssets,
   createFixedAssetRemote,
   updateFixedAssetRemote,
@@ -1224,12 +1228,16 @@ export function createAccountingBccActions(getCtx) {
     return { success: true, invoice: newInv };
   };
 
-  const updatePurchaseInvoice = (id, payload) => {
+  const updatePurchaseInvoice = async (id, payload) => {
     const { purchaseInvoices, isPeriodLocked, setPurchaseInvoices, logAuditEvent } = getCtx();
     const inv = (purchaseInvoices || []).find((p) => p.id === id);
     if (!inv) return { success: false, message: 'Không tìm thấy hóa đơn!' };
     if (inv.doc_status === 'POSTED') return { success: false, message: 'Hóa đơn đã ghi sổ TT99. Vui lòng mở khóa trước khi chỉnh sửa!' };
     if (isPeriodLocked(payload.invoice_date || inv.invoice_date)) return { success: false, message: 'Kỳ kế toán của hóa đơn đã bị khóa sổ!' };
+    if (isSupabaseMode()) {
+      const dbRes = await updatePurchaseInvoiceDbRemote({ invoiceId: id, payload });
+      if (dbRes?.error) return { success: false, message: `Lỗi cập nhật Supabase: ${dbRes.error}` };
+    }
     setPurchaseInvoices((prev) => (prev || []).map((p) => (p.id === id ? { ...p, ...payload, updated_at: new Date().toISOString() } : p)));
     logAuditEvent?.({ action: 'UPDATE_PURCHASE_INVOICE', action_name: 'Sửa thông tin hóa đơn đầu vào', module: 'LedgersAndTax', module_name: 'Hóa đơn Đầu vào', target_id: inv.invoice_no, target_name: inv.seller_name, old_value: inv, new_value: payload });
     return { success: true };
@@ -1322,8 +1330,19 @@ export function createAccountingBccActions(getCtx) {
   };
 
   const saveSalesInvoices = async (invoicesToSave, source = 'MINVOICE_API') => {
-    const { setSalesInvoices } = getCtx();
+    const { setSalesInvoices, stations, userProfile } = getCtx();
     if (!Array.isArray(invoicesToSave) || invoicesToSave.length === 0) return { success: false, count: 0 };
+    if (isSupabaseMode()) {
+      const dbRes = await upsertSalesInvoicesDbRemote({
+        companyId: resolveCompanyId(),
+        invoices: invoicesToSave,
+        stations: stations || [],
+        createdBy: userProfile?.id || null,
+      });
+      if (dbRes?.error) {
+        return { success: false, count: 0, message: `Lỗi lưu hóa đơn bán ra lên Supabase: ${dbRes.error}` };
+      }
+    }
     let newCount = 0;
     let updatedCount = 0;
     setSalesInvoices((prev) => {
@@ -1463,6 +1482,18 @@ export function createAccountingBccActions(getCtx) {
         });
         if (vRes.error) return { success: false, message: vRes.error };
         await refreshAfterMutation();
+      }
+      if (Array.isArray(plan.updatedLossCarryforwards)) {
+        const { updateSystemConfig } = getCtx();
+        if (typeof updateSystemConfig === 'function') {
+          await updateSystemConfig({
+            ...(safeSystemConfig || {}),
+            accountingTax: {
+              ...(safeSystemConfig?.accountingTax || {}),
+              taxLossCarryforwards: plan.updatedLossCarryforwards,
+            },
+          });
+        }
       }
       return { success: true, summary: plan.summary, entries: plan.closingBatch, updatedLossCarryforwards: plan.updatedLossCarryforwards, lossUtilizationBreakdown: plan.lossUtilizationBreakdown, expiredLosses: plan.expiredLosses };
     }

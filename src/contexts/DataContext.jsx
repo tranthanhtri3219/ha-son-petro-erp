@@ -89,6 +89,15 @@ import { BANK_FACILITIES } from '../constants/bankFacilities';
 import { getDataMode, isSupabaseMode, cleanupLegacyPriceLocalCaches } from '../utils/dataMode';
 import { upsertVoucherVaultRemote } from '../services/documentArchiveService';
 import {
+  syncInvoicePaymentStatusRemote,
+  markRequestDisbursedRemote,
+  markRequestPrintedRemote,
+  markShiftBankDepositedRemote,
+  updateShiftLogRemote,
+  upsertPartnerDbRemote,
+  postPeriodOrAdjustmentVoucherRemote,
+} from '../services/accountingPersistenceService';
+import {
   fetchPriceAdjustments,
   publishPriceAdjustmentRemote,
   acknowledgePriceAdjustmentRemote,
@@ -1744,18 +1753,27 @@ export function DataProvider({ children }) {
 
   // Helper Cập nhật Ma trận Cước Kho - Trạm
   const updateDepotFreight = useCallback((depotId, updates) => {
+    let nextMatrixSnapshot = null;
     setSystemConfig((prev) => {
       const prevCfg = prev || INITIAL_SYSTEM_CONFIG;
       const matrix = Array.isArray(prevCfg.depotFreightMatrix) && prevCfg.depotFreightMatrix.length > 0
         ? prevCfg.depotFreightMatrix
         : INITIAL_DEPOT_FREIGHT_MATRIX;
       const nextMatrix = matrix.map((d) => (d.id === depotId || d.depot_code === depotId ? { ...d, ...updates } : d));
+      nextMatrixSnapshot = nextMatrix;
       return {
         ...prevCfg,
         depotFreightMatrix: nextMatrix,
       };
     });
-  }, [setSystemConfig]);
+    if (isSupabaseMode() && userProfile?.company_id && nextMatrixSnapshot) {
+      patchSystemConfigExtraRemote({
+        companyId: userProfile.company_id,
+        patch: { depotFreightMatrix: nextMatrixSnapshot },
+        userId: userProfile?.id || null,
+      }).catch(() => {});
+    }
+  }, [setSystemConfig, userProfile?.company_id, userProfile?.id]);
 
   // Helper Lưu What-If delta P dự báo
   const saveWhatIfDeltaP = useCallback((fuelKey, deltaVal) => {
@@ -1820,8 +1838,8 @@ export function DataProvider({ children }) {
     return true;
   };
 
-  // Helper Đảo bút toán thủ công có Audit Log
-  const reverseManualJournalEntry = (entryId, reason = 'Đảo bút toán định khoản') => {
+  // Helper Đảo bút toán thủ công có Audit Log (đồng bộ Supabase)
+  const reverseManualJournalEntry = async (entryId, reason = 'Đảo bút toán định khoản') => {
     const entry = manualJournalEntries.find((e) => e.id === entryId);
     if (!entry) return null;
 
@@ -1837,7 +1855,34 @@ export function DataProvider({ children }) {
       is_auto: false,
     };
 
-    setManualJournalEntries((prev) => [reverseEntry, ...prev]);
+    if (isSupabaseMode()) {
+      const glRes = await postPeriodOrAdjustmentVoucherRemote({
+        voucherType: 'NVK',
+        voucherDate: reverseEntry.entry_date,
+        description: reverseEntry.description,
+        stationId: entry.station_id || entry.station_code || null,
+        partnerName: entry.partner_name || '',
+        isAuto: false,
+        sourceModule: 'REVERSAL',
+        sourceRefId: entry.id,
+        idempotencyKey: `rev-je:${entry.id}`,
+        stations,
+        partners,
+        b2bCustomers: rawCustomers,
+        lines: [{
+          debit_account: reverseEntry.debit_account,
+          credit_account: reverseEntry.credit_account,
+          amount: reverseEntry.amount,
+          description: reverseEntry.description,
+          station_code: entry.station_code,
+          partner_name: entry.partner_name,
+        }],
+      });
+      if (glRes?.error) return null;
+      await refreshAccountingPeriod({ silent: true });
+    } else {
+      setManualJournalEntries((prev) => [reverseEntry, ...prev]);
+    }
 
     logAuditEvent({
       action: 'REVERSE_JOURNAL_ENTRY',
@@ -1855,13 +1900,18 @@ export function DataProvider({ children }) {
 
   // updateAccountingLockDate được ủy quyền qua createAccountingBccActions (bccSettlementService.js)
 
-  // Helper Cập nhật số liệu ca bán hàng có Audit Log
-  const updateShiftLog = (shiftId, updatedFields, reason = 'Hiệu chỉnh số liệu chốt ca') => {
+  // Helper Cập nhật số liệu ca bán hàng có Audit Log (đồng bộ Supabase)
+  const updateShiftLog = async (shiftId, updatedFields, reason = 'Hiệu chỉnh số liệu chốt ca') => {
     const existingShift = shiftLogs.find((s) => s.id === shiftId);
     if (!existingShift) return null;
 
     const merged = { ...existingShift, ...updatedFields };
     const recalculated = computeShiftMetrics(merged, currentRetailPrices);
+
+    if (isSupabaseMode()) {
+      const dbRes = await updateShiftLogRemote({ shiftId, recalculated });
+      if (dbRes?.error) return null;
+    }
 
     setShiftLogs((prev) => prev.map((s) => (s.id === shiftId ? recalculated : s)));
 
@@ -2478,7 +2528,25 @@ export function DataProvider({ children }) {
         created_by: activeUser?.name || activeUser?.full_name || 'Kế toán trưởng',
         created_at: new Date().toISOString(),
       };
-      setManualJournalEntries((prev) => [adjEntry, ...(Array.isArray(prev) ? prev : [])]);
+      if (isSupabaseMode()) {
+        const glRes = await postPeriodOrAdjustmentVoucherRemote({
+          voucherType: 'NVK',
+          voucherDate: entryDate,
+          description: adjEntry.description,
+          isAuto: true,
+          sourceModule: 'COGS_WEIGHTED_AVG_ADJ',
+          idempotencyKey: `cogs-adj:${validMonth}:${adjVoucherNo}`,
+          stations,
+          partners,
+          lines: [{ debit_account: debitAcc, credit_account: creditAcc, amount: Math.abs(diffCogs), description: adjEntry.description }],
+        });
+        if (glRes?.error) {
+          return { success: false, message: `Lỗi ghi bút toán điều chỉnh giá vốn BQGQ lên Supabase: ${glRes.error}` };
+        }
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setManualJournalEntries((prev) => [adjEntry, ...(Array.isArray(prev) ? prev : [])]);
+      }
       await saveVoucherToVault(
         {
           voucher_no: adjVoucherNo,
@@ -3365,15 +3433,19 @@ export function DataProvider({ children }) {
     return newPay;
   };
 
-  // Đánh dấu Đề nghị Chi/Tạm ứng đã lập Phiếu chi / UNC để tránh ghi trùng 2 lần vào sổ cái
+  // Đánh dấu Đề nghị Chi/Tạm ứng đã lập Phiếu chi / UNC (đồng bộ Supabase chống ghi trùng sau F5)
   const markRequestDisbursed = useCallback(
-    (requestId, voucherNo, paymentAccount = '1111-VP') => {
+    (requestId, voucherNo, paymentAccount = '1111-VP', voucherId = null) => {
       if (!requestId) return;
+      if (isSupabaseMode()) {
+        markRequestDisbursedRemote({ requestId, voucherNo, voucherId }).catch(() => {});
+      }
       setRequests((prev) =>
         (Array.isArray(prev) ? prev : []).map((r) =>
           String(r.id) === String(requestId)
             ? {
                 ...r,
+                disbursed_voucher_id: voucherId || r.disbursed_voucher_id || null,
                 disbursed_voucher_no: voucherNo,
                 disbursed_account: paymentAccount,
                 disbursed_at: getNowTimestampVN(),
@@ -3494,45 +3566,69 @@ export function DataProvider({ children }) {
       });
 
       if (payload.request_id) {
-        markRequestDisbursed(payload.request_id, vNo, vType === 'PC' ? creditAcc : creditAcc);
+        markRequestDisbursed(payload.request_id, vNo, creditAcc, remoteVoucherId);
       }
 
       if (payload.purchase_invoice_id) {
         const paidByBank = creditAcc.startsWith('112');
+        const targetInv = (purchaseInvoices || []).find((i) => String(i.id) === String(payload.purchase_invoice_id));
+        const nextPaid = Number(targetInv?.paid_amount || 0) + amount;
+        const invTotal = Number(targetInv?.total_amount || 0);
+        const isFull = nextPaid >= invTotal - 1;
+        const nextPayStatus = isFull ? (paidByBank ? 'PAID_BANK' : 'PAID_CASH_VP') : 'PARTIAL';
+        if (isSupabaseMode()) {
+          await syncInvoicePaymentStatusRemote({
+            table: 'purchase_invoices',
+            invoiceId: payload.purchase_invoice_id,
+            paidAmount: nextPaid,
+            paymentStatus: nextPayStatus,
+            voucherNo: vNo,
+            paymentDate: entryDate,
+          });
+        }
         setPurchaseInvoices((prev) =>
-          (prev || []).map((inv) => {
-            if (String(inv.id) !== String(payload.purchase_invoice_id)) return inv;
-            const prevPaid = Number(inv.paid_amount || 0);
-            const nextPaid = prevPaid + amount;
-            const invTotal = Number(inv.total_amount || 0);
-            const isFull = nextPaid >= invTotal - 1;
-            return {
-              ...inv,
-              paid_amount: nextPaid,
-              paid_voucher_no: vNo,
-              payment_date: entryDate,
-              payment_status: isFull ? (paidByBank ? 'PAID_BANK' : 'PAID_CASH_VP') : inv.payment_status,
-            };
-          })
+          (prev || []).map((inv) =>
+            String(inv.id) !== String(payload.purchase_invoice_id)
+              ? inv
+              : {
+                  ...inv,
+                  paid_amount: nextPaid,
+                  paid_voucher_no: vNo,
+                  payment_date: entryDate,
+                  payment_status: nextPayStatus,
+                }
+          )
         );
       }
 
       if (payload.sales_invoice_id) {
+        const targetInv = (salesInvoices || []).find((i) => String(i.id) === String(payload.sales_invoice_id));
+        const nextPaid = Number(targetInv?.paid_amount || 0) + amount;
+        const invTotal = Number(targetInv?.total_amount || targetInv?.amount_after_vat || 0);
+        const isFull = nextPaid >= invTotal - 1;
+        const nextPayStatus = isFull ? 'PAID' : 'PARTIAL';
+        if (isSupabaseMode()) {
+          await syncInvoicePaymentStatusRemote({
+            table: 'sales_invoices',
+            invoiceId: payload.sales_invoice_id,
+            paidAmount: nextPaid,
+            paymentStatus: nextPayStatus,
+            voucherNo: vNo,
+            paymentDate: entryDate,
+          });
+        }
         setSalesInvoices((prev) =>
-          (prev || []).map((inv) => {
-            if (String(inv.id) !== String(payload.sales_invoice_id)) return inv;
-            const prevPaid = Number(inv.paid_amount || 0);
-            const nextPaid = prevPaid + amount;
-            const invTotal = Number(inv.total_amount || inv.amount_after_vat || 0);
-            const isFull = nextPaid >= invTotal - 1;
-            return {
-              ...inv,
-              paid_amount: nextPaid,
-              paid_voucher_no: vNo,
-              payment_date: entryDate,
-              payment_status: isFull ? 'PAID' : 'PARTIAL',
-            };
-          })
+          (prev || []).map((inv) =>
+            String(inv.id) !== String(payload.sales_invoice_id)
+              ? inv
+              : {
+                  ...inv,
+                  paid_amount: nextPaid,
+                  paid_voucher_no: vNo,
+                  payment_date: entryDate,
+                  payment_status: nextPayStatus,
+                }
+          )
         );
       }
 
@@ -3845,7 +3941,23 @@ export function DataProvider({ children }) {
         doc_status: 'POSTED',
       }, user);
 
-      setManualJournalEntries((prev) => [newEntry, ...(Array.isArray(prev) ? prev : [])]);
+      if (isSupabaseMode()) {
+        const glRes = await postPeriodOrAdjustmentVoucherRemote({
+          voucherType: 'NVK',
+          voucherDate: newEntry.entry_date,
+          description: newEntry.description,
+          isAuto: true,
+          sourceModule: 'SETTLE_3381_SURPLUS',
+          idempotencyKey: `settle-3381:${monthKey}:${voucherNo}`,
+          stations,
+          partners,
+          lines: [{ debit_account: newEntry.debit_account, credit_account: newEntry.credit_account, amount: balance3381, description: newEntry.description }],
+        });
+        if (glRes?.error) return { success: false, message: `Lỗi ghi bút toán xử lý 3381 lên Supabase: ${glRes.error}` };
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setManualJournalEntries((prev) => [newEntry, ...(Array.isArray(prev) ? prev : [])]);
+      }
 
       logAuditEvent({
         action: 'SETTLE_3381_SURPLUS',
@@ -4138,7 +4250,23 @@ export function DataProvider({ children }) {
         created_at: new Date().toISOString(),
       };
 
-      setManualJournalEntries((prev) => [entry, ...(Array.isArray(prev) ? prev : [])]);
+      if (isSupabaseMode()) {
+        const glRes = await postPeriodOrAdjustmentVoucherRemote({
+          voucherType: 'NVK',
+          voucherDate: entryDate,
+          description: entry.description,
+          isAuto: true,
+          sourceModule: 'ROUNDING_131_KL',
+          idempotencyKey: `round-131kl:${monthKey}:${voucherNo}`,
+          stations,
+          partners,
+          lines: [{ debit_account: entry.debit_account, credit_account: entry.credit_account, amount: diffAmt, description: entry.description, tax_non_deductible_b4: isDebit131KL }],
+        });
+        if (glRes?.error) return { success: false, message: `Lỗi ghi sổ tất toán 131-KL: ${glRes.error}` };
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setManualJournalEntries((prev) => [entry, ...(Array.isArray(prev) ? prev : [])]);
+      }
 
       await saveVoucherToVault(
         {
@@ -4255,7 +4383,23 @@ export function DataProvider({ children }) {
         created_at: new Date().toISOString(),
       };
 
-      setManualJournalEntries((prev) => [entry, ...(Array.isArray(prev) ? prev : [])]);
+      if (isSupabaseMode()) {
+        const glRes = await postPeriodOrAdjustmentVoucherRemote({
+          voucherType: 'PKT',
+          voucherDate: entryDate,
+          description: entry.description,
+          isAuto: true,
+          sourceModule: 'LOAN_INTEREST_ACCRUAL',
+          idempotencyKey: `accrue-int:${monthKey}:${voucherNo}`,
+          stations,
+          partners,
+          lines: [{ debit_account: '635', credit_account: '335', amount: totalInterest, description: entry.description }],
+        });
+        if (glRes?.error) return { success: false, message: `Lỗi ghi sổ trích trước lãi vay: ${glRes.error}` };
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setManualJournalEntries((prev) => [entry, ...(Array.isArray(prev) ? prev : [])]);
+      }
 
       await saveVoucherToVault(
         {
@@ -4579,7 +4723,33 @@ export function DataProvider({ children }) {
         note: `Chiết khấu thương mại theo sản lượng kỳ đối chiếu tháng ${periodMonth} (${liters.toLocaleString('vi-VN')} L x ${discountRate} đ/L)`,
       });
 
-      setManualJournalEntries((prev) => [...newEntries, ...(Array.isArray(prev) ? prev : [])]);
+      if (isSupabaseMode()) {
+        const glRes = await postPeriodOrAdjustmentVoucherRemote({
+          voucherType: 'NVK',
+          voucherDate: entryDate,
+          description: `Chiết khấu thương mại sản lượng tháng ${periodMonth}`,
+          partnerId: cust.id,
+          partnerName: cust.company_name,
+          isAuto: true,
+          sourceModule: 'B2B_VOLUME_DISCOUNT',
+          idempotencyKey: `b2b-disc:${cust.id}:${periodMonth}:${voucherNo}`,
+          stations,
+          partners,
+          b2bCustomers: rawCustomers,
+          lines: newEntries.map((ne) => ({
+            debit_account: ne.debit_account,
+            credit_account: ne.credit_account,
+            amount: ne.amount,
+            description: ne.description,
+            partner_id: cust.id,
+            partner_name: cust.company_name,
+          })),
+        });
+        if (glRes?.error) return { success: false, message: `Lỗi ghi sổ chiết khấu thương mại: ${glRes.error}` };
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setManualJournalEntries((prev) => [...newEntries, ...(Array.isArray(prev) ? prev : [])]);
+      }
       setCreditTransactions((prev) => [newTx, ...(Array.isArray(prev) ? prev : [])]);
 
       return {
@@ -5581,15 +5751,43 @@ export function DataProvider({ children }) {
         created_at: new Date().toISOString(),
       };
 
-      setManualJournalEntries((prev) => {
-        const prevList = Array.isArray(prev) ? prev : [];
-        const updated = prevList.map((e) =>
-          e.id === entryId
-            ? { ...e, is_reversed: true, reversed_by: newVoucherNo, reversed_by_voucher_no: newVoucherNo }
-            : e
-        );
-        return [newEntry, ...updated];
-      });
+      if (isSupabaseMode()) {
+        const glRes = await postPeriodOrAdjustmentVoucherRemote({
+          voucherType: 'NVK',
+          voucherDate: adjustmentDate,
+          description: newDesc,
+          stationId: originalEntry.station_id || originalEntry.station_code || null,
+          partnerId: originalEntry.partner_id || null,
+          partnerName: originalEntry.partner_name || '',
+          isAuto: false,
+          sourceModule: 'REVERSAL',
+          sourceRefId: entryId,
+          idempotencyKey: `adj-27:${entryId}:${newVoucherNo}`,
+          stations,
+          partners,
+          b2bCustomers: rawCustomers,
+          lines: [{
+            debit_account: newDebit,
+            credit_account: newCredit,
+            amount: newAmount,
+            description: newDesc,
+            station_code: originalEntry.station_code,
+            partner_name: originalEntry.partner_name,
+          }],
+        });
+        if (glRes?.error) return { success: false, message: `Lỗi ghi sổ điều chỉnh Điều 27 lên Supabase: ${glRes.error}` };
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setManualJournalEntries((prev) => {
+          const prevList = Array.isArray(prev) ? prev : [];
+          const updated = prevList.map((e) =>
+            e.id === entryId
+              ? { ...e, is_reversed: true, reversed_by: newVoucherNo, reversed_by_voucher_no: newVoucherNo }
+              : e
+          );
+          return [newEntry, ...updated];
+        });
+      }
 
       await saveVoucherToVault({
         voucher_no: newVoucherNo,
@@ -6176,8 +6374,52 @@ export function DataProvider({ children }) {
         created_at: now.toISOString(),
       };
 
-      setManualJournalEntries((prev) => [...(Array.isArray(prev) ? prev : []), ...createdEntries]);
-      setVoucherVault((prev) => [vaultDoc, ...(Array.isArray(prev) ? prev : [])]);
+      if (isSupabaseMode()) {
+        if (createdEntries.length > 0) {
+          const glRes = await postPeriodOrAdjustmentVoucherRemote({
+            voucherType: 'NVK',
+            voucherDate: entryDate,
+            description: `Hoàn ứng tạm ứng #${req.request_code} (${req.requester_name})`,
+            stationId: req.station_id || null,
+            partnerName: req.requester_name,
+            isAuto: true,
+            sourceModule: 'ADVANCE_SETTLEMENT',
+            sourceRefId: req.id,
+            idempotencyKey: `adv-settle:${req.id}:${settlementNo}`,
+            stations,
+            partners,
+            lines: createdEntries.map((ce) => ({
+              debit_account: ce.debit_account,
+              credit_account: ce.credit_account,
+              amount: ce.amount,
+              description: ce.description,
+              partner_name: ce.partner_name,
+            })),
+          });
+          if (glRes?.error) return { success: false, message: `Lỗi ghi sổ hoàn ứng tạm ứng lên Supabase: ${glRes.error}` };
+        }
+        await saveVoucherToVault(
+          {
+            voucher_no: settlementNo,
+            voucher_type: 'QTTU',
+            voucher_date: entryDate,
+            station_id: req.station_id || 'ALL',
+            partner_name: req.requester_name,
+            reason: vaultDoc.reason,
+            debit_account: createdEntries[0]?.debit_account || '641',
+            credit_account: '141',
+            amount: totalSpent,
+            doc_status: 'POSTED',
+            source_ref_id: req.id,
+          },
+          currentUser || userProfile
+        );
+        markRequestDisbursed(req.id, settlementNo, '141');
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setManualJournalEntries((prev) => [...(Array.isArray(prev) ? prev : []), ...createdEntries]);
+        setVoucherVault((prev) => [vaultDoc, ...(Array.isArray(prev) ? prev : [])]);
+      }
 
       // Cập nhật trạng thái đề nghị
       setRequests((prev) =>
@@ -6284,6 +6526,13 @@ export function DataProvider({ children }) {
                 Math.abs(Number(s.bank_deposited || 0) - amount) <= 1000)
           );
           if (matchedShift) {
+            if (isSupabaseMode()) {
+              markShiftBankDepositedRemote({
+                shiftId: matchedShift.id,
+                bankAccount,
+                confirmedBy: userProfile?.id || null,
+              }).catch(() => {});
+            }
             setShiftLogs((prev) =>
               (Array.isArray(prev) ? prev : []).map((s) =>
                 s.id === matchedShift.id
@@ -6784,6 +7033,9 @@ export function DataProvider({ children }) {
   };
 
   const markRequestPrinted = (requestId) => {
+    if (isSupabaseMode()) {
+      markRequestPrintedRemote(requestId).catch(() => {});
+    }
     setRequests((prev) => prev.map((r) => (r.id === requestId ? { ...r, is_printed: true } : r)));
   };
 
@@ -6872,8 +7124,12 @@ export function DataProvider({ children }) {
       }
     });
 
+    if (isSupabaseMode() && userProfile?.company_id && targetPartner) {
+      upsertPartnerDbRemote({ companyId: userProfile.company_id, partner: targetPartner }).catch(() => {});
+    }
+
     return targetPartner;
-  }, []);
+  }, [userProfile?.company_id]);
 
   // Nghiệp vụ Bù trừ Công nợ 2 chiều (331 / 131) sinh phiếu NVK - NOTE 1
   const offsetPartnerDebt = useCallback(
@@ -6941,8 +7197,44 @@ export function DataProvider({ children }) {
         note: `Bù trừ đối ứng 2 chiều 331-131 số tiền ${numAmount.toLocaleString('vi-VN')} đ`,
       };
 
-      setManualJournalEntries((prev) => [journalEntry, ...(Array.isArray(prev) ? prev : [])]);
-      setVoucherVault((prev) => [newVoucher, ...(Array.isArray(prev) ? prev : [])]);
+      if (isSupabaseMode()) {
+        const glRes = await postPeriodOrAdjustmentVoucherRemote({
+          voucherType: 'NVK',
+          voucherDate: offsetDate,
+          description: desc,
+          partnerId: partner.id,
+          partnerName: partnerDisplayName,
+          isAuto: true,
+          sourceModule: 'OFFSET_PARTNER_DEBT',
+          idempotencyKey: `offset-331-131:${partner.id}:${offsetDate}:${numAmount}`,
+          stations,
+          partners,
+          b2bCustomers: rawCustomers,
+          lines: [{ debit_account: '331', credit_account: '131', amount: numAmount, description: desc, partner_id: partner.id, partner_name: partnerDisplayName }],
+        });
+        if (glRes?.error) return { success: false, message: `Lỗi ghi sổ bù trừ công nợ lên Supabase: ${glRes.error}` };
+        await saveVoucherToVault(
+          {
+            voucher_no: glRes?.data?.voucher_no || voucherNo,
+            voucher_type: 'NVK',
+            voucher_date: offsetDate,
+            station_id: 'ALL',
+            partner_name: partnerDisplayName,
+            partner_address: partner.address || '',
+            partner_tax_code: partner.tax_code || '',
+            reason: desc,
+            debit_account: '331',
+            credit_account: '131',
+            amount: numAmount,
+            doc_status: 'POSTED',
+          },
+          currentUser || userProfile
+        );
+        await refreshAccountingPeriod({ silent: true });
+      } else {
+        setManualJournalEntries((prev) => [journalEntry, ...(Array.isArray(prev) ? prev : [])]);
+        setVoucherVault((prev) => [newVoucher, ...(Array.isArray(prev) ? prev : [])]);
+      }
 
       // Ghi nhận giảm nợ trên creditTransactions nếu có khách hàng tương ứng
       const matchingCust = (rawCustomers || []).find((c) => c.customer_code === partner.partner_code || (c.tax_code && c.tax_code === partner.tax_code));

@@ -16,6 +16,7 @@ import { filterByStationScope, getAllowedStations } from '../utils/appSafetyGuar
 import { formatMaskedField } from '../utils/piiMasking';
 import SupplierDebtTab from '../components/SupplierDebtTab';
 import { normalizeTaxCodeDisplay, isValidTaxCodeForPartnerCode } from '../utils/partnerCodeNormalizer';
+import { updatePartnerShortInfoRemote } from '../services/accountingPersistenceService';
 
 const FUEL_SHORT = {
   RON95_III: 'Xăng E10 RON 95-III',
@@ -720,17 +721,28 @@ export default function CreditManagement({ searchQuery = '' }) {
     });
   }, [partnersWithBalances, partnerRoleFilter, partnerSearch]);
 
-  const handleSavePartnerEdit = (e) => {
+  const handleSavePartnerEdit = async (e) => {
     e.preventDefault();
     if (!editingPartner || typeof setPartners !== 'function') return;
+    const cleanCode = editCode.trim().toUpperCase();
+    const cleanShort = editShortName.trim();
+    const remoteRes = await updatePartnerShortInfoRemote({
+      partnerId: editingPartner.id,
+      partnerCode: cleanCode,
+      shortName: cleanShort,
+    });
+    if (remoteRes?.error) {
+      showNotice('flame', `Không thể lưu đối tác lên Supabase: ${remoteRes.error}`);
+      return;
+    }
     setPartners((prev) =>
       (Array.isArray(prev) ? prev : []).map((pt) =>
         pt.id === editingPartner.id
-          ? { ...pt, partner_code: editCode.trim().toUpperCase(), short_name: editShortName.trim() }
+          ? { ...pt, partner_code: cleanCode, short_name: cleanShort }
           : pt
       )
     );
-    showNotice('ok', `Đã cập nhật đối tác ${editShortName.trim() || editCode.trim()}.`);
+    showNotice('ok', `Đã cập nhật đối tác ${cleanShort || cleanCode}.`);
     setEditingPartner(null);
   };
 
