@@ -53,6 +53,15 @@ export function mapCanonicalFuelType(rawCodeOrName) {
   if (txt.includes('0001S') || txt.includes('0,001') || txt.includes('0.001')) return 'DO_0001S';
   if (txt.includes('005S') || txt.includes('0,05') || txt.includes('0.05') || txt === 'DO') return 'DO_005S';
   if (txt.includes('RON92') || txt.includes('RON 92') || txt.includes('E5')) return 'E5_RON92';
+  if (
+    txt.includes('RON95-E10-V') ||
+    txt.includes('RON95-M5') ||
+    txt === 'RON95_V' ||
+    txt === 'RON95-V' ||
+    /(?:RON\s*95|E10).*(?:MỨC\s*5|MUC\s*5|-V\b|\bV\b|M5\b)/.test(txt)
+  ) {
+    return 'RON95_V';
+  }
   if (txt.includes('RON95') || txt.includes('RON 95') || txt.includes('E10')) return 'RON95_III';
   return normalizeFuelKey(rawCodeOrName) || 'RON95_III';
 }
