@@ -193,7 +193,7 @@ export function computeNozzleReading(nz, retailPrices = {}) {
   const sold_liters = Math.max(0, Number((rawElecLiters - venting - calibrationReturn).toFixed(3)));
   const diff_mech_elec = Number((sold_liters - net_mech_liters).toFixed(3));
 
-  const resolvedPrice = isInternal ? 0 : normalizeVndPrice(nz.locked_unit_price || nz.unit_price || retailPrices[nz.fuel_type], 19845);
+  const resolvedPrice = isInternal ? 0 : normalizeVndPrice(nz.locked_unit_price || nz.unit_price || retailPrices[nz.fuel_type], 0);
   const amount = isInternal ? 0 : Math.round(sold_liters * resolvedPrice);
 
   return {

@@ -35,7 +35,7 @@ export const EMPTY_MARKET_INTEL_BASE = {
   tickers: DEFAULT_TICKERS,
   forecast: {
     RON95_III: { predictedDelta: 0, confidence: 'MED', reason: '' },
-    E5_RON92: { predictedDelta: 0, confidence: 'MED', reason: '' },
+    RON95_V: { predictedDelta: 0, confidence: 'MED', reason: '' },
     DO_005S: { predictedDelta: 0, confidence: 'MED', reason: '' },
     DO_0001S: { predictedDelta: 0, confidence: 'MED', reason: '' },
   },
@@ -57,6 +57,14 @@ export function buildDefaultMarketIntelSeedState() {
  * Tạo state mặc định ban đầu cho bảng GCS (MOPS 17/11 tham chiếu, gắn cờ __isDefaultSeed để CẤM upsert ngược).
  */
 export function buildDefaultGcsSeedState() {
+  if (isSupabaseMode()) {
+    const empty = normalizeGcsMarketState({}, { date: '', items: {}, retailPrices: {} });
+    return {
+      ...empty,
+      updatedAt: null,
+      __isDefaultSeed: true,
+    };
+  }
   const normalized = normalizeGcsMarketState({}, SAMPLE_GCS_BULLETIN_1711);
   return {
     ...normalized,

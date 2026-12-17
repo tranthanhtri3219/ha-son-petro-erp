@@ -1840,12 +1840,21 @@ export const buildSafeSystemConfig = ({
       lockDate: isSupa
         ? accountingLockDate || null
         : accountingLockDate || cfg.accountingTax?.lockDate || INITIAL_SYSTEM_CONFIG.accountingTax?.lockDate,
-      priorYearRevenue: Number(cfg.accountingTax?.priorYearRevenue ?? INITIAL_SYSTEM_CONFIG.accountingTax.priorYearRevenue ?? 65000000000),
+      priorYearRevenue: isSupa
+        ? (cfg.accountingTax?.priorYearRevenue !== undefined && cfg.accountingTax?.priorYearRevenue !== null
+            ? Number(cfg.accountingTax.priorYearRevenue)
+            : null)
+        : Number(cfg.accountingTax?.priorYearRevenue ?? INITIAL_SYSTEM_CONFIG.accountingTax.priorYearRevenue ?? 65000000000),
       isAffiliateOrExcluded: Boolean(cfg.accountingTax?.isAffiliateOrExcluded ?? false),
       citRate: resolveEffectiveCitRate({
-        priorYearRevenue: cfg.accountingTax?.priorYearRevenue ?? INITIAL_SYSTEM_CONFIG.accountingTax.priorYearRevenue ?? 65000000000,
+        priorYearRevenue: isSupa
+          ? (cfg.accountingTax?.priorYearRevenue ?? null)
+          : (cfg.accountingTax?.priorYearRevenue ?? INITIAL_SYSTEM_CONFIG.accountingTax.priorYearRevenue ?? 65000000000),
         isAffiliateOrExcluded: Boolean(cfg.accountingTax?.isAffiliateOrExcluded ?? false),
-        customOverrideRate: cfg.accountingTax?.priorYearRevenue === undefined ? cfg.accountingTax?.citRate : null,
+        customOverrideRate:
+          cfg.accountingTax?.priorYearRevenue === undefined || cfg.accountingTax?.priorYearRevenue === null
+            ? (cfg.accountingTax?.citRate ?? 20)
+            : null,
       }).rate,
       b2b_posting_mode: cfg.accountingTax?.b2b_posting_mode || cfg.accounting?.b2b_posting_mode || 'MINVOICE_PRIMARY',
       kkkntEffectiveDate: cfg.accountingTax?.kkkntEffectiveDate ?? '2026-04-01',

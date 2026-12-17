@@ -88,9 +88,9 @@ export default function WorldMarketMacro({ setActiveTab }) {
 
   const canSyncMarketSnapshots = canWriteMarketSnapshots(userProfile);
 
-  // Dữ liệu GCS gốc từ bảng tin đã lưu (ở chế độ Supabase chỉ dùng gcsMarketState đã hydrate từ DB, không để localStorage lấn át)
+  // Dữ liệu GCS gốc từ bảng tin đã lưu (ở chế độ Supabase không nạp bảng mẫu 17/11 giả lập)
   const rawBaseBulletin = isSupabaseMode()
-    ? SAMPLE_GCS_BULLETIN_1711
+    ? { date: '', items: {}, retailPrices: {} }
     : (latestGcsBulletin || gcsBulletins?.[0] || SAMPLE_GCS_BULLETIN_1711);
   const normalizedGcsState = useMemo(
     () => normalizeGcsMarketState(gcsMarketState, rawBaseBulletin),

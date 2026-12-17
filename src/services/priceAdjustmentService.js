@@ -203,21 +203,18 @@ export function buildRetailPriceMap({
 } = {}) {
   if (effectiveAdjustment && Array.isArray(effectiveAdjustment.items) && effectiveAdjustment.items.length > 0) {
     const p = {
-      RON95_III: 19100,
+      RON95_III: 0,
       RON95_V: 0,
-      E5_RON92: 18570,
-      DO_005S: 26340,
-      DO_0001S: 28140,
-      RON95_III_ZONE1: 19100,
-      RON95_III_ZONE2: 19480,
+      DO_005S: 0,
+      DO_0001S: 0,
+      RON95_III_ZONE1: 0,
+      RON95_III_ZONE2: 0,
       RON95_V_ZONE1: 0,
       RON95_V_ZONE2: 0,
-      E5_RON92_ZONE1: 18570,
-      E5_RON92_ZONE2: 18940,
-      DO_005S_ZONE1: 26340,
-      DO_005S_ZONE2: 26860,
-      DO_0001S_ZONE1: 28140,
-      DO_0001S_ZONE2: 28700,
+      DO_005S_ZONE1: 0,
+      DO_005S_ZONE2: 0,
+      DO_0001S_ZONE1: 0,
+      DO_0001S_ZONE2: 0,
     };
     effectiveAdjustment.items.forEach((it) => {
       const code = String(it.item_code || '').toUpperCase();
