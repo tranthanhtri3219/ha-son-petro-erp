@@ -398,12 +398,151 @@ export function classifyInboundInvoiceLocal(invoice, context = {}) {
 }
 
 /**
- * Phân loại tự động 1 hóa đơn BÁN RA (hỗ trợ cả tháng quá khứ KHÔNG có Chốt ca M16 lẫn hóa đơn B2B).
+ * Kiểm tra 1 khách hàng trong danh sách `b2b_customers` có thật sự là Khách Ký Hợp Đồng Công Nợ hay không.
+ * - Chỉ tính là Khách HĐ Công Nợ (`CONTRACT_B2B`) khi đang hoạt động, không phải `KHACH_LE`,
+ *   VÀ có ít nhất 1 trong 2 điều kiện: Số hợp đồng (`contract_no` khác rỗng) HOẶC Hạn mức công nợ (`credit_limit > 0`).
+ */
+export function isContractB2BCustomer(cust) {
+  if (!cust) return false;
+  if (cust.is_active === false) return false;
+  const code = String(cust.customer_code || cust.code || '').trim().toUpperCase();
+  if (code === RETAIL_PARTNER_CODE || code === 'KH-LE' || code === 'KH_LE') return false;
+  const hasContract = String(cust.contract_no || '').trim().length > 0;
+  const hasLimit = Number(cust.credit_limit || 0) > 0;
+  return hasContract || hasLimit;
+}
+
+/**
+ * Tìm khách hàng Hợp đồng Công nợ B2B khớp theo MST (hoặc mã KH).
+ */
+export function findContractB2BCustomer({ buyerTax = '', b2bCustomers = [] } = {}) {
+  const cleanTax = String(buyerTax || '').trim();
+  if (!cleanTax) return null;
+  const list = Array.isArray(b2bCustomers) ? b2bCustomers : [];
+  return (
+    list.find((c) => {
+      if (!isContractB2BCustomer(c)) return false;
+      const cTax = String(c.tax_code || '').trim();
+      const cCode = String(c.customer_code || c.code || '').trim();
+      return (cTax && cTax === cleanTax) || (cCode && cCode === cleanTax);
+    }) || null
+  );
+}
+
+/**
+ * Tính số tiền mặt khách lẻ & vãng lai còn lại cần chốt `Nợ 1111-CHxx / Có 131 (KHACH_LE)`
+ * để kéo số dư TK 131 (KHACH_LE) về 0 ₫ sau khi đã đối chiếu sao kê QR / POS (Nợ 1121 / Có 131).
+ */
+export function computeRetail131CashSettlement({
+  journalEntries = [],
+  partners = [],
+  fromDate = '',
+  toDate = '',
+  stationCode = 'ALL',
+} = {}) {
+  const retailPartnerIds = new Set(['KHACH_LE', 'KH-LE', 'KH_LE']);
+  (Array.isArray(partners) ? partners : []).forEach((p) => {
+    const code = String(p?.partner_code || p?.code || '').trim().toUpperCase();
+    if (code === RETAIL_PARTNER_CODE || code === 'KH-LE' || code === 'KH_LE') {
+      if (p.id) retailPartnerIds.add(String(p.id).trim().toUpperCase());
+    }
+  });
+
+  const isRetailEntryPartner = (je, side) => {
+    const candidates =
+      side === 'credit'
+        ? [je.partner_credit_id, je.partner_id, je.partner_code, je.to_partner]
+        : [je.partner_id, je.partner_code, je.from_partner];
+    return candidates.some((c) => c && retailPartnerIds.has(String(c).trim().toUpperCase()));
+  };
+
+  const normStation = String(stationCode || 'ALL').trim().toUpperCase();
+
+  let debit131 = 0;
+  let credit131Bank = 0;
+  let credit131CashSettled = 0;
+  let credit131Other = 0;
+  let cumulativeDebit = 0;
+  let cumulativeCredit = 0;
+  let debitEntriesCount = 0;
+  let bankCreditEntriesCount = 0;
+  let cashCreditEntriesCount = 0;
+
+  (Array.isArray(journalEntries) ? journalEntries : []).forEach((je) => {
+    if (!je || je.is_cancelled) return;
+    const status = String(je.doc_status || je.status || '').trim().toUpperCase();
+    if (status && status !== 'POSTED') return;
+
+    const eDate = String(je.entry_date || je.date || '').slice(0, 10);
+    if (toDate && eDate && eDate > toDate) return;
+
+    const dAcc = String(je.debit_account || '').trim();
+    const cAcc = String(je.credit_account || '').trim();
+    const amt = Math.max(0, Math.round(Number(je.amount || 0)));
+    if (!amt) return;
+
+    const jeStation = String(je.station_code || '').trim().toUpperCase();
+    const matchStation =
+      normStation === 'ALL' || !jeStation || jeStation === normStation;
+
+    const isDr131Retail = (dAcc === '131' || dAcc.startsWith('131')) && isRetailEntryPartner(je, 'debit');
+    const isCr131Retail = (cAcc === '131' || cAcc.startsWith('131')) && isRetailEntryPartner(je, 'credit');
+
+    if (isDr131Retail) {
+      if (matchStation) cumulativeDebit += amt;
+      if ((!fromDate || eDate >= fromDate) && matchStation) {
+        debit131 += amt;
+        debitEntriesCount += 1;
+      }
+    }
+
+    if (isCr131Retail) {
+      // Sao kê ngân hàng thu QR/POS thường không gắn station_code -> vẫn trừ vào bể chung khi lọc ALL hoặc matchStation
+      if (matchStation) cumulativeCredit += amt;
+      if ((!fromDate || eDate >= fromDate) && matchStation) {
+        if (dAcc.startsWith('1121') || dAcc === '112') {
+          credit131Bank += amt;
+          bankCreditEntriesCount += 1;
+        } else if (dAcc.startsWith('1111') || dAcc === '111') {
+          credit131CashSettled += amt;
+          cashCreditEntriesCount += 1;
+        } else {
+          credit131Other += amt;
+        }
+      }
+    }
+  });
+
+  const periodNetRemaining = debit131 - credit131Bank - credit131CashSettled - credit131Other;
+  const remainingCashToSettle = Math.max(0, Math.round(periodNetRemaining));
+  const cumulativeNetBalance = Math.round(cumulativeDebit - cumulativeCredit);
+
+  return {
+    debit131,
+    credit131Bank,
+    credit131CashSettled,
+    credit131Other,
+    periodNetRemaining: Math.round(periodNetRemaining),
+    remainingCashToSettle,
+    cumulativeNetBalance,
+    debitEntriesCount,
+    bankCreditEntriesCount,
+    cashCreditEntriesCount,
+  };
+}
+
+/**
+ * Phân loại tự động 1 hóa đơn BÁN RA theo 3 nhóm khách chuẩn thực tế:
+ *  1) CONTRACT_B2B: Khách có Hợp đồng công nợ thực tế (`contract_no` hoặc `credit_limit > 0`) → Treo Nợ 131 riêng từng công ty.
+ *  2) WALKIN_INVOICE: Khách vãng lai CÓ MST lấy hóa đơn nhưng KHÔNG có hợp đồng công nợ → Vẫn giữ Tên & MST trên bảng kê thuế GTGT,
+ *     nhưng Sổ Cái 131 tự gom vào bể chung `KHACH_LE` (kế toán có thể gạt 1 chạm sang 131 riêng nếu ngoại lệ).
+ *  3) RETAIL_NO_INVOICE: Khách lẻ không lấy hóa đơn / Bảng tổng hợp bán lẻ → Treo Nợ 131 (`KHACH_LE`).
  */
 export function classifyOutboundInvoiceLocal(invoice, context = {}) {
   const {
     stations = [],
     partners = [],
+    b2bCustomers = [],
     stationInvoiceSerials = [],
     defaultStationId = '',
     hasM16InPeriod = false,
@@ -418,11 +557,26 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
     invoice?.raw_payload?.ingest_channel === 'TCT_EXCEL_RETAIL_DAILY' ||
     !buyerTax;
 
+  const retailPartner = (Array.isArray(partners) ? partners : []).find(
+    (p) => String(p?.partner_code || '').trim().toUpperCase() === RETAIL_PARTNER_CODE
+  );
+
   const matchedPartner = (Array.isArray(partners) ? partners : []).find((p) => {
     if (buyerTax && String(p?.tax_code || '').trim() === buyerTax) return true;
-    if (isRetailSummary && String(p?.partner_code || '').trim().toUpperCase() === RETAIL_PARTNER_CODE) return true;
     return false;
   });
+
+  const matchedContractB2B = !isRetailSummary
+    ? findContractB2BCustomer({ buyerTax, b2bCustomers })
+    : null;
+
+  const customerTier = isRetailSummary
+    ? 'RETAIL_NO_INVOICE'
+    : matchedContractB2B
+      ? 'CONTRACT_B2B'
+      : 'WALKIN_INVOICE';
+
+  const poolToRetail = customerTier !== 'CONTRACT_B2B';
 
   // Ưu tiên cao nhất: Tự nhận diện Trạm theo Ký hiệu hóa đơn (CH22: 2 mẫu, CH18: 3 mẫu)
   const serialMatch = resolveStationByInvoiceSerial(
@@ -445,8 +599,12 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
       id: invoice.id,
       direction: 'OUTBOUND',
       blocked: true,
+      customer_tier: customerTier,
+      pool_to_retail: poolToRetail,
       is_retail_summary: isRetailSummary,
-      partner_id: matchedPartner?.id || '',
+      partner_id: poolToRetail ? retailPartner?.id || '' : matchedPartner?.id || '',
+      individual_partner_id: matchedPartner?.id || '',
+      retail_partner_id: retailPartner?.id || '',
       partner_missing: false,
       station_id: stationId,
       debit_account: '131',
@@ -460,15 +618,19 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
     };
   }
 
-  if (isRetailSummary) {
+  if (customerTier === 'RETAIL_NO_INVOICE') {
     const overlapWarning = Boolean(hasM16InPeriod);
     return {
       invoice,
       id: invoice.id,
       direction: 'OUTBOUND',
       blocked: false,
+      customer_tier: 'RETAIL_NO_INVOICE',
+      pool_to_retail: true,
       is_retail_summary: true,
-      partner_id: matchedPartner?.id || '',
+      partner_id: retailPartner?.id || '',
+      individual_partner_id: '',
+      retail_partner_id: retailPartner?.id || '',
       partner_missing: false,
       station_id: stationId,
       station_detected_by_serial: stationDetectedBySerial,
@@ -490,7 +652,36 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
           ? `CẢNH BÁO: Ký hiệu ${invoice.invoice_series} chưa khai báo trong Cài đặt → Chi nhánh & Trạm. Hãy chọn trạm thủ công hoặc khai báo ký hiệu.`
           : stationDetectedBySerial
             ? `Tự gắn Trạm ${serialMatch.stationCode} theo ký hiệu ${invoice.invoice_series} → Treo Nợ 131 (KHACH_LE) / Có 5111 + 33311.`
-            : 'Khách lẻ không lấy HĐ (chưa có M16) → Treo Nợ 131 (KHACH_LE) / Có 5111 + 33311 để đối chiếu Tiền mặt & QR/POS.',
+            : 'Khách lẻ không lấy HĐ → Treo Nợ 131 (KHACH_LE) / Có 5111 + 33311 để đối chiếu Tiền mặt & QR/POS.',
+    };
+  }
+
+  if (customerTier === 'WALKIN_INVOICE') {
+    return {
+      invoice,
+      id: invoice.id,
+      direction: 'OUTBOUND',
+      blocked: false,
+      customer_tier: 'WALKIN_INVOICE',
+      pool_to_retail: true,
+      is_retail_summary: false,
+      partner_id: retailPartner?.id || '',
+      individual_partner_id: matchedPartner?.id || '',
+      retail_partner_id: retailPartner?.id || '',
+      partner_missing: false,
+      station_id: stationId,
+      station_detected_by_serial: stationDetectedBySerial,
+      serial_unmapped: serialUnmapped,
+      debit_account: '131',
+      credit_account: '5111',
+      description: `HĐ bán ra vãng lai ${invoice.invoice_series}/${invoice.invoice_no} — ${buyerName} (MST ${buyerTax})`,
+      confidence: tctStatus === 'ADJUSTED' || serialUnmapped ? 'REVIEW' : 'HIGH',
+      selected: tctStatus !== 'ADJUSTED' && !serialUnmapped,
+      needsAi: false,
+      sourceRule: serialUnmapped ? 'SERIAL_UNMAPPED' : 'WALKIN_POOL_KHACH_LE',
+      reason: serialUnmapped
+        ? `CẢNH BÁO: Ký hiệu ${invoice.invoice_series} chưa khai báo trong Cài đặt → Chi nhánh & Trạm.`
+        : `Vãng lai lấy HĐ (chưa có HĐ công nợ B2B): giữ nguyên MST trên bảng kê VAT, gom sổ 131 vào KHACH_LE để chốt Tiền mặt/QR (bấm gạt nếu muốn treo 131 riêng).`,
     };
   }
 
@@ -499,8 +690,12 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
     id: invoice.id,
     direction: 'OUTBOUND',
     blocked: false,
+    customer_tier: 'CONTRACT_B2B',
+    pool_to_retail: false,
     is_retail_summary: false,
     partner_id: matchedPartner?.id || '',
+    individual_partner_id: matchedPartner?.id || '',
+    retail_partner_id: retailPartner?.id || '',
     partner_missing: !matchedPartner,
     station_id: stationId,
     station_detected_by_serial: stationDetectedBySerial,
@@ -515,10 +710,8 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
     reason: serialUnmapped
       ? `CẢNH BÁO: Ký hiệu ${invoice.invoice_series} chưa khai báo trong Cài đặt → Chi nhánh & Trạm.`
       : stationDetectedBySerial
-        ? `Tự gắn Trạm ${serialMatch.stationCode} theo ký hiệu ${invoice.invoice_series} (${matchedPartner ? `khớp KH ${matchedPartner.name || buyerName}` : 'tự tạo KH theo MST'}) → Nợ 131 / Có 5111 + 33311.`
-        : matchedPartner
-          ? `HĐ bán ra B2B (khớp KH ${matchedPartner.name || buyerName}) → Nợ 131 / Có 5111 + 33311.`
-          : 'HĐ bán ra B2B (tự tạo nhanh KH theo MST) → Nợ 131 / Có 5111 + 33311.',
+        ? `Khách Hợp đồng B2B (${matchedContractB2B?.contract_no || 'có hạn mức'}) • Trạm ${serialMatch.stationCode} → Treo Nợ 131 riêng công ty.`
+        : `Khách Hợp đồng B2B (${matchedContractB2B?.contract_no || 'có hạn mức'}) → Treo Nợ 131 riêng công ty.`,
   };
 }
 
@@ -557,6 +750,9 @@ export default {
   buildInvoiceItemsSummary,
   suggestTankAllocationsForInvoice,
   buildSupplierAccountHistory,
+  isContractB2BCustomer,
+  findContractB2BCustomer,
+  computeRetail131CashSettlement,
   classifyInboundInvoiceLocal,
   classifyOutboundInvoiceLocal,
   mergeAiClassifications,

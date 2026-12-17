@@ -15,6 +15,7 @@ import {
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import { getEffectiveChartOfAccounts } from '../utils/tt99CustomAccounts';
 import { matchFuelItem } from '../utils/fuelMatcher';
+import { findContractB2BCustomer } from '../utils/gdtAutoClassifyEngine';
 
 const VAT_GROUPS = [
   {
@@ -65,6 +66,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
   const {
     stations = [],
     partners = [],
+    creditCustomers = [],
     tankBaremTables = [],
     bankAccounts = [],
     systemConfig = {},
@@ -75,6 +77,15 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
 
   const isInbound = invoice?.direction !== 'OUTBOUND';
   const isRetailOutbound = !isInbound && !String(invoice?.buyer_tax_code || '').trim();
+  const matchedContractB2B = useMemo(() => {
+    if (isInbound || isRetailOutbound) return null;
+    return findContractB2BCustomer({
+      buyerTax: invoice?.buyer_tax_code,
+      b2bCustomers: creditCustomers,
+    });
+  }, [isInbound, isRetailOutbound, invoice?.buyer_tax_code, creditCustomers]);
+  const isWalkinInvoiceOutbound = !isInbound && !isRetailOutbound && !matchedContractB2B;
+  const [poolToRetail, setPoolToRetail] = useState(() => !isInbound && !matchedContractB2B);
   const tctMeta = getTctStatusMeta(invoice?.tct_status);
   const blockedByTct = isTctStatusBlocked(invoice?.tct_status);
 
@@ -212,22 +223,27 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Tự khớp đối tác theo MST (hoặc KHACH_LE cho khách lẻ không lấy hóa đơn) khi mở Drawer
+  // Tự khớp đối tác theo MST (hoặc gom vào KHACH_LE cho khách lẻ / khách vãng lai chưa có HĐ B2B) khi mở Drawer
   useEffect(() => {
     if (!invoice) return;
+    const defaultPool = !isInbound && (isRetailOutbound || isWalkinInvoiceOutbound);
+    setPoolToRetail(defaultPool);
+
     const targetTax = String(isInbound ? invoice.seller_tax_code : invoice.buyer_tax_code || '').trim();
+    const retailPartner = (partners || []).find(
+      (p) => String(p.partner_code || '').trim().toUpperCase() === 'KHACH_LE'
+    );
     const matched = (partners || []).find((p) => {
       if (targetTax && String(p.tax_code || '').trim() === targetTax) return true;
-      if (isRetailOutbound && String(p.partner_code || '').trim().toUpperCase() === 'KHACH_LE') return true;
       return false;
     });
-    setPartnerId(matched?.id || '');
+    setPartnerId(defaultPool ? retailPartner?.id || '' : matched?.id || '');
     setDescription(
       isInbound
         ? `Hạch toán HĐ mua vào ${invoice.invoice_series}/${invoice.invoice_no} — ${invoice.seller_name || ''}`
         : `Hạch toán HĐ bán ra ${invoice.invoice_series}/${invoice.invoice_no} — ${invoice.buyer_name || 'Khách lẻ tại trạm'}`
     );
-  }, [invoice, partners, isInbound, isRetailOutbound]);
+  }, [invoice, partners, isInbound, isRetailOutbound, isWalkinInvoiceOutbound]);
 
   // Đồng bộ TK mặc định khi đổi chế độ hạch toán mua vào (ưu tiên giữ 635 cho hóa đơn lãi vay NH)
   useEffect(() => {
@@ -395,7 +411,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
       setErrorMsg('Hạch toán công nợ 331 bắt buộc chọn Nhà cung cấp (hoặc bấm "Tạo nhanh đối tác")!');
       return;
     }
-    if (!isInbound && debitAccount.startsWith('131') && !partnerId && !isRetailOutbound) {
+    if (!isInbound && debitAccount.startsWith('131') && !partnerId && !poolToRetail) {
       setErrorMsg('Hạch toán công nợ 131 bắt buộc chọn Khách hàng B2B (hoặc bấm "Tạo nhanh đối tác")!');
       return;
     }
@@ -466,11 +482,12 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
           idempotency_key: `gdt-pi:${invoice.id}:v${invoice.version || 1}`,
         });
       } else {
+        const useRetailPool = Boolean(poolToRetail && debitAccount.startsWith('131'));
         result = await postSalesFromGdt({
           gdt_invoice_id: invoice.id,
           station_id: stationId,
-          customer_id: partnerId || null,
-          use_retail_partner: Boolean(isRetailOutbound && debitAccount.startsWith('131')),
+          customer_id: useRetailPool ? (partnerId || null) : (partnerId || null),
+          use_retail_partner: useRetailPool,
           debit_account: debitAccount,
           revenue_account: creditAccount,
           description: description.trim(),
@@ -481,7 +498,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
       }
 
       await refreshAccountingPeriod?.({ silent: true });
-      if ((postingMode === 'INVENTORY_STOCK' && tankAllocations.length > 0) || (isRetailOutbound && !partnerId)) {
+      if ((postingMode === 'INVENTORY_STOCK' && tankAllocations.length > 0) || (poolToRetail && !partnerId)) {
         await refreshStationInfrastructure?.();
       }
       onSuccess?.(result);
@@ -681,7 +698,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                     className="w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--line)] bg-white"
                   >
                     <option value="">
-                      {isRetailOutbound ? '-- Tự động gắn KHACH_LE (Khách lẻ tại trạm) --' : '-- Chọn đối tác --'}
+                      {poolToRetail ? '-- Tự động gắn KHACH_LE (Khách lẻ & Vãng lai) --' : '-- Chọn đối tác --'}
                     </option>
                     {(partners || []).map((p) => (
                       <option key={p.id} value={p.id}>
@@ -690,9 +707,36 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                       </option>
                     ))}
                   </select>
-                  {isRetailOutbound && !partnerId && debitAccount.startsWith('131') && (
+                  {!isInbound && !isRetailOutbound && debitAccount.startsWith('131') && (
+                    <label className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={poolToRetail}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setPoolToRetail(checked);
+                          if (checked) {
+                            const retailP = (partners || []).find(
+                              (p) => String(p.partner_code || '').trim().toUpperCase() === 'KHACH_LE'
+                            );
+                            setPartnerId(retailP?.id || '');
+                          } else {
+                            const targetTax = String(invoice?.buyer_tax_code || '').trim();
+                            const indivP = (partners || []).find(
+                              (p) => targetTax && String(p.tax_code || '').trim() === targetTax
+                            );
+                            setPartnerId(indivP?.id || '');
+                          }
+                        }}
+                      />
+                      <span>
+                        Gom công nợ 131 vào bể chung <strong>KHACH_LE</strong> (khách vãng lai thanh toán ngay, vẫn giữ MST trên bảng kê VAT)
+                      </span>
+                    </label>
+                  )}
+                  {poolToRetail && debitAccount.startsWith('131') && (
                     <p className="text-[11px] text-teal-700 mt-1">
-                      Khi ghi sổ, hệ thống tự tạo/gắn đối tượng <strong>KHACH_LE</strong> để đối chiếu Tiền mặt (1111) &amp; Sao kê QR/POS (1121).
+                      Khi ghi sổ, Sổ Cái 131 sẽ gắn đối tượng <strong>KHACH_LE</strong> để chốt Tiền mặt (1111) &amp; Sao kê QR/POS (1121).
                     </p>
                   )}
                 </div>

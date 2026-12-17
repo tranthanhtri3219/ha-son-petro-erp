@@ -704,6 +704,43 @@ export const toggleB2bCustomerLockRemote = async (customerId, isLocked, manualUn
   return { ...data, company_name: data.customer_name, opening_debt: Number(data.opening_balance || 0) };
 };
 
+/**
+ * Cập nhật nhanh trạng thái Hợp đồng công nợ (`contract_no`, `credit_limit`) cho 1 khách hàng B2B trên Supabase.
+ * Dùng cho nút 1-chạm "Đánh dấu Khách HĐ" ↔ "Chuyển Vãng lai" tại màn hình Công nợ KH & NCC.
+ */
+export const updateB2bCustomerContractRemote = async ({
+  companyId,
+  customerId,
+  contractNo = null,
+  creditLimit = undefined,
+} = {}) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  const safeCompanyId = toValidUuidOrNull(companyId);
+  const safeId = toValidUuidOrNull(customerId);
+  if (!safeCompanyId || !safeId) {
+    throw new Error('ID khách hàng hoặc company_id không hợp lệ để cập nhật hợp đồng B2B.');
+  }
+  const patch = {
+    contract_no: contractNo ? String(contractNo).trim() : null,
+    updated_at: new Date().toISOString(),
+  };
+  if (creditLimit !== undefined) {
+    patch.credit_limit = Math.max(0, Math.round(Number(creditLimit || 0)));
+  }
+  const { data, error } = await supabase
+    .from('b2b_customers')
+    .update(patch)
+    .eq('id', safeId)
+    .eq('company_id', safeCompanyId)
+    .select(B2B_CUSTOMER_SELECT_COLUMNS)
+    .single();
+  if (error) throw new Error(error.message);
+  invalidateCachePrefix(B2B_CACHE_PREFIX);
+  return { ok: true, customer: normalizeB2bCustomerRow(data) };
+};
+
 export const fetchCreditTransactionsByPeriod = async ({
   companyId,
   periodFrom = null,

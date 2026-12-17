@@ -55,6 +55,7 @@ export default function GdtBatchAutoPostModal({
   const {
     stations = [],
     partners = [],
+    creditCustomers = [],
     tankBaremTables = [],
     shiftLogs = [],
     purchaseInvoices = [],
@@ -97,6 +98,7 @@ export default function GdtBatchAutoPostModal({
     companyId: userProfile?.company_id,
     stations,
     partners,
+    creditCustomers,
     tankBaremTables,
     purchaseInvoices,
     allJournalEntries,
@@ -167,6 +169,7 @@ export default function GdtBatchAutoPostModal({
           : classifyOutboundInvoiceLocal(inv, {
               stations: ctx.stations,
               partners: ctx.partners,
+              b2bCustomers: ctx.creditCustomers,
               stationInvoiceSerials,
               defaultStationId: stationFallback,
               hasM16InPeriod: ctx.hasM16InPeriod,
@@ -320,12 +323,19 @@ export default function GdtBatchAutoPostModal({
       const inv = p.invoice;
 
       try {
-        let resolvedPartnerId = p.partner_id || '';
+        const useRetailPool = Boolean(
+          !isInbound &&
+            (p.pool_to_retail || p.is_retail_summary) &&
+            String(p.debit_account || '').startsWith('131')
+        );
+        let resolvedPartnerId = useRetailPool
+          ? p.retail_partner_id || ''
+          : p.partner_id || p.individual_partner_id || '';
         const needsPartner = isInbound
           ? String(p.credit_account || '').startsWith('331')
           : String(p.debit_account || '').startsWith('131');
 
-        if (needsPartner && !resolvedPartnerId && !(p.is_retail_summary && !isInbound)) {
+        if (needsPartner && !resolvedPartnerId && !useRetailPool) {
           const taxCode = String(isInbound ? inv.seller_tax_code : inv.buyer_tax_code || '').trim();
           const partnerName = String(isInbound ? inv.seller_name : inv.buyer_name || '').trim();
           const cacheKey = `${isInbound ? 'SUP' : 'CUS'}:${taxCode || partnerName}`;
@@ -391,14 +401,14 @@ export default function GdtBatchAutoPostModal({
           if (!p.station_id) {
             throw new Error('Hạch toán doanh thu 5111 bắt buộc chọn Trạm xăng dầu.');
           }
-          if (String(p.debit_account || '').startsWith('131') && !resolvedPartnerId && !p.is_retail_summary) {
+          if (String(p.debit_account || '').startsWith('131') && !resolvedPartnerId && !useRetailPool) {
             throw new Error('Không có/không tạo được Khách hàng B2B theo MST cho TK 131.');
           }
           const res = await postSalesFromGdt({
             gdt_invoice_id: inv.id,
             station_id: p.station_id,
-            customer_id: resolvedPartnerId || null,
-            use_retail_partner: Boolean(p.is_retail_summary && String(p.debit_account || '').startsWith('131')),
+            customer_id: useRetailPool ? (p.retail_partner_id || null) : (resolvedPartnerId || null),
+            use_retail_partner: useRetailPool,
             debit_account: p.debit_account,
             revenue_account: p.credit_account || '5111',
             description: p.description,
@@ -674,7 +684,45 @@ export default function GdtBatchAutoPostModal({
                             <span className="font-mono">
                               MST: {isInbound ? inv.seller_tax_code : inv.buyer_tax_code || '—'}
                             </span>
-                            {p.partner_missing && !p.is_retail_summary && (
+                            {!isInbound && p.customer_tier === 'CONTRACT_B2B' && (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200/80 font-semibold">
+                                Hợp đồng B2B
+                              </span>
+                            )}
+                            {!isInbound && p.customer_tier === 'WALKIN_INVOICE' && p.pool_to_retail && (
+                              <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200/80 font-semibold">
+                                Vãng lai → KHACH_LE
+                              </span>
+                            )}
+                            {!isInbound && p.customer_tier === 'WALKIN_INVOICE' && !p.pool_to_retail && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200/80 font-semibold">
+                                Treo 131 riêng
+                              </span>
+                            )}
+                            {!isInbound && p.customer_tier === 'RETAIL_NO_INVOICE' && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                                Bán lẻ → KHACH_LE
+                              </span>
+                            )}
+                            {!isInbound && p.customer_tier === 'WALKIN_INVOICE' && !posting && !doneOk && !p.blocked && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextPool = !p.pool_to_retail;
+                                  updatePlan(p.id, {
+                                    pool_to_retail: nextPool,
+                                    partner_id: nextPool
+                                      ? p.retail_partner_id || ''
+                                      : p.individual_partner_id || '',
+                                    partner_missing: nextPool ? false : !p.individual_partner_id,
+                                  });
+                                }}
+                                className="px-1.5 py-0.5 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
+                              >
+                                {p.pool_to_retail ? 'Đổi sang 131 riêng' : 'Gom về KHACH_LE'}
+                              </button>
+                            )}
+                            {p.partner_missing && !p.pool_to_retail && !p.is_retail_summary && (
                               <span className="px-1 rounded bg-sky-100 text-sky-800 font-semibold">
                                 Tự tạo đối tác
                               </span>

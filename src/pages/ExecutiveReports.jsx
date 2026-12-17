@@ -9,6 +9,8 @@ import {
 } from '../utils/periodBalanceEngine';
 import { getTodayVN, getCurrentMonthVN } from '../utils/vnDate';
 import PrintCompanyHeader from '../components/PrintCompanyHeader';
+import ExecutiveBriefTab from '../components/ExecutiveBriefTab';
+import ShareholderCapitalPanel from '../components/ShareholderCapitalPanel';
 import * as XLSX from 'xlsx';
 import { exportExcelWithAudit, buildExportFooterText } from '../services/exportService';
 import { Badge, Button } from '../components/ui/IndustrialUI';
@@ -108,7 +110,13 @@ export default function ExecutiveReports({ setActiveTab }) {
   const companyTaxCode = legalInfo.taxCode || '';
   const companyAddress = legalInfo.address || '';
 
-  const [mainTab, setMainTab] = useState('BI'); // 'BI' | 'A4'
+  const roleCode = String(userProfile?.role_code || '').toUpperCase();
+  const isExecutiveOrAccountant = ['DIRECTOR', 'ACCOUNTANT'].includes(roleCode);
+  const [mainTab, setMainTab] = useState(() =>
+    ['DIRECTOR', 'ACCOUNTANT'].includes(String(userProfile?.role_code || '').toUpperCase())
+      ? 'BRIEF'
+      : 'BI'
+  ); // 'BRIEF' | 'SHAREHOLDERS' | 'BI' | 'A4'
   const [activeReport, setActiveReport] = useState('B01_B02_DN');
   const [selectedBIStation, setSelectedBIStation] = useState('ALL');
   const [selectedFuelCode, setSelectedFuelCode] = useState('RON95_III');
@@ -955,7 +963,27 @@ export default function ExecutiveReports({ setActiveTab }) {
           Báo cáo quản trị
         </h1>
 
-        <div className="soft-segmented">
+        <div className="soft-segmented flex-wrap">
+          {isExecutiveOrAccountant && (
+            <button
+              type="button"
+              onClick={() => setMainTab('BRIEF')}
+              className={`soft-segmented-btn ${mainTab === 'BRIEF' ? 'active' : ''}`}
+            >
+              <i className="ph ph-briefcase text-sm"></i>
+              <span>Báo cáo nhanh cho Sếp</span>
+            </button>
+          )}
+          {isExecutiveOrAccountant && (
+            <button
+              type="button"
+              onClick={() => setMainTab('SHAREHOLDERS')}
+              className={`soft-segmented-btn ${mainTab === 'SHAREHOLDERS' ? 'active' : ''}`}
+            >
+              <i className="ph ph-users-three text-sm"></i>
+              <span>Vốn thực 2 Sếp & Giải ngân dư</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setMainTab('BI')}
@@ -984,6 +1012,20 @@ export default function ExecutiveReports({ setActiveTab }) {
           <button type="button" onClick={() => setUiErrorBanner('')} className="cursor-pointer">
             <i className="ph ph-x text-sm"></i>
           </button>
+        </div>
+      )}
+
+      {/* =========================================================================
+          TAB 0A: BÁO CÁO NHANH CHO SẾP (GÓI A — 1 MÀN HÌNH + IN A4)
+         ========================================================================= */}
+      {mainTab === 'BRIEF' && isExecutiveOrAccountant && <ExecutiveBriefTab />}
+
+      {/* =========================================================================
+          TAB 0B: SỔ VỐN THỰC 2 SẾP & TRUY VẾT TIỀN GIẢI NGÂN DƯ (GÓI B)
+         ========================================================================= */}
+      {mainTab === 'SHAREHOLDERS' && isExecutiveOrAccountant && (
+        <div className="print:hidden">
+          <ShareholderCapitalPanel />
         </div>
       )}
 

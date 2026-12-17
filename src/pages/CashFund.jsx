@@ -7,7 +7,9 @@ import CurrencyInput from '../components/CurrencyInput';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import PrivateAttachmentPreview from '../components/PrivateAttachmentPreview';
 import Requests from './Requests';
-import { getTodayVN } from '../utils/vnDate';
+import { getTodayVN, getCurrentMonthVN } from '../utils/vnDate';
+import { getMonthDateRange } from '../utils/periodBalanceEngine';
+import { computeRetail131CashSettlement } from '../utils/gdtAutoClassifyEngine';
 import { isSupabaseMode } from '../utils/dataMode';
 
 const DENOMINATIONS = [500000, 200000, 100000, 50000, 20000, 10000, 5000, 2000, 1000];
@@ -153,6 +155,119 @@ export default function CashFund({ setActiveTab }) {
   const [voucherModal, setVoucherModal] = useState(null); // null | { voucher_type, presetId, ... }
   const [voucherError, setVoucherError] = useState('');
   const [isSavingVoucher, setIsSavingVoucher] = useState(false);
+
+  // State Chốt 1 chạm Tiền mặt Khách lẻ & Vãng lai (131 KHACH_LE -> 1111-CHxx)
+  const [retailSettleMonth, setRetailSettleMonth] = useState(() => getCurrentMonthVN());
+  const [retailSettleSafeCode, setRetailSettleSafeCode] = useState(() => {
+    const firstStationSafe = authorizedSafes.find((s) => s.stationId);
+    return firstStationSafe?.code || authorizedSafes[0]?.code || '1111-VP';
+  });
+  const [isSettlingRetailCash, setIsSettlingRetailCash] = useState(false);
+
+  React.useEffect(() => {
+    if (authorizedSafes.length === 0) return;
+    if (!authorizedSafeCodes.has(retailSettleSafeCode)) {
+      const firstStationSafe = authorizedSafes.find((s) => s.stationId);
+      setRetailSettleSafeCode(firstStationSafe?.code || authorizedSafes[0].code);
+    }
+  }, [authorizedSafes, authorizedSafeCodes, retailSettleSafeCode]);
+
+  const retailPartnerRecord = useMemo(
+    () =>
+      (Array.isArray(partners) ? partners : []).find((p) => {
+        const c = String(p?.partner_code || p?.code || '').trim().toUpperCase();
+        return c === 'KHACH_LE' || c === 'KH-LE' || c === 'KH_LE';
+      }) || null,
+    [partners]
+  );
+
+  const retailSettleSafeObj = useMemo(
+    () => authorizedSafes.find((s) => s.code === retailSettleSafeCode) || authorizedSafes[0] || null,
+    [authorizedSafes, retailSettleSafeCode]
+  );
+
+  const retailSettlementStats = useMemo(() => {
+    const { fromDate, toDate } = getMonthDateRange(retailSettleMonth);
+    const stationCode =
+      retailSettleSafeObj?.stationCode && retailSettleSafeObj.stationCode !== 'VP'
+        ? retailSettleSafeObj.stationCode
+        : 'ALL';
+    const stats = computeRetail131CashSettlement({
+      journalEntries: allJournalEntries,
+      partners,
+      fromDate,
+      toDate,
+      stationCode,
+    });
+    return { ...stats, fromDate, toDate, stationCode };
+  }, [retailSettleMonth, retailSettleSafeObj, allJournalEntries, partners]);
+
+  const handleOneClickSettleRetailCash = async () => {
+    if (!isAccountantOrDirector || isSettlingRetailCash) return;
+    const amount = Number(retailSettlementStats.remainingCashToSettle || 0);
+    if (amount <= 0) {
+      setActionBanner('Số dư TK 131 (KHACH_LE) trong kỳ đã chốt về 0 ₫, không còn phần tiền mặt treo.');
+      setTimeout(() => setActionBanner(''), 4500);
+      return;
+    }
+    if (!retailPartnerRecord?.id) {
+      setActionBanner('error:Chưa tìm thấy đối tượng KHACH_LE trong danh mục đối tác. Hãy hạch toán hóa đơn bán lẻ trước.');
+      return;
+    }
+    const today = getTodayVN();
+    const settleDate = retailSettlementStats.toDate > today ? today : retailSettlementStats.toDate;
+    if (isPeriodLocked(settleDate)) {
+      setActionBanner(`error:Kỳ kế toán ngày ${settleDate} đã bị khóa sổ!`);
+      return;
+    }
+    const targetSafe = retailSettleSafeObj;
+    if (!targetSafe) {
+      setActionBanner('error:Chưa chọn két tiền mặt nhận chốt.');
+      return;
+    }
+    const [yyyy, mm] = String(retailSettleMonth || '').split('-');
+    const ok = window.confirm(
+      `Lập Phiếu Thu chốt tiền mặt khách lẻ & vãng lai tháng ${mm}/${yyyy}?\n` +
+        `• Nợ ${targetSafe.code} / Có 131 (KHACH_LE): ${formatVND(amount)} ₫\n` +
+        `• Ngày chứng từ: ${settleDate}\n` +
+        `• Sau khi ghi sổ, số dư TK 131 (KHACH_LE) kỳ này sẽ cân về 0 ₫.`
+    );
+    if (!ok) return;
+
+    setIsSettlingRetailCash(true);
+    try {
+      const res = await createCashOrBankVoucher(
+        {
+          voucher_type: 'PT',
+          voucher_date: settleDate,
+          station_id: targetSafe.stationCode || 'VP',
+          partner_id: retailPartnerRecord.id,
+          partner_name:
+            retailPartnerRecord.partner_name ||
+            retailPartnerRecord.name ||
+            'Khách lẻ tại trạm (Tiền mặt / QR / POS)',
+          reason: `Chốt thu tiền mặt khách lẻ & vãng lai tháng ${mm}/${yyyy} (${targetSafe.stationCode}) sau khi đối chiếu sao kê QR/POS`,
+          debit_account: targetSafe.code,
+          credit_account: '131',
+          amount,
+          source_ref_id: `RETAIL_131_SETTLE:${retailSettleMonth}:${targetSafe.stationCode}`,
+        },
+        userProfile
+      );
+      if (!res?.success) {
+        setActionBanner(`error:${res?.error || 'Không thể lập phiếu thu chốt tiền mặt khách lẻ.'}`);
+        return;
+      }
+      setActionBanner(
+        `✓ Đã chốt ${formatVND(amount)} ₫ (${res.voucher_no}: Nợ ${targetSafe.code} / Có 131 KHACH_LE) — công nợ khách lẻ kỳ ${mm}/${yyyy} đã về 0 ₫!`
+      );
+      setTimeout(() => setActionBanner(''), 6000);
+    } catch (err) {
+      setActionBanner(`error:${err?.message || 'Lỗi khi lập phiếu thu chốt tiền mặt khách lẻ.'}`);
+    } finally {
+      setIsSettlingRetailCash(false);
+    }
+  };
 
   // State Tab Kiểm kê két sắt
   const [countSafeCode, setCountSafeCode] = useState(() => authorizedSafes[0]?.code || '1111-VP');
@@ -867,6 +982,89 @@ export default function CashFund({ setActiveTab }) {
         {/* TAB 3: THU, CHI TIỀN MẶT & PHIẾU NỘP TIỀN TRẠM */}
         {activeSubTab === 'cash_vouchers' && (
           <div className="space-y-4">
+            {/* Khối 1 chạm: Chốt thu Tiền mặt Khách lẻ & Vãng lai (131 KHACH_LE -> 1111-CHxx) */}
+            {isAccountantOrDirector && (
+              <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-5 space-y-3.5">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Chốt thu Tiền mặt Khách lẻ &amp; Vãng lai (TK 131 KHACH_LE → 1111)
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Sau khi đã duyệt Sao kê ngân hàng (thu QR/POS), phần còn lại trên bể chung{' '}
+                      <span className="font-mono font-semibold text-slate-700">131 (KHACH_LE)</span> chính là tiền mặt thực thu trong kỳ.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="month"
+                      value={retailSettleMonth}
+                      onChange={(e) => setRetailSettleMonth(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-800 bg-white"
+                    />
+                    <select
+                      value={retailSettleSafeCode}
+                      onChange={(e) => setRetailSettleSafeCode(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 bg-white"
+                    >
+                      {authorizedSafes.map((sf) => (
+                        <option key={sf.code} value={sf.code}>
+                          {sf.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={isSettlingRetailCash || retailSettlementStats.remainingCashToSettle <= 0}
+                      onClick={handleOneClickSettleRetailCash}
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-45 transition cursor-pointer"
+                    >
+                      {isSettlingRetailCash
+                        ? 'Đang ghi sổ...'
+                        : 'Chốt tiền mặt kỳ này (1 chạm)'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                  <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 border border-slate-100">
+                    <div className="text-[11px] text-slate-500">Tổng bán lẻ &amp; vãng lai (Nợ 131)</div>
+                    <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
+                      {formatVND(retailSettlementStats.debit131)} ₫
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 border border-slate-100">
+                    <div className="text-[11px] text-slate-500">Đã thu QR / POS qua NH (1121)</div>
+                    <div className="text-sm font-bold text-blue-700 tabular-nums mt-0.5">
+                      -{formatVND(retailSettlementStats.credit131Bank)} ₫
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 border border-slate-100">
+                    <div className="text-[11px] text-slate-500">Tiền mặt đã chốt trước (1111)</div>
+                    <div className="text-sm font-bold text-slate-700 tabular-nums mt-0.5">
+                      -{formatVND(retailSettlementStats.credit131CashSettled)} ₫
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#E8F7F4] px-3.5 py-2.5 border border-teal-200/70">
+                    <div className="text-[11px] text-teal-800 font-medium">
+                      Tiền mặt còn lại cần chốt
+                    </div>
+                    <div
+                      className={`text-sm font-bold tabular-nums mt-0.5 ${
+                        retailSettlementStats.remainingCashToSettle > 0
+                          ? 'text-teal-900'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      {retailSettlementStats.remainingCashToSettle > 0
+                        ? `${formatVND(retailSettlementStats.remainingCashToSettle)} ₫`
+                        : '0 ₫ (Đã cân sạch)'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Bảng Phiếu Nộp Tiền Trạm (cash_deposits — Supabase Single Source of Truth) */}
             <div className="bg-white rounded-[var(--radius-lg)] border border-slate-100/80 overflow-hidden">
               <div className="px-5 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">

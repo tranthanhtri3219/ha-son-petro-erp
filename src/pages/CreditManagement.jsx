@@ -17,6 +17,8 @@ import { formatMaskedField } from '../utils/piiMasking';
 import SupplierDebtTab from '../components/SupplierDebtTab';
 import { normalizeTaxCodeDisplay, isValidTaxCodeForPartnerCode } from '../utils/partnerCodeNormalizer';
 import { updatePartnerShortInfoRemote } from '../services/accountingPersistenceService';
+import { updateB2bCustomerContractRemote } from '../services/b2bCreditService';
+import { isContractB2BCustomer } from '../utils/gdtAutoClassifyEngine';
 
 const FUEL_SHORT = {
   RON95_III: 'Xăng E10 RON 95-III',
@@ -68,6 +70,7 @@ export default function CreditManagement({ searchQuery = '' }) {
     setPartners,
     offsetPartnerDebt,
     logAuditEvent,
+    refreshStationInfrastructure,
   } = useData();
 
   const roleCode = String(userProfile?.role_code || 'GUEST').toUpperCase();
@@ -86,6 +89,8 @@ export default function CreditManagement({ searchQuery = '' }) {
   const [localSearch, setLocalSearch] = useState('');
   const [stationFilter, setStationFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [contractTierFilter, setContractTierFilter] = useState('ALL'); // ALL | CONTRACT | WALKIN
+  const [togglingContractId, setTogglingContractId] = useState(null);
   const [sortConfig, setSortConfig] = useState({ key: 'debt_ratio', dir: 'desc' });
   const [selectedLedgerCustId, setSelectedLedgerCustId] = useState(
     () => creditCustomers[0]?.id || ''
@@ -387,6 +392,12 @@ export default function CreditManagement({ searchQuery = '' }) {
         if (stationFilter !== 'SYSTEM' && String(row.station_id) !== String(stationFilter)) return false;
       }
 
+      if (contractTierFilter === 'CONTRACT') {
+        if (row.isRetail || !isContractB2BCustomer(row)) return false;
+      } else if (contractTierFilter === 'WALKIN') {
+        if (row.isRetail || isContractB2BCustomer(row)) return false;
+      }
+
       if (q) {
         const hay = [row.company_name, row.customer_code, row.tax_code, row.allowed_plates]
           .map((v) => String(v || '').toLowerCase())
@@ -409,7 +420,42 @@ export default function CreditManagement({ searchQuery = '' }) {
       }
       return ((a.usagePct ?? -1) - (b.usagePct ?? -1)) * dirMul;
     });
-  }, [debtRows, searchQuery, localSearch, statusFilter, stationFilter, sortConfig]);
+  }, [debtRows, searchQuery, localSearch, statusFilter, stationFilter, contractTierFilter, sortConfig]);
+
+  const handleToggleContractCustomer = async (row) => {
+    if (!canManageLimit || row.isRetail || togglingContractId) return;
+    const currentlyContract = isContractB2BCustomer(row);
+    if (currentlyContract && Number(row.credit_limit || 0) > 0) {
+      const ok = window.confirm(
+        `Chuyển "${row.company_name}" sang nhóm Công ty vãng lai (xóa Số hợp đồng & đưa hạn mức về 0)? Các hóa đơn bán ra sau này sẽ tự gom sổ 131 vào KHACH_LE.`
+      );
+      if (!ok) return;
+    }
+    setTogglingContractId(row.id);
+    try {
+      const nextContractNo = currentlyContract
+        ? null
+        : row.contract_no || `HD-${row.customer_code || 'B2B'}`;
+      const nextCreditLimit = currentlyContract ? 0 : undefined;
+      await updateB2bCustomerContractRemote({
+        companyId: userProfile?.company_id,
+        customerId: row.id,
+        contractNo: nextContractNo,
+        creditLimit: nextCreditLimit,
+      });
+      await refreshStationInfrastructure?.(userProfile?.company_id);
+      showNotice(
+        'ok',
+        currentlyContract
+          ? `Đã chuyển "${row.company_name}" sang Công ty vãng lai (HĐ bán ra sẽ gom vào KHACH_LE).`
+          : `Đã đánh dấu "${row.company_name}" là Khách ký Hợp đồng B2B (${nextContractNo}) — sẽ treo 131 riêng.`
+      );
+    } catch (err) {
+      showNotice('flame', err?.message || 'Không thể cập nhật trạng thái hợp đồng B2B.');
+    } finally {
+      setTogglingContractId(null);
+    }
+  };
 
   const toggleSort = (key) => {
     setSortConfig((prev) => ({
@@ -1032,6 +1078,17 @@ export default function CreditManagement({ searchQuery = '' }) {
               </select>
 
               <select
+                value={contractTierFilter}
+                onChange={(e) => setContractTierFilter(e.target.value)}
+                aria-label="Lọc nhóm hợp đồng B2B hay vãng lai"
+                className="erp-input cursor-pointer"
+              >
+                <option value="ALL">Tất cả nhóm KH (HĐ &amp; Vãng lai)</option>
+                <option value="CONTRACT">Chỉ Khách ký HĐ công nợ (131 riêng)</option>
+                <option value="WALKIN">Công ty vãng lai có MST (→ KHACH_LE)</option>
+              </select>
+
+              <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
                 aria-label="Lọc theo trạng thái nợ"
@@ -1129,9 +1186,19 @@ export default function CreditManagement({ searchQuery = '' }) {
                         <div className="text-[13px] font-semibold text-[var(--ink)] group-hover:text-[var(--teal)]">
                           {row.company_name}
                         </div>
-                        <div className="flex items-center gap-2 text-[11px] leading-4 text-[var(--mute)]">
+                        <div className="flex items-center gap-2 text-[11px] leading-4 text-[var(--mute)] flex-wrap">
                           <span className="erp-mono">{row.customer_code}</span>
-                          {row.isRetail && <span>Hệ thống cố định</span>}
+                          {row.isRetail ? (
+                            <span>Hệ thống cố định</span>
+                          ) : isContractB2BCustomer(row) ? (
+                            <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 font-semibold text-[10px]">
+                              HĐ công nợ{row.contract_no ? ` (${row.contract_no})` : ''}
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 font-medium text-[10px]">
+                              Vãng lai → KHACH_LE
+                            </span>
+                          )}
                         </div>
                       </button>
                     </td>
@@ -1200,6 +1267,30 @@ export default function CreditManagement({ searchQuery = '' }) {
                             >
                               {!row.isRetail && canCollectDebt ? 'Thu nợ' : 'Sổ 131'}
                             </Button>
+
+                            {canManageLimit && !row.isRetail && (
+                              <button
+                                type="button"
+                                disabled={togglingContractId === row.id}
+                                onClick={() => handleToggleContractCustomer(row)}
+                                title={
+                                  isContractB2BCustomer(row)
+                                    ? 'Chuyển sang vãng lai (gom 131 vào KHACH_LE)'
+                                    : 'Đánh dấu là Khách ký Hợp đồng công nợ (treo 131 riêng)'
+                                }
+                                className={`px-2 py-1 rounded-[var(--radius-md)] text-[11px] font-semibold border transition cursor-pointer disabled:opacity-50 ${
+                                  isContractB2BCustomer(row)
+                                    ? 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                                    : 'border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100'
+                                }`}
+                              >
+                                {togglingContractId === row.id
+                                  ? '...'
+                                  : isContractB2BCustomer(row)
+                                  ? 'Bỏ HĐ'
+                                  : 'Đánh dấu HĐ'}
+                              </button>
+                            )}
 
                             {canManageLimit && !row.isRetail && (
                               <button
