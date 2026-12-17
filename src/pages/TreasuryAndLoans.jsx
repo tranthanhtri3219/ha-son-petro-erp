@@ -12,7 +12,11 @@ import CurrencyInput from '../components/CurrencyInput';
 import ErpProcessHub from '../components/ErpProcessHub';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import Requests from './Requests';
-import { parseBankStatementFile, downloadStatementTemplateCSV } from '../utils/bankStatementReconcileEngine';
+import {
+  parseBankStatementFile,
+  downloadStatementTemplateCSV,
+  computeAccount113Reconciliation,
+} from '../utils/bankStatementReconcileEngine';
 import { downloadBankStatementTemplate } from '../utils/excelTemplateGenerator';
 import ExcelImportExportBar from '../components/ExcelImportExportBar';
 import { nextMonotonicVoucherNo } from '../utils/ledgerGuards';
@@ -784,6 +788,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     const selectedSet = new Set(selectedStmtIds);
     let reviewCount = 0;
     let highCount = 0;
+    let internal113Count = 0;
     let inCount = 0;
     let outCount = 0;
     let dupCount = 0;
@@ -793,7 +798,8 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
 
     rows.forEach((r) => {
       if (r.isDuplicate) dupCount += 1;
-      else if (r.confidence === 'HIGH' && !r.isInternalTransfer) highCount += 1;
+      else if (r.isInternalTransfer) internal113Count += 1;
+      else if (r.confidence === 'HIGH') highCount += 1;
       else reviewCount += 1;
       if (r.inflow > 0) inCount += 1;
       if (r.outflow > 0) outCount += 1;
@@ -813,6 +819,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       total: rows.length,
       reviewCount,
       highCount,
+      internal113Count,
       inCount,
       outCount,
       dupCount,
@@ -822,10 +829,19 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     };
   }, [importedStmtRows, selectedStmtIds]);
 
+  const recon113 = useMemo(() => {
+    const selectedSet = new Set(selectedStmtIds);
+    const pendingSelected = (Array.isArray(importedStmtRows) ? importedStmtRows : []).filter((r) =>
+      selectedSet.has(r.id)
+    );
+    return computeAccount113Reconciliation(allJournalEntries, pendingSelected);
+  }, [allJournalEntries, importedStmtRows, selectedStmtIds]);
+
   const filteredImportedStmtRows = useMemo(() => {
     const rows = Array.isArray(importedStmtRows) ? importedStmtRows : [];
-    if (stmtFilter === 'REVIEW') return rows.filter((r) => !r.isDuplicate && (r.confidence !== 'HIGH' || r.isInternalTransfer));
-    if (stmtFilter === 'HIGH') return rows.filter((r) => !r.isDuplicate && r.confidence === 'HIGH' && !r.isInternalTransfer);
+    if (stmtFilter === 'REVIEW') return rows.filter((r) => !r.isDuplicate && !r.isInternalTransfer && r.confidence !== 'HIGH');
+    if (stmtFilter === 'INTERNAL') return rows.filter((r) => !r.isDuplicate && r.isInternalTransfer);
+    if (stmtFilter === 'HIGH') return rows.filter((r) => !r.isDuplicate && !r.isInternalTransfer && r.confidence === 'HIGH');
     if (stmtFilter === 'IN') return rows.filter((r) => Number(r.inflow || 0) > 0);
     if (stmtFilter === 'OUT') return rows.filter((r) => Number(r.outflow || 0) > 0);
     if (stmtFilter === 'DUP') return rows.filter((r) => r.isDuplicate);
@@ -885,20 +901,21 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
         setStatementClosingInput(res.lastBalance);
       }
       const autoIds = res.items
-        .filter((it) => !it.isDuplicate && !it.isInternalTransfer)
+        .filter((it) => !it.isDuplicate)
         .map((it) => it.id);
       setSelectedStmtIds(autoIds);
 
       const dupNum = res.items.filter((it) => it.isDuplicate).length;
+      const internalNum = res.items.filter((it) => !it.isDuplicate && it.isInternalTransfer).length;
       const reviewNum = res.items.filter(
-        (it) => !it.isDuplicate && (it.confidence !== 'HIGH' || it.isInternalTransfer)
+        (it) => !it.isDuplicate && !it.isInternalTransfer && it.confidence !== 'HIGH'
       ).length;
       setSettleSuccessMsg(
         `Đã đọc ${res.items.length} giao dịch từ "${fileName}" vào ${targetAcc}${
           res.detectedBank ? ` (${res.detectedBank.label})` : ''
-        }.${reviewNum > 0 ? ` Có ${reviewNum} dòng cần kiểm tra trước khi duyệt.` : ''}${
-          dupNum > 0 ? ` Đã bỏ chọn sẵn ${dupNum} dòng trùng.` : ''
-        }`
+        }.${internalNum > 0 ? ` Có ${internalNum} lệnh nội bộ qua TK 113.` : ''}${
+          reviewNum > 0 ? ` Có ${reviewNum} dòng cần kiểm tra trước khi duyệt.` : ''
+        }${dupNum > 0 ? ` Đã bỏ chọn sẵn ${dupNum} dòng trùng.` : ''}`
       );
       setTimeout(() => setSettleSuccessMsg(''), 8000);
     } else {
@@ -1786,14 +1803,53 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
               );
             })()}
 
+            {/* Bảng cân đối nhanh TK 113 (Luân chuyển tiền nội bộ giữa các TK ngân hàng cùng pháp nhân) */}
+            {recon113.hasActivity && (
+              <div className="p-3.5 rounded-[var(--radius-lg)] bg-white border border-slate-200/80 grid grid-cols-1 md:grid-cols-4 gap-3 items-center text-xs">
+                <div>
+                  <div className="text-[11px] font-semibold text-slate-600">Đối chiếu TK 113 (Luân chuyển nội bộ)</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Nạp đủ cả 2 đầu chuyển đi & nhận về giữa 4 TK NH để TK 113 về 0 ₫
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Tổng chuyển đi (Nợ 113 · {recon113.debitCount} lệnh)</div>
+                  <div className="font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+                    {formatVND(recon113.totalDebit113)} ₫
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Tổng nhận về (Có 113 · {recon113.creditCount} lệnh)</div>
+                  <div className="font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+                    {formatVND(recon113.totalCredit113)} ₫
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Chênh lệch TK 113</div>
+                  <div
+                    className={`font-mono font-bold tabular-nums mt-0.5 ${
+                      recon113.isBalanced ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {recon113.isBalanced
+                      ? 'Khớp tuyệt đối 0 ₫'
+                      : `${recon113.netDiff113 > 0 ? '+' : ''}${formatVND(recon113.netDiff113)} ₫ (Chờ đối ứng TK còn lại)`}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {importedStmtRows.length > 0 && (
               <div className="space-y-3 pt-4 border-t border-slate-200/80">
                 <datalist id="bank-stmt-accounts-datalist">
                   {bankAccountsList.map((b) => (
                     <option key={b.code} value={b.code}>{b.label}</option>
                   ))}
+                  <option value="113">113 — Tiền đang chuyển (Luân chuyển nội bộ giữa các TK NH)</option>
+                  <option value="1111-VP">1111-VP — Quỹ tiền mặt Văn phòng</option>
                   <option value="1111">1111 — Tiền mặt tại quỹ</option>
                   <option value="131">131 — Phải thu khách hàng (B2B / KHACH_LE)</option>
+                  <option value="1388">1388 — Phải thu khác</option>
                   <option value="331">331 — Phải trả người bán (NCC)</option>
                   <option value="33311">33311 — Thuế GTGT phải nộp</option>
                   <option value="3334">3334 — Thuế TNDN phải nộp</option>
@@ -1801,6 +1857,8 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                   <option value="3338">3338 — Lệ phí môn bài / thuế khác</option>
                   <option value="334">334 — Phải trả người lao động</option>
                   <option value="3383">3383 — Bảo hiểm xã hội</option>
+                  <option value="3388">3388 — Phải trả khác (Trả mượn / Chi hộ / Chia lợi nhuận)</option>
+                  <option value="3411">3411 — Vay ngắn hạn / khế ước ngân hàng</option>
                   <option value="341">341 — Vay và nợ thuê tài chính</option>
                   <option value="515">515 — Doanh thu hoạt động tài chính (Lãi TG)</option>
                   <option value="635">635 — Chi phí tài chính (Lãi vay)</option>
@@ -1952,6 +2010,9 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                     {[
                       { id: 'ALL', label: `Tất cả (${stmtStats.total})` },
                       { id: 'REVIEW', label: `Cần kiểm tra (${stmtStats.reviewCount})` },
+                      ...(stmtStats.internal113Count > 0
+                        ? [{ id: 'INTERNAL', label: `Nội bộ 113 (${stmtStats.internal113Count})` }]
+                        : []),
                       { id: 'HIGH', label: `Khớp chuẩn (${stmtStats.highCount})` },
                       { id: 'IN', label: `Thu vào (${stmtStats.inCount})` },
                       { id: 'OUT', label: `Chi ra (${stmtStats.outCount})` },
@@ -2029,7 +2090,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                           const statusBadge = row.isDuplicate
                             ? { text: `Đã ghi (${row.duplicateVoucherNo || 'trùng'})`, cls: 'bg-slate-100 text-slate-600 border-slate-200' }
                             : row.isInternalTransfer
-                              ? { text: 'Nội bộ', cls: 'bg-slate-100 text-slate-700 border-slate-300' }
+                              ? { text: 'Nội bộ 113', cls: 'bg-teal-50 text-teal-800 border-teal-200/80' }
                               : row.confidence === 'HIGH'
                                 ? { text: 'Khớp chuẩn', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200/80' }
                                 : { text: 'Cần kiểm tra', cls: 'bg-amber-50 text-amber-800 border-amber-200/80' };
@@ -2097,6 +2158,34 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                                     <span className="text-[11px] text-slate-500">{row.matchLabel}</span>
                                   )}
                                 </div>
+                                {row.isCashWithdrawReview && (
+                                  <div className="flex flex-wrap items-center gap-1 mt-1.5 px-2">
+                                    <span className="text-[10px] text-slate-500 mr-0.5">Chọn nhanh TK Nợ:</span>
+                                    {[
+                                      { acc: '1111-VP', label: '1111-VP (Nhập quỹ)' },
+                                      { acc: '141', label: '141 (Tạm ứng)' },
+                                      { acc: '3388', label: '3388 (Trả mượn/Chi hộ)' },
+                                    ].map((preset) => (
+                                      <button
+                                        key={preset.acc}
+                                        type="button"
+                                        onClick={() =>
+                                          handleUpdateImportedStmtField(row.id, {
+                                            suggestedDebit: preset.acc,
+                                            confidence: 'HIGH',
+                                          })
+                                        }
+                                        className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer transition-colors ${
+                                          row.suggestedDebit === preset.acc
+                                            ? 'bg-teal-700 text-white border-teal-700'
+                                            : 'bg-white text-slate-700 border-slate-200 hover:border-teal-500'
+                                        }`}
+                                      >
+                                        {preset.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
                               </td>
                               <td className="p-2 align-top">
                                 <select

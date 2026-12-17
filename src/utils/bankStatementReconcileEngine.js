@@ -713,41 +713,63 @@ function detectDuplicateEntry(row, targetBankAccount, allJournalEntries = []) {
   return null;
 }
 
-function detectInternalTransfer(textNorm, targetBankAccount, companyLegal = null, bankAccountsList = []) {
+function detectInternalTransfer(textNorm, targetBankAccount, companyLegal = null, bankAccountsList = [], cpartyNorm = '', hintContra = '') {
+  if (hintContra === '113') {
+    return { isInternal: true, contraBank: '113' };
+  }
+
+  // Loại trừ các giao dịch rõ ràng không phải luân chuyển giữa các TK ngân hàng của công ty
+  const isClearlyNotInternal =
+    textNorm.includes('RUT TIEN MAT') ||
+    textNorm.includes('NOP TIEN MAT') ||
+    textNorm.includes('LAI VAY') ||
+    textNorm.includes('THU LAI') ||
+    textNorm.includes('TRA GOC') ||
+    textNorm.includes('NO GOC') ||
+    textNorm.includes('PHI CHUYEN') ||
+    textNorm.includes('PHI DICH VU') ||
+    textNorm.includes('THANH TOAN CHO MID') ||
+    textNorm.includes('HOA DON') ||
+    textNorm.includes('DON HANG') ||
+    textNorm.includes('TIEN HANG');
+  if (isClearlyNotInternal) return { isInternal: false, contraBank: null };
+
   const ownNameTokens = extractDistinctiveTokens(companyLegal?.companyName || companyLegal?.name || 'HA SON PETRO');
   const ownTax = String(companyLegal?.taxCode || companyLegal?.tax_code || '').replace(/\D/g, '');
   const digitsOnly = textNorm.replace(/\D/g, '');
 
   const hasExplicitKeyword =
-    textNorm.includes('NOI BO') ||
+    textNorm.includes('CHUYEN TIEN NOI BO') ||
+    textNorm.includes('CHUYEN KHOAN NOI BO') ||
     textNorm.includes('DIEU CHUYEN') ||
     textNorm.includes('CHUYEN VON') ||
-    textNorm.includes('GIUA CAC TAI KHOAN');
+    textNorm.includes('NOI BO') ||
+    textNorm.includes('GIUA CAC TAI KHOAN') ||
+    textNorm.includes('INTERNAL TRANSFER') ||
+    textNorm.includes('OWN ACCOUNT');
 
-  const hasOwnCompanyName =
-    (ownTax.length >= 10 && digitsOnly.includes(ownTax)) ||
-    textNorm.includes('HA SON PETRO') ||
-    (ownNameTokens.length >= 2 && ownNameTokens.filter((t) => textNorm.includes(t)).length >= 2);
+  const isCounterpartyOwnCompany =
+    Boolean(cpartyNorm) &&
+    (cpartyNorm.includes('HA SON PETRO') ||
+      (ownTax.length >= 10 && cpartyNorm.replace(/\D/g, '').includes(ownTax)) ||
+      (ownNameTokens.length >= 2 && ownNameTokens.filter((t) => cpartyNorm.includes(t)).length >= 2));
 
-  // Tìm xem có nhắc đến 1 tài khoản ngân hàng khác của chính công ty không
-  let otherOwnBank = null;
+  // Tìm xem có nhắc đến số tài khoản ngân hàng khác của chính công ty không
+  let matchedOtherOwnAccNo = null;
   for (const acc of Array.isArray(bankAccountsList) ? bankAccountsList : []) {
-    if (!acc?.code || acc.code === targetBankAccount) continue;
-    const shortBank = acc.code.replace(/^1121[.-]?/, '').toUpperCase();
+    const code = acc?.code || acc?.sub_account || '';
+    if (!code || code === targetBankAccount) continue;
     const accNo = String(acc.account_no || '').replace(/\D/g, '');
-    if (
-      (accNo.length >= 6 && digitsOnly.includes(accNo)) ||
-      (shortBank.length >= 2 && new RegExp(`(^|[^A-Z])${shortBank}([^A-Z]|$)`).test(textNorm))
-    ) {
-      otherOwnBank = acc.code;
+    if (accNo.length >= 6 && digitsOnly.includes(accNo)) {
+      matchedOtherOwnAccNo = code;
       break;
     }
   }
 
-  if (hasExplicitKeyword || (hasOwnCompanyName && otherOwnBank)) {
+  if (hasExplicitKeyword || isCounterpartyOwnCompany || matchedOtherOwnAccNo) {
     return {
       isInternal: true,
-      contraBank: otherOwnBank || '1121',
+      contraBank: matchedOtherOwnAccNo || '113',
     };
   }
   return { isInternal: false, contraBank: null };
@@ -801,18 +823,26 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
     matchedInvoiceNo: result.matchedInvoiceNo || '',
   });
 
-  // 0. Kiểm tra chuyển tiền nội bộ giữa các tài khoản công ty (Shinhan <-> ACB <-> MB)
-  const internalCheck = detectInternalTransfer(combinedNorm, targetBankAccount, companyLegal, bankAccountsList);
+  // 0. Kiểm tra luân chuyển tiền nội bộ giữa các tài khoản ngân hàng của cùng pháp nhân -> Chuẩn TT99 đi qua TK 113 (Tiền đang chuyển)
+  const internalCheck = detectInternalTransfer(
+    combinedNorm,
+    targetBankAccount,
+    companyLegal,
+    bankAccountsList,
+    cpartyNorm,
+    hintContra
+  );
   if (internalCheck.isInternal && amount > 0) {
-    const otherBank = internalCheck.contraBank !== targetBankAccount ? internalCheck.contraBank : '1121';
+    const peerHint =
+      internalCheck.contraBank && internalCheck.contraBank !== '113' ? ` ↔ ${internalCheck.contraBank}` : '';
     return finalize({
-      matchType: 'INTERNAL_TRANSFER',
-      matchLabel: `Chuyển tiền nội bộ (${otherBank}) — Chỉ duyệt 1 bên sao kê để tránh trùng`,
-      erpRecord: { id: 'internal-transfer', name: 'Chuyển tiền nội bộ giữa các TK công ty', code: otherBank },
-      suggestedDebit: isInflow ? targetBankAccount : otherBank,
-      suggestedCredit: isInflow ? otherBank : targetBankAccount,
-      matchScore: 90,
-      confidence: 'MEDIUM',
+      matchType: 'INTERNAL_TRANSFER_113',
+      matchLabel: `Luân chuyển nội bộ qua TK 113${peerHint} — Duyệt cả 2 đầu sao kê để 113 tự triệt tiêu về 0`,
+      erpRecord: { id: 'internal-transfer-113', name: 'Luân chuyển nội bộ giữa các TK ngân hàng (TK 113)', code: '113' },
+      suggestedDebit: isInflow ? targetBankAccount : '113',
+      suggestedCredit: isInflow ? '113' : targetBankAccount,
+      matchScore: 95,
+      confidence: 'HIGH',
       isInternalTransfer: true,
     });
   }
@@ -924,12 +954,14 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
       });
     }
 
-    // 1.5 Tiền vào VietQR / POS / Khách lẻ chuyển khoản -> Có 131 gắn KHACH_LE
+    // 1.5 Tiền vào VietQR / POS / Shinhan MID / Khách lẻ chuyển khoản -> Có 131 gắn KHACH_LE
     const isExplicitRetailQrOrPos =
       descNorm.includes('VIETQR') ||
       descNorm.includes('VNPAY') ||
       descNorm.includes('QR') ||
       descNorm.includes('POS') ||
+      descNorm.includes('THANH TOAN CHO MID') ||
+      descNorm.includes('MERCHANT SETTLEMENT') ||
       descNorm.includes('QUET THE') ||
       descNorm.includes('NAPAS') ||
       descNorm.includes('BAN LE') ||
@@ -1007,14 +1039,18 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
       });
     }
 
-    // 2.2 Trả lãi vay ngân hàng (TK 635)
+    // 2.2 Trả lãi vay ngân hàng (TK 635) — Ưu tiên trước 331 để tránh nhầm "thanh toán HĐ lãi vay" vào NCC
     if (
       descNorm.includes('LAI VAY') ||
+      descNorm.includes('HD LAI') ||
+      descNorm.includes('LAI KHE UOC') ||
+      descNorm.includes('LAI TIN DUNG') ||
       descNorm.includes('THU LAI') ||
       descNorm.includes('TRA LAI') ||
       descNorm.includes('TRICH LAI') ||
       descNorm.includes('LOAN INTEREST') ||
       descNorm.includes('INTEREST REPAYMENT') ||
+      descNorm.includes('INTEREST CHARGE') ||
       descNorm.includes('HDTD') ||
       hintContra === '635'
     ) {
@@ -1035,17 +1071,23 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
         descNorm.includes('GOC VAY') ||
         descNorm.includes('THU GOC') ||
         descNorm.includes('TRA GOC') ||
+        descNorm.includes('THU NO VAY') ||
+        descNorm.includes('TRA NO VAY') ||
+        descNorm.includes('TAT TOAN KHE UOC') ||
+        descNorm.includes('LOAN REPAYMENT') ||
         descNorm.includes('KHE UOC') ||
         descNorm.includes('KUNN') ||
         descNorm.includes('PRINCIPAL') ||
-        hintContra === '341') &&
-      !descNorm.includes('LAI VAY')
+        hintContra === '341' ||
+        hintContra === '3411') &&
+      !descNorm.includes('LAI VAY') &&
+      !descNorm.includes('HD LAI')
     ) {
       return finalize({
         matchType: 'LOAN_PRINCIPAL_341',
-        matchLabel: 'Trả nợ gốc khế ước vay ngân hàng (TK 341)',
-        erpRecord: { id: 'loan-prin-341', name: 'Trả gốc vay ngân hàng', code: '341' },
-        suggestedDebit: '341',
+        matchLabel: 'Trả nợ gốc khế ước vay ngân hàng (TK 3411)',
+        erpRecord: { id: 'loan-prin-341', name: 'Trả gốc vay ngân hàng', code: '3411' },
+        suggestedDebit: hintContra === '3411' ? '3411' : '341',
         suggestedCredit: targetBankAccount,
         matchScore: 98,
         confidence: 'HIGH',
@@ -1191,16 +1233,27 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
       });
     }
 
-    // 2.8 Rút tiền mặt về quỹ công ty (1121 -> 1111)
-    if (descNorm.includes('RUT TIEN MAT') || descNorm.includes('CASH WITHDRAW') || hintContra.startsWith('1111')) {
+    // 2.8 Rút tiền mặt từ ngân hàng — gắn cờ Cần kiểm tra để Kế toán chọn đúng 1111-VP | 141 | 3388 (tránh phình quỹ tiền mặt ảo khi đang vay 341)
+    if (
+      descNorm.includes('RUT TIEN MAT') ||
+      descNorm.includes('RUT TIEN TAI QUAY') ||
+      descNorm.includes('CASH WITHDRAW') ||
+      descNorm.includes('ATM WITHDRAW') ||
+      hintContra.startsWith('1111')
+    ) {
+      const defaultDebit =
+        hintContra.startsWith('141') || hintContra.startsWith('3388') || hintContra.startsWith('1111')
+          ? hintContra
+          : '1111-VP';
       return finalize({
         matchType: 'CASH_WITHDRAW_1111',
-        matchLabel: 'Rút tiền gửi ngân hàng nhập quỹ tiền mặt (TK 1111)',
-        erpRecord: { id: 'cash-withdraw-1111', name: 'Rút tiền mặt về quỹ', code: '1111' },
-        suggestedDebit: hintContra.startsWith('1111') ? hintContra : '1111',
+        matchLabel: 'Rút tiền mặt — Chọn đúng TK Nợ: 1111-VP (nhập quỹ) | 141 (tạm ứng) | 3388 (trả mượn/chi hộ)',
+        erpRecord: { id: 'cash-withdraw-1111', name: 'Rút tiền mặt từ ngân hàng', code: defaultDebit },
+        suggestedDebit: defaultDebit,
         suggestedCredit: targetBankAccount,
-        matchScore: 95,
-        confidence: 'HIGH',
+        matchScore: 88,
+        confidence: 'MEDIUM',
+        isCashWithdrawReview: true,
       });
     }
 
@@ -1547,4 +1600,72 @@ export function downloadStatementTemplateCSV(bankAccount = '1121.ACB') {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+}
+
+/**
+ * Tính bảng cân đối TK 113 (Tiền đang chuyển — Luân chuyển nội bộ giữa các tài khoản ngân hàng của cùng pháp nhân).
+ * Khi nạp đủ sao kê cả 2 đầu chuyển đi & nhận về, tổng Nợ 113 phải bằng tổng Có 113 (chênh lệch = 0 đ).
+ */
+export function computeAccount113Reconciliation(allJournalEntries = [], selectedPendingRows = []) {
+  let postedDebit113 = 0;
+  let postedCredit113 = 0;
+  let postedDebitCount = 0;
+  let postedCreditCount = 0;
+
+  (Array.isArray(allJournalEntries) ? allJournalEntries : []).forEach((je) => {
+    if (!je || je.is_cancelled) return;
+    const st = String(je.doc_status || je.status || 'POSTED').toUpperCase();
+    if (st === 'VOIDED' || st === 'REVERSED' || st === 'CANCELLED') return;
+    const dr = String(je.debit_account || '').trim();
+    const cr = String(je.credit_account || '').trim();
+    const amt = Math.round(Number(je.amount || 0));
+    if (amt <= 0) return;
+    if (dr === '113' || dr.startsWith('113.')) {
+      postedDebit113 += amt;
+      postedDebitCount += 1;
+    }
+    if (cr === '113' || cr.startsWith('113.')) {
+      postedCredit113 += amt;
+      postedCreditCount += 1;
+    }
+  });
+
+  let pendingDebit113 = 0;
+  let pendingCredit113 = 0;
+  let pendingDebitCount = 0;
+  let pendingCreditCount = 0;
+
+  (Array.isArray(selectedPendingRows) ? selectedPendingRows : []).forEach((r) => {
+    if (!r || r.isDuplicate) return;
+    const dr = String(r.suggestedDebit || '').trim();
+    const cr = String(r.suggestedCredit || '').trim();
+    const amt = Math.round(Number(r.inflow > 0 ? r.inflow : r.outflow || 0));
+    if (amt <= 0) return;
+    if (dr === '113' || dr.startsWith('113.')) {
+      pendingDebit113 += amt;
+      pendingDebitCount += 1;
+    }
+    if (cr === '113' || cr.startsWith('113.')) {
+      pendingCredit113 += amt;
+      pendingCreditCount += 1;
+    }
+  });
+
+  const totalDebit113 = postedDebit113 + pendingDebit113;
+  const totalCredit113 = postedCredit113 + pendingCredit113;
+  const netDiff113 = totalDebit113 - totalCredit113;
+
+  return {
+    postedDebit113,
+    postedCredit113,
+    pendingDebit113,
+    pendingCredit113,
+    totalDebit113,
+    totalCredit113,
+    debitCount: postedDebitCount + pendingDebitCount,
+    creditCount: postedCreditCount + pendingCreditCount,
+    netDiff113,
+    isBalanced: Math.abs(netDiff113) <= 1,
+    hasActivity: totalDebit113 > 0 || totalCredit113 > 0,
+  };
 }
