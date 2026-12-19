@@ -46,6 +46,7 @@ export default function ExecutiveBriefTab() {
     openingBalances,
     partners = [],
     salesInvoices = [],
+    shiftLogs = [],
     tankLogs = [],
     systemConfig,
   } = useData();
@@ -377,7 +378,37 @@ export default function ExecutiveBriefTab() {
         if (d && (d < dateRange.fromDate || d > dateRange.toDate)) return false;
         return String(t.station_id || '') === String(st.id || '');
       });
-      const litersSold = periodTanks.reduce((s, t) => s + Number(t.egas_sold_liters || 0), 0);
+      const tankLitersSold = periodTanks.reduce((s, t) => s + Number(t.egas_sold_liters || 0), 0);
+
+      // Đối chiếu sản lượng thực tế trụ bơm M16 vs sản lượng đã xuất HĐĐT trong kỳ (phát hiện hóa đơn tồn đọng)
+      const periodM16Liters = (Array.isArray(shiftLogs) ? shiftLogs : [])
+        .filter((sh) => {
+          if (!sh) return false;
+          const d = normalizeDateStr(sh.shift_date || sh.date);
+          if (d < dateRange.fromDate || d > dateRange.toDate) return false;
+          const sCode = String(sh.station_code || '').trim().toUpperCase();
+          return sCode === code || String(sh.station_id || '') === String(st.id || '');
+        })
+        .reduce((sum, sh) => {
+          const rds = Array.isArray(sh.nozzle_readings) ? sh.nozzle_readings : [];
+          return (
+            sum +
+            rds
+              .filter((r) => !r.is_internal)
+              .reduce((rs, r) => rs + Number(r.sold_liters || 0), 0)
+          );
+        }, 0);
+
+      const periodInvoiceLiters = periodSalesInv.reduce((sum, inv) => {
+        const items = Array.isArray(inv.items) ? inv.items : [];
+        if (items.length > 0) {
+          return sum + items.reduce((is, it) => is + Number(it.quantity ?? it.qty ?? 0), 0);
+        }
+        return sum + Number(inv.total_liters ?? inv.quantity ?? 0);
+      }, 0);
+
+      const litersSold = periodInvoiceLiters > 0 ? periodInvoiceLiters : tankLitersSold;
+      const uninvoicedM16Gap = Number((periodM16Liters - periodInvoiceLiters).toFixed(1));
 
       return {
         id: st.id,
@@ -388,11 +419,13 @@ export default function ExecutiveBriefTab() {
         totalSalesWithVat: Math.max(0, revExVat + vatOut),
         invoiceCount: periodSalesInv.length,
         litersSold,
+        periodM16Liters: Number(periodM16Liters.toFixed(1)),
+        uninvoicedM16Gap,
         cashInAtStation,
         cashDepositedOut,
       };
     });
-  }, [stations, postedEntries, salesInvoices, tankLogs, dateRange]);
+  }, [stations, postedEntries, salesInvoices, shiftLogs, tankLogs, dateRange]);
 
   const stationTotals = useMemo(
     () =>
@@ -880,6 +913,24 @@ export default function ExecutiveBriefTab() {
               </tbody>
             </table>
           </div>
+          {stationRows.some((st) => st.periodM16Liters > 0 && st.uninvoicedM16Gap > 1) && (
+            <div className="rounded-xl bg-amber-50/80 border border-amber-200/70 px-4 py-2.5 text-xs text-amber-900 space-y-1">
+              <p className="font-semibold">
+                Lưu ý vận hành — Sản lượng trụ bơm M16 chưa xuất đủ HĐĐT trong kỳ:
+              </p>
+              {stationRows
+                .filter((st) => st.periodM16Liters > 0 && st.uninvoicedM16Gap > 1)
+                .map((st) => (
+                  <p key={`gap-${st.id}`} className="tabular-nums">
+                    • <b>{st.station_code}</b>: Thực bán M16{' '}
+                    <b>{formatLiters(st.periodM16Liters)} L</b> vs HĐĐT đã hạch toán{' '}
+                    <b>{formatLiters(st.litersSold)} L</b> → Đang tồn đọng{' '}
+                    <b className="text-rose-700">+{formatLiters(st.uninvoicedM16Gap)} L</b> chưa ra hóa đơn
+                    (tồn kho sổ sách 156 sẽ cao hơn tồn thực tế trong bồn đúng phần này).
+                  </p>
+                ))}
+            </div>
+          )}
         </div>
 
         {/* KHỐI 4: TOP CÔNG NỢ PHẢI THU (131) & PHẢI TRẢ / GIẢI NGÂN DƯ NCC (331) */}

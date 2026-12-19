@@ -8085,6 +8085,8 @@ export function DataProvider({ children }) {
 
   const {
     createShiftLog,
+    updateShiftLog: editShiftLog,
+    deleteShiftLog,
     confirmShiftBankDeposit,
     submitCashDeposit,
     confirmCashDeposit,
@@ -8584,6 +8586,8 @@ export function DataProvider({ children }) {
         createRequest,
         markRequestPrinted,
         createShiftLog,
+        editShiftLog,
+        deleteShiftLog,
         confirmShiftBankDeposit,
         submitCashDeposit,
         confirmCashDeposit,

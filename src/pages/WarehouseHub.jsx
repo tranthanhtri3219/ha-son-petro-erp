@@ -38,6 +38,7 @@ export default function WarehouseHub({ setActiveTab }) {
   const isAuthorized = ['DIRECTOR', 'ACCOUNTANT', 'STATION_MGR'].includes(roleCode);
 
   const [subTab, setSubTab] = useState('NXT'); // 'NXT' | 'PNK' | 'PXK' | 'STOCK_CARD'
+  const [nxtMode, setNxtMode] = useState('INVOICE'); // 'INVOICE' | 'M16' | 'COMPARE'
   const [periodMonth, setPeriodMonth] = useState('ALL'); // Mặc định 'ALL' (Cả năm) để mở ra thấy ngay hóa đơn mọi tháng
   const [stationFilter, setStationFilter] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
@@ -306,74 +307,97 @@ export default function WarehouseHub({ setActiveTab }) {
       });
     });
 
-    const outboundMoves = [];
-    if (activeShiftsInPeriod.length > 0) {
-      activeShiftsInPeriod.forEach((sh) => {
-        const readings = Array.isArray(sh.pumpReadings || sh.nozzle_readings || sh.readings)
-          ? sh.pumpReadings || sh.nozzle_readings || sh.readings
-          : [];
-        readings.forEach((pr) => {
-          if (pr.is_internal) return;
-          const fk = normalizeFuelKey(pr.item_code || pr.fuel_type || pr.fuel_code);
-          if (!fk || !STANDARD_FUELS[fk]) return;
-          const q = Math.max(
-            0,
-            Number(
-              pr.sold_liters ??
-                pr.total_liters ??
-                pr.volume_liters ??
-                Number(pr.closing_meter ?? pr.mech_close ?? 0) - Number(pr.opening_meter ?? pr.mech_open ?? 0)
-            )
-          );
-          if (q > 0) outboundMoves.push({ fuel_type: fk, qty: q, rev: Number(pr.revenue || pr.amount || 0) });
-        });
+    const invoiceOutboundMoves = [];
+    pxkRows.forEach((pxk) => {
+      pxk.line_items.forEach((it) => {
+        const fk = normalizeFuelKey(it.fuel_type || it.item_code);
+        if (!fk || !STANDARD_FUELS[fk] || Number(it.raw_qty || 0) <= 0) return;
+        invoiceOutboundMoves.push({ fuel_type: fk, qty: Number(it.raw_qty || 0), rev: Number(it.amount || 0) });
       });
-    } else {
-      pxkRows.forEach((pxk) => {
-        pxk.line_items.forEach((it) => {
-          const fk = normalizeFuelKey(it.fuel_type || it.item_code);
-          if (!fk || !STANDARD_FUELS[fk] || Number(it.raw_qty || 0) <= 0) return;
-          outboundMoves.push({ fuel_type: fk, qty: Number(it.raw_qty || 0), rev: Number(it.amount || 0) });
-        });
-      });
-    }
-
-    const rows = Object.keys(STANDARD_FUELS).map((code) => {
-      const openRows = invOpen.filter((i) => normalizeFuelKey(i.item_code || i.fuel_code) === code);
-      const openQty = openRows.reduce((s, i) => s + Number(i.opening_qty || 0), 0);
-      const openVal = openRows.reduce((s, i) => s + Number(i.opening_value || 0), 0);
-
-      const inList = inboundMoves.filter((m) => m.fuel_type === code);
-      const inQty = inList.reduce((s, m) => s + m.qty, 0);
-      const inVal = inList.reduce((s, m) => s + m.amount, 0);
-
-      const outList = outboundMoves.filter((m) => m.fuel_type === code);
-      const outQty = outList.reduce((s, m) => s + m.qty, 0);
-      const salesRev = outList.reduce((s, m) => s + m.rev, 0);
-
-      const availQty = openQty + inQty;
-      const availVal = openVal + inVal;
-      const bqgqCost = availQty > 0 && availVal > 0 ? availVal / availQty : 0;
-      const outCogs = bqgqCost > 0 ? Math.round(outQty * bqgqCost) : 0;
-      const closingQty = Number((availQty - outQty).toFixed(2));
-      const closingVal = bqgqCost > 0 ? Math.round(closingQty * bqgqCost) : 0;
-
-      return {
-        code,
-        name: STANDARD_FUELS[code]?.fuel_name || code,
-        openQty: Number(openQty.toFixed(2)),
-        openVal: Math.round(openVal),
-        inQty: Number(inQty.toFixed(2)),
-        inVal: Math.round(inVal),
-        outQty: Number(outQty.toFixed(2)),
-        salesRev: Math.round(salesRev),
-        bqgqCost: Math.round(bqgqCost),
-        outCogs,
-        closingQty,
-        closingVal,
-        missingCost: outQty > 0 && bqgqCost <= 0,
-      };
     });
+
+    const m16OutboundMoves = [];
+    activeShiftsInPeriod.forEach((sh) => {
+      const readings = Array.isArray(sh.pumpReadings || sh.nozzle_readings || sh.readings)
+        ? sh.pumpReadings || sh.nozzle_readings || sh.readings
+        : [];
+      readings.forEach((pr) => {
+        if (pr.is_internal) return;
+        const fk = normalizeFuelKey(pr.item_code || pr.fuel_type || pr.fuel_code);
+        if (!fk || !STANDARD_FUELS[fk]) return;
+        const q = Math.max(
+          0,
+          Number(
+            pr.sold_liters ??
+              pr.total_liters ??
+              pr.volume_liters ??
+              Number(pr.closing_meter ?? pr.mech_close ?? 0) - Number(pr.opening_meter ?? pr.mech_open ?? 0)
+          )
+        );
+        if (q > 0) m16OutboundMoves.push({ fuel_type: fk, qty: q, rev: Number(pr.revenue || pr.amount || 0) });
+      });
+    });
+
+    const rows = Object.keys(STANDARD_FUELS)
+      .map((code) => {
+        const openRows = invOpen.filter((i) => normalizeFuelKey(i.item_code || i.fuel_code) === code);
+        const openQty = openRows.reduce((s, i) => s + Number(i.opening_qty || 0), 0);
+        const openVal = openRows.reduce((s, i) => s + Number(i.opening_value || 0), 0);
+
+        const inList = inboundMoves.filter((m) => m.fuel_type === code);
+        const inQty = inList.reduce((s, m) => s + m.qty, 0);
+        const inVal = inList.reduce((s, m) => s + m.amount, 0);
+
+        const invOutList = invoiceOutboundMoves.filter((m) => m.fuel_type === code);
+        const invoiceOutQty = invOutList.reduce((s, m) => s + m.qty, 0);
+        const invoiceSalesRev = invOutList.reduce((s, m) => s + m.rev, 0);
+
+        const m16OutList = m16OutboundMoves.filter((m) => m.fuel_type === code);
+        const m16OutQty = m16OutList.reduce((s, m) => s + m.qty, 0);
+        const m16SalesRev = m16OutList.reduce((s, m) => s + m.rev, 0);
+
+        const outQty = nxtMode === 'M16' ? m16OutQty : invoiceOutQty;
+        const salesRev = nxtMode === 'M16' ? m16SalesRev : invoiceSalesRev;
+
+        const availQty = openQty + inQty;
+        const availVal = openVal + inVal;
+        const bqgqCost = availQty > 0 && availVal > 0 ? availVal / availQty : 0;
+        const outCogs = bqgqCost > 0 ? Math.round(outQty * bqgqCost) : 0;
+        const closingQty = Number((availQty - outQty).toFixed(2));
+        const closingVal = bqgqCost > 0 ? Math.round(closingQty * bqgqCost) : 0;
+        const bookClosingQty = Number((availQty - invoiceOutQty).toFixed(2));
+        const m16ClosingQty = Number((availQty - m16OutQty).toFixed(2));
+        const uninvoicedBacklogQty = Number((m16OutQty - invoiceOutQty).toFixed(2));
+
+        return {
+          code,
+          name: STANDARD_FUELS[code]?.fuel_name || code,
+          openQty: Number(openQty.toFixed(2)),
+          openVal: Math.round(openVal),
+          inQty: Number(inQty.toFixed(2)),
+          inVal: Math.round(inVal),
+          outQty: Number(outQty.toFixed(2)),
+          invoiceOutQty: Number(invoiceOutQty.toFixed(2)),
+          m16OutQty: Number(m16OutQty.toFixed(2)),
+          uninvoicedBacklogQty,
+          salesRev: Math.round(salesRev),
+          bqgqCost: Math.round(bqgqCost),
+          outCogs,
+          closingQty,
+          closingVal,
+          bookClosingQty,
+          m16ClosingQty,
+          missingCost: outQty > 0 && bqgqCost <= 0,
+        };
+      })
+      .filter(
+        (r) =>
+          r.code !== 'E5_RON92' ||
+          r.openQty !== 0 ||
+          r.inQty !== 0 ||
+          r.invoiceOutQty !== 0 ||
+          r.m16OutQty !== 0
+      );
 
     const totals = rows.reduce(
       (acc, r) => {
@@ -382,23 +406,38 @@ export default function WarehouseHub({ setActiveTab }) {
         acc.inQty += r.inQty;
         acc.inVal += r.inVal;
         acc.outQty += r.outQty;
+        acc.invoiceOutQty += r.invoiceOutQty;
+        acc.m16OutQty += r.m16OutQty;
+        acc.uninvoicedBacklogQty += r.uninvoicedBacklogQty;
         acc.outCogs += r.outCogs;
         acc.closingQty += r.closingQty;
         acc.closingVal += r.closingVal;
         return acc;
       },
-      { openQty: 0, openVal: 0, inQty: 0, inVal: 0, outQty: 0, outCogs: 0, closingQty: 0, closingVal: 0 }
+      {
+        openQty: 0,
+        openVal: 0,
+        inQty: 0,
+        inVal: 0,
+        outQty: 0,
+        invoiceOutQty: 0,
+        m16OutQty: 0,
+        uninvoicedBacklogQty: 0,
+        outCogs: 0,
+        closingQty: 0,
+        closingVal: 0,
+      }
     );
 
     const outboundSource =
-      activeShiftsInPeriod.length > 0
-        ? 'Chốt ca M16'
-        : outboundMoves.length > 0
-          ? 'Hóa đơn bán ra (HĐĐT)'
-          : 'Chưa phát sinh xuất';
+      nxtMode === 'M16'
+        ? 'Thực tế Trụ bơm (M16)'
+        : nxtMode === 'COMPARE'
+          ? 'Đối soát M16 ↔ HĐĐT'
+          : 'Sổ sách Hóa đơn (HĐĐT)';
 
-    return { rows, totals, outboundSource };
-  }, [openingBalances, pnkRows, pxkRows, activeShiftsInPeriod]);
+    return { rows, totals, outboundSource, hasM16Data: m16OutboundMoves.length > 0 };
+  }, [openingBalances, pnkRows, pxkRows, activeShiftsInPeriod, nxtMode]);
 
   // 4. Thẻ kho chi tiết (S10-DN) cho 1 mặt hàng đang chọn
   const stockCardRows = useMemo(() => {
@@ -633,7 +672,9 @@ export default function WarehouseHub({ setActiveTab }) {
             <i className="ph ph-package" />
           </div>
           <div className="min-w-0">
-            <div className="text-xs text-slate-500">Tồn kho cuối sổ sách</div>
+            <div className="text-xs text-slate-500">
+              {nxtMode === 'M16' ? 'Tồn thực tế bồn (M16)' : 'Tồn kho cuối sổ sách (HĐĐT)'}
+            </div>
             <div className={`text-xl font-bold tabular-nums ${nxtSummary.totals.closingQty < 0 ? 'text-rose-600' : 'text-slate-800'}`}>
               {formatLiters(nxtSummary.totals.closingQty)} L
             </div>
@@ -728,15 +769,123 @@ export default function WarehouseHub({ setActiveTab }) {
       {/* TAB 1: TỒN KHO NXT (1561) */}
       {subTab === 'NXT' && (
         <div className="space-y-5">
-          <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-5">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-sm font-bold text-slate-800">
-                Bảng Tổng Hợp Nhập – Xuất – Tồn Xăng Dầu (TK 1561)
-              </h2>
-              <span className="text-xs text-slate-500">
-                Kỳ: <strong className="text-slate-700">{periodMonth === 'ALL' ? 'Cả năm' : periodMonth}</strong>
-              </span>
+          <div className="bg-white rounded-2xl shadow-[0_2px_12px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-800">
+                  {nxtMode === 'M16'
+                    ? 'Bảng Nhập – Xuất – Tồn Thực Tế Trụ Bơm (M16 • Đặt hàng xe bồn)'
+                    : nxtMode === 'COMPARE'
+                      ? 'Đối Soát Sản Lượng Xuất M16 (Thực tế) ↔ HĐĐT (Sổ sách) & Hóa Đơn Tồn Đọng'
+                      : 'Bảng Tổng Hợp Nhập – Xuất – Tồn Sổ Sách (TK 1561 • Theo Hóa đơn Mua – Bán)'}
+                </h2>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="bg-slate-100/80 p-1 rounded-xl inline-flex flex-wrap gap-1">
+                  {[
+                    { id: 'INVOICE', label: 'NXT Sổ sách (HĐĐT)' },
+                    { id: 'M16', label: 'NXT Thực tế (M16)' },
+                    { id: 'COMPARE', label: 'Đối soát HĐ tồn đọng' },
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setNxtMode(m.id)}
+                      className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                        nxtMode === m.id
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-xs text-slate-500">
+                  Kỳ: <strong className="text-slate-700">{periodMonth === 'ALL' ? 'Cả năm' : periodMonth}</strong>
+                </span>
+              </div>
             </div>
+
+            {nxtSummary.hasM16Data && Math.abs(nxtSummary.totals.uninvoicedBacklogQty) > 1 && (
+              <div className="rounded-xl bg-amber-50/80 border border-amber-200/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="text-amber-900">
+                  <strong>Đối soát nhanh M16 ↔ HĐĐT:</strong>{' '}
+                  Trụ bơm M16 đã xuất <b className="tabular-nums">{formatLiters(nxtSummary.totals.m16OutQty)} L</b> vs HĐĐT đã hạch toán{' '}
+                  <b className="tabular-nums">{formatLiters(nxtSummary.totals.invoiceOutQty)} L</b> → Chênh lệch:{' '}
+                  <b className="tabular-nums text-rose-700">
+                    {nxtSummary.totals.uninvoicedBacklogQty > 0 ? '+' : ''}
+                    {formatLiters(nxtSummary.totals.uninvoicedBacklogQty)} L
+                  </b>
+                  {nxtSummary.totals.uninvoicedBacklogQty > 0
+                    ? ' (sản lượng thực bán chưa xuất đủ HĐĐT / hóa đơn tồn đọng).'
+                    : ' (HĐĐT nhiều hơn M16 — kiểm tra các tháng chưa nhập ca M16).'}
+                </div>
+                {nxtMode !== 'COMPARE' && (
+                  <button
+                    type="button"
+                    onClick={() => setNxtMode('COMPARE')}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 cursor-pointer"
+                  >
+                    Xem bảng đối soát
+                  </button>
+                )}
+              </div>
+            )}
+
+            {nxtMode === 'COMPARE' ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-slate-400 text-xs font-medium border-b border-slate-100">
+                      <th className="text-left pb-3">Mặt hàng</th>
+                      <th className="text-right pb-3 tabular-nums">Xuất thực tế M16 (L)</th>
+                      <th className="text-right pb-3 tabular-nums">Đã xuất HĐĐT (L)</th>
+                      <th className="text-right pb-3 tabular-nums">HĐ tồn đọng (M16 − HĐĐT)</th>
+                      <th className="text-right pb-3 tabular-nums">Tồn Sổ sách (HĐĐT)</th>
+                      <th className="text-right pb-3 tabular-nums">Tồn Thực tế (M16)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {nxtSummary.rows.map((r) => (
+                      <tr key={r.code} className="hover:bg-slate-50/70">
+                        <td className="py-3.5 pr-3">
+                          <div className="font-semibold text-slate-800">{r.name}</div>
+                          <div className="text-[11px] font-mono text-slate-400">{r.code}</div>
+                        </td>
+                        <td className="py-3.5 px-2 text-right tabular-nums font-semibold text-slate-800">
+                          {formatLiters(r.m16OutQty)} L
+                        </td>
+                        <td className="py-3.5 px-2 text-right tabular-nums text-slate-700">
+                          {formatLiters(r.invoiceOutQty)} L
+                        </td>
+                        <td className="py-3.5 px-2 text-right tabular-nums font-bold">
+                          <span
+                            className={
+                              r.uninvoicedBacklogQty > 1
+                                ? 'text-rose-600'
+                                : r.uninvoicedBacklogQty < -1
+                                  ? 'text-amber-700'
+                                  : 'text-emerald-700'
+                            }
+                          >
+                            {r.uninvoicedBacklogQty > 0 ? '+' : ''}
+                            {formatLiters(r.uninvoicedBacklogQty)} L
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-2 text-right tabular-nums text-slate-700">
+                          {formatLiters(r.bookClosingQty)} L
+                        </td>
+                        <td className="py-3.5 pl-2 text-right tabular-nums font-bold text-slate-900">
+                          {formatLiters(r.m16ClosingQty)} L
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
@@ -745,8 +894,12 @@ export default function WarehouseHub({ setActiveTab }) {
                     <th className="text-right pb-3 tabular-nums">Đơn giá BQGQ</th>
                     <th className="text-right pb-3 tabular-nums">Tồn đầu kỳ</th>
                     <th className="text-right pb-3 tabular-nums">Nhập trong kỳ</th>
-                    <th className="text-right pb-3 tabular-nums">Xuất bán</th>
-                    <th className="text-right pb-3 tabular-nums">Tồn cuối sổ sách</th>
+                    <th className="text-right pb-3 tabular-nums">
+                      {nxtMode === 'M16' ? 'Xuất trụ bơm (M16)' : 'Xuất bán (HĐĐT)'}
+                    </th>
+                    <th className="text-right pb-3 tabular-nums">
+                      {nxtMode === 'M16' ? 'Tồn thực tế (M16)' : 'Tồn cuối sổ sách'}
+                    </th>
                     <th className="text-right pb-3">Thẻ kho</th>
                   </tr>
                 </thead>
@@ -805,6 +958,7 @@ export default function WarehouseHub({ setActiveTab }) {
                 </tbody>
               </table>
             </div>
+            )}
           </div>
 
           {Array.isArray(lubeInventory) && lubeInventory.length > 0 && (

@@ -16,7 +16,7 @@ import { evaluateRequestAction } from '../utils/securityGuards.js';
 import { validateStockAndTankNonNegative } from '../utils/tt99ComplianceEngine.js';
 import { getTodayVN, toVNDateString } from '../utils/vnDate.js';
 import { sameStationId, mapCanonicalFuelType } from './stationInfrastructureService.js';
-import { fetchShiftLogs, submitShiftM16Remote } from './shiftService.js';
+import { fetchShiftLogs, submitShiftM16Remote, updateShiftM16Remote, deleteShiftM16Remote } from './shiftService.js';
 import { fetchTankOperations, recordTankLossRemote, recordTankDeliveryRemote } from './tankOperationsService.js';
 import {
   ATTACHMENT_FOLDERS,
@@ -1846,8 +1846,76 @@ export const createStationOperationsActions = ({
     return { success: true, data: logRecord };
   };
 
+  const updateShiftLog = async (shiftId, payload = {}) => {
+    const ctx = getContextState();
+    const { currentRetailPrices } = ctx;
+    if (!shiftId) {
+      return { error: true, blocked: true, message: 'Thiếu ID ca chốt M16 cần cập nhật.' };
+    }
+    if (isSupabaseMode()) {
+      const computedLocal = computeShiftMetrics(
+        {
+          ...payload,
+          nozzle_readings: (payload.nozzle_readings || []).map((nz) => ({
+            ...nz,
+            locked_unit_price: nz.locked_unit_price || nz.unit_price || currentRetailPrices?.[nz.fuel_type] || 0,
+            calibration_return_liters: Number(nz.calibration_return_liters || 0),
+          })),
+        },
+        currentRetailPrices
+      );
+      try {
+        const res = await updateShiftM16Remote({
+          shiftId,
+          payload: {
+            ...computedLocal,
+            cash_collected: computedLocal.cash_sales_amount ?? computedLocal.cash_collected ?? payload.cash_collected ?? 0,
+            qr_collected: computedLocal.customer_bank_transfer ?? payload.qr_collected ?? 0,
+            pos_collected: computedLocal.pos_card_collected ?? payload.pos_collected ?? 0,
+            edit_reason: payload.edit_reason || 'Sửa số liệu ca chốt M16',
+          },
+        });
+        await Promise.all([
+          typeof refreshStationOperations === 'function' ? refreshStationOperations({ silent: true }) : Promise.resolve(),
+          typeof refreshStationInfrastructure === 'function' ? refreshStationInfrastructure({ silent: true }) : Promise.resolve(),
+        ]);
+        return { success: true, data: res?.data || { shift_id: shiftId } };
+      } catch (err) {
+        return { error: true, blocked: true, message: err?.message || 'Không thể sửa ca chốt M16.' };
+      }
+    }
+    setShiftLogs((prev) =>
+      (Array.isArray(prev) ? prev : []).map((s) =>
+        String(s.id) === String(shiftId) ? { ...s, ...payload } : s
+      )
+    );
+    return { success: true };
+  };
+
+  const deleteShiftLog = async (shiftId, reason = '') => {
+    if (!shiftId) {
+      return { error: true, blocked: true, message: 'Thiếu ID ca chốt M16 cần xóa.' };
+    }
+    if (isSupabaseMode()) {
+      try {
+        const res = await deleteShiftM16Remote({ shiftId, reason });
+        await Promise.all([
+          typeof refreshStationOperations === 'function' ? refreshStationOperations({ silent: true }) : Promise.resolve(),
+          typeof refreshStationInfrastructure === 'function' ? refreshStationInfrastructure({ silent: true }) : Promise.resolve(),
+        ]);
+        return { success: true, data: res?.data || {} };
+      } catch (err) {
+        return { error: true, blocked: true, message: err?.message || 'Không thể xóa ca chốt M16.' };
+      }
+    }
+    setShiftLogs((prev) => (Array.isArray(prev) ? prev : []).filter((s) => String(s.id) !== String(shiftId)));
+    return { success: true };
+  };
+
   return {
     createShiftLog,
+    updateShiftLog,
+    deleteShiftLog,
     confirmShiftBankDeposit,
     submitCashDeposit,
     confirmCashDeposit,

@@ -6,6 +6,7 @@ import DocStatusBadge from '../components/DocStatusBadge';
 import DocumentUnlockModal from '../components/DocumentUnlockModal';
 import PrivateAttachmentPreview from '../components/PrivateAttachmentPreview';
 import MobileShiftWizard from '../components/mobile/MobileShiftWizard';
+import ShiftDailyExecutivePrintModal from '../components/ShiftDailyExecutivePrintModal';
 import CurrencyInput from '../components/CurrencyInput';
 import { computeFuelVolumeMetrics, calculateDispenserLiters, calculateNetSoldLiters, calculateTankDeductLiters } from '../utils/fuelVolumeFormula';
 import { downloadEgasTemplate } from '../utils/excelTemplateGenerator';
@@ -28,7 +29,7 @@ import {
 const SHIFT_LABELS = {
   CA_SANG: 'Ca Sáng (06:00 - 14:00)',
   CA_CHIEU: 'Ca Chiều (14:00 - 22:00)',
-  CA_NGAY: 'Chốt Ca Nguyên Ngày (00:00)',
+  CA_NGAY: 'Chốt Ca Ngày (15:00 hằng ngày)',
   CHOT_DOI_GIA_15H: 'Chốt Cắt Ca Đổi Giá (15:00)',
 };
 
@@ -57,10 +58,15 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
     getStationRetailPrice,
     getRetailPriceAt,
     createShiftLog,
+    editShiftLog,
+    deleteShiftLog,
     confirmShiftBankDeposit,
     submitCashDeposit,
     confirmCashDeposit,
     cashDeposits = [],
+    purchaseInvoices = [],
+    tankDeliveries = [],
+    itemsCatalog = [],
     loadMoreShifts,
     unlockDocument,
     lockDocument,
@@ -79,7 +85,10 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
   const [stationFilter, setStationFilter] = useState('ALL');
   const [shiftFilter, setShiftFilter] = useState('ALL');
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [editingShiftId, setEditingShiftId] = useState(null);
+  const [deletingShiftId, setDeletingShiftId] = useState(null);
   const [selectedShiftDetail, setSelectedShiftDetail] = useState(null);
+  const [executivePrintShift, setExecutivePrintShift] = useState(null);
   const [reportFile, setReportFile] = useState(null);
   const [unlockingDoc, setUnlockingDoc] = useState(null);
 
@@ -622,6 +631,7 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
       isSupabase: isSupabaseMode(),
       localFallbackTemplate: DEFAULT_NOZZLE_TEMPLATE,
     });
+    setEditingShiftId(null);
     setNozzleRows(builtRows);
     setForm((prev) => ({
       ...prev,
@@ -629,6 +639,84 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
       opening_cash_balance: lastShiftOfStation ? Number(lastShiftOfStation.cash_handed_over || 0) : prev.opening_cash_balance,
     }));
     setShowCreateModal(true);
+  };
+
+  const handleOpenEditShift = (shift) => {
+    if (!shift) return;
+    setEditingShiftId(shift.id);
+    setForm({
+      station_id: shift.station_id || '',
+      seller_name: shift.seller_name || shift.manager_name || userProfile?.full_name || '',
+      shift_date: String(shift.shift_date || shift.date || getTodayVN()).slice(0, 10),
+      shift_type: shift.shift_type || 'CA_NGAY',
+      is_price_change_shift: Boolean(shift.is_price_change_shift),
+      opening_cash_balance: Number(shift.opening_cash_balance || 0),
+      cash_collected: shift.cash_collected ?? '',
+      qr_transfer_collected: shift.qr_collected ?? shift.customer_bank_transfer ?? '',
+      customer_bank_transfer: shift.qr_collected ?? shift.customer_bank_transfer ?? '',
+      pos_card_collected: shift.pos_collected ?? shift.pos_card_collected ?? '',
+      b2b_credit_sales: shift.credit_sales_amount ?? '',
+      discrepancy_reason: shift.discrepancy_reason || '',
+      pump_calibration_amount: Number(shift.pump_calibration_amount || 0),
+      shift_expense_amount: Number(shift.shift_expense_amount || 0),
+      debt_collected_amount: Number(shift.debt_collected_amount || 0),
+      bank_deposited: shift.bank_deposited ?? '',
+      deposit_receipt_img: '',
+      mech_meter_img: '',
+      note: shift.note || '',
+    });
+    setNozzleRows(
+      Array.isArray(shift.nozzle_readings) && shift.nozzle_readings.length > 0
+        ? shift.nozzle_readings.map((nz) => ({ ...nz }))
+        : buildShiftNozzlesForStation({
+            stationId: shift.station_id,
+            pumpNozzles,
+            tanks: tankBaremTables,
+            shiftLogs,
+            getRetailPriceAt,
+            currentRetailPrices,
+            isSupabase: isSupabaseMode(),
+            localFallbackTemplate: DEFAULT_NOZZLE_TEMPLATE,
+          })
+    );
+    setLubeRows(
+      Array.isArray(shift.lube_sales) && shift.lube_sales.length > 0
+        ? shift.lube_sales.map((l, idx) => ({ ...l, id: l.id || idx + 1 }))
+        : [
+            { id: 1, lube_name: 'Dầu nhớt Castrol Power 1 (Lon 1L)', quantity: 0, unit_price: 102540 },
+            { id: 2, lube_name: 'Nhớt N68 (Lít)', quantity: 0, unit_price: 56000 },
+          ]
+    );
+    setCreditRows(
+      Array.isArray(shift.shift_credit_items) && shift.shift_credit_items.length > 0
+        ? shift.shift_credit_items.map((c) => ({ ...c }))
+        : [{ customer_id: '', vehicle_plate: '', fuel_type: 'RON95_III', volume_liters: 0, amount: 0 }]
+    );
+    setShowCreateModal(true);
+  };
+
+  const handleDeleteShift = async (shift) => {
+    if (!shift || deletingShiftId) return;
+    const reason = window.prompt(
+      `Nhập lý do XÓA ca chốt ${shift.shift_code || ''} (${shift.station_code} ngày ${shift.shift_date})?\nLưu ý: Hệ thống sẽ tự hoàn trả lít đã trừ về tồn bồn và lưu nhật ký kiểm toán.`,
+      'Nhập sai số liệu giao ca M16'
+    );
+    if (reason === null) return;
+    setDeletingShiftId(shift.id);
+    setErrorBanner('');
+    try {
+      const res = await deleteShiftLog(shift.id, reason);
+      if (res?.error || res?.blocked) {
+        setErrorBanner(String(res.message || 'Không thể xóa ca chốt M16.'));
+        return;
+      }
+      setConfirmSuccessBanner(
+        `Đã xóa ca ${shift.shift_code || ''} (${shift.station_code} ngày ${shift.shift_date}) và hoàn trả tồn bồn thành công.`
+      );
+      setTimeout(() => setConfirmSuccessBanner(''), 5500);
+    } finally {
+      setDeletingShiftId(null);
+    }
   };
 
   const handleUpdateNozzleRow = (idx, field, val) => {
@@ -690,42 +778,49 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
       ...cleanFormPayload
     } = form;
 
-    const created = await createShiftLog(
-      {
-        ...cleanFormPayload,
-        station_id: userProfile.station_id || form.station_id,
-        shift_time_label: form.is_price_change_shift
-          ? `Giờ chốt ca: 15h00 ngày ${form.shift_date} (Đổi giá)`
-          : `Giờ chốt ca: 00h00 ngày ${form.shift_date}`,
-        fuel_revenue: liveShiftCalc.fuelRevenue,
-        lube_revenue: liveShiftCalc.lubeRevenue,
-        egas_revenue: liveShiftCalc.totalGrossRevenue,
-        credit_sales_amount: liveShiftCalc.totalCreditInShift,
-        cash_handed_over: Math.max(0, liveShiftCalc.closingRetainedCash),
-        cash_collected: liveShiftCalc.cashCollected,
-        qr_transfer_collected: liveShiftCalc.qrCollected,
-        pos_card_collected: liveShiftCalc.posCollected,
-        b2b_credit_sales: liveShiftCalc.b2bCredit,
-        total_4_channels: liveShiftCalc.total4Channels,
-        balance_diff: liveShiftCalc.balanceDiff,
-        discrepancy_reason: form.discrepancy_reason || '',
-        nozzle_readings: liveShiftCalc.computedNozzles,
-        lube_sales: liveShiftCalc.computedLubes,
-        shift_credit_items: enrichedCreditItems,
-        deposit_receipt_file: pendingDepositReceiptFile,
-        mech_meter_file: pendingMechMeterFile,
-      },
-      reportFile
-    );
-    if (created?.blocked || created?.error) {
-      setErrorBanner(String(created.message || 'Chặn xuất kho vượt tồn bồn.').replace(/!+$/g, '.'));
+    const shiftPayload = {
+      ...cleanFormPayload,
+      station_id: userProfile.station_id || form.station_id,
+      shift_time_label: form.is_price_change_shift
+        ? `Giờ chốt ca: 15h00 ngày ${form.shift_date} (Đổi giá)`
+        : `Giờ chốt ca: 15h00 ngày ${form.shift_date}`,
+      fuel_revenue: liveShiftCalc.fuelRevenue,
+      lube_revenue: liveShiftCalc.lubeRevenue,
+      egas_revenue: liveShiftCalc.totalGrossRevenue,
+      credit_sales_amount: liveShiftCalc.totalCreditInShift,
+      cash_handed_over: Math.max(0, liveShiftCalc.closingRetainedCash),
+      cash_collected: liveShiftCalc.cashCollected,
+      qr_transfer_collected: liveShiftCalc.qrCollected,
+      pos_card_collected: liveShiftCalc.posCollected,
+      b2b_credit_sales: liveShiftCalc.b2bCredit,
+      total_4_channels: liveShiftCalc.total4Channels,
+      balance_diff: liveShiftCalc.balanceDiff,
+      discrepancy_reason: form.discrepancy_reason || '',
+      nozzle_readings: liveShiftCalc.computedNozzles,
+      lube_sales: liveShiftCalc.computedLubes,
+      shift_credit_items: enrichedCreditItems,
+      deposit_receipt_file: pendingDepositReceiptFile,
+      mech_meter_file: pendingMechMeterFile,
+    };
+
+    const saved = editingShiftId
+      ? await editShiftLog(editingShiftId, shiftPayload)
+      : await createShiftLog(shiftPayload, reportFile);
+
+    if (saved?.blocked || saved?.error) {
+      setErrorBanner(String(saved.message || 'Không thể lưu ca chốt M16.').replace(/!+$/g, '.'));
       return;
     }
 
     setErrorBanner('');
     clearPendingShiftPhotos();
     setShowCreateModal(false);
+    setEditingShiftId(null);
     setReportFile(null);
+    if (editingShiftId) {
+      setConfirmSuccessBanner('Đã cập nhật số liệu ca chốt M16 và tự đồng bộ lại tồn bồn trên Supabase.');
+      setTimeout(() => setConfirmSuccessBanner(''), 5000);
+    }
   };
 
   // Nén ảnh hiện trường < 100KB trong RAM (không lưu Base64 hay blob: vào form payload)
@@ -1593,7 +1688,14 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                               {shift.station_code}
                             </Badge>
                             <span className="text-[13px] font-semibold text-[var(--ink)]">{shift.station_name}</span>
-                            <DocStatusBadge status={shift.doc_status} />
+                            {shift.voucher_id ? (
+                              <DocStatusBadge status="POSTED" />
+                            ) : (
+                              <Badge tone="teal" variant="soft">
+                                <i className="ph ph-check-circle"></i>
+                                <span>Đã ghi nhận (Vận hành M16)</span>
+                              </Badge>
+                            )}
                             {isPeriodLocked && isPeriodLocked(shift.shift_date) && (
                               <Badge tone="neutral" variant="outline">
                                 <i className="ph ph-lock"></i>
@@ -1693,60 +1795,48 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                             type="button"
                             variant="secondary"
                             size="sm"
+                            onClick={() => setExecutivePrintShift(shift)}
+                            className="!border-slate-300 !text-slate-800"
+                          >
+                            <i className="ph ph-file-pdf"></i>
+                            <span>In Báo cáo Sếp (A4)</span>
+                          </Button>
+
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
                             onClick={() => setSelectedShiftDetail(shift)}
                           >
                             <i className="ph ph-printer"></i>
-                            <span>Xem & In giao ca</span>
+                            <span>Xem phiếu ca</span>
                           </Button>
 
-                          {/* Cơ chế Khóa trạng thái chứng từ */}
-                          {shift.doc_status === 'POSTED' ? (
-                            ['ACCOUNTANT', 'DIRECTOR'].includes(userProfile?.role_code) ? (
+                          {['ACCOUNTANT', 'DIRECTOR'].includes(userProfile?.role_code) && !shift.voucher_id && (
+                            <>
                               <Button
                                 type="button"
                                 variant="secondary"
                                 size="sm"
-                                onClick={() =>
-                                  setUnlockingDoc({
-                                    collection: 'shifts',
-                                    id: shift.id,
-                                    code: `CA-${shift.station_code}-${shift.id}`,
-                                    title: `${shift.station_name} • ${shift.shift_date} (${shift.seller_name || shift.manager_name})`,
-                                    amount: shift.total_cash_and_bank || shift.bank_deposited || shift.egas_revenue,
-                                  })
-                                }
-                                title="Mở khóa ca bán hàng về trạng thái Bản Nháp để hiệu chỉnh"
-                                className="!border-[var(--fuel)]/40 !text-[var(--fuel)]"
+                                onClick={() => handleOpenEditShift(shift)}
+                                title="Sửa lại số liệu ca chốt M16 nhập sai (tự điều chỉnh tồn bồn)"
                               >
-                                <i className="ph ph-lock-open"></i>
-                                <span>Mở khóa sửa</span>
+                                <i className="ph ph-pencil-simple"></i>
+                                <span>Sửa ca</span>
                               </Button>
-                            ) : (
-                              <Badge
-                                tone="neutral"
-                                variant="outline"
-                                title="Ca bán hàng đã khóa sổ. Liên hệ Kế toán trưởng để mở khóa sửa nếu có sai lệch số liệu."
-                              >
-                                <i className="ph ph-lock-simple"></i>
-                                <span>Khóa sửa</span>
-                              </Badge>
-                            )
-                          ) : (
-                            ['ACCOUNTANT', 'DIRECTOR'].includes(userProfile?.role_code) && (
                               <Button
                                 type="button"
                                 variant="secondary"
                                 size="sm"
-                                onClick={() => {
-                                  lockDocument('shifts', shift.id);
-                                }}
-                                title="Khóa sổ ca bán hàng này sau khi đã hoàn tất hiệu chỉnh"
-                                className="!border-[var(--teal)] !text-[var(--teal)]"
+                                disabled={deletingShiftId === shift.id}
+                                onClick={() => handleDeleteShift(shift)}
+                                title="Xóa ca chốt M16 nhập sai và hoàn trả tồn bồn"
+                                className="!border-rose-200 !text-rose-700 hover:!bg-rose-50"
                               >
-                                <i className="ph ph-lock-simple"></i>
-                                <span>Khóa sổ lại</span>
+                                <i className="ph ph-trash"></i>
+                                <span>{deletingShiftId === shift.id ? 'Đang xóa...' : 'Xóa ca'}</span>
                               </Button>
-                            )
+                            </>
                           )}
                         </div>
                       </div>
@@ -2500,7 +2590,9 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
             <div className="px-5 py-4 bg-[var(--surface)] border-b border-[var(--line)] flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-[16px] font-semibold text-[var(--ink)]">
-                  Lập bảng giao ca chi tiết vòi bơm & quyết toán quỹ tiền mặt (Mẫu CH 86 Tô Ký & CX Thiên An 22)
+                  {editingShiftId
+                    ? 'Sửa bảng giao ca M16 (Tự động điều chỉnh chênh lệch tồn bồn)'
+                    : 'Lập bảng giao ca chi tiết vòi bơm & quyết toán quỹ tiền mặt (Chốt ca 15:00)'}
                 </h3>
                 <p className="text-xs text-[var(--ink-2)] mt-0.5">
                   Số đầu ca được kế thừa từ số cuối ca trước. Sau khi bấm lưu, sản lượng xuất và công nợ sẽ đồng bộ sang Sổ Đo Bồn và Sổ Công Nợ.
@@ -2596,7 +2688,7 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                     <option value="NORMAL">Ca Thường (NORMAL)</option>
                     <option value="CUTOVER_PRE_15H">Ca Cắt Trước 15h T5 — Giá Cũ (CUTOVER_PRE_15H)</option>
                     <option value="CUTOVER_POST_15H">Ca Sau 15h T5 — Giá Mới (CUTOVER_POST_15H)</option>
-                    <option value="CA_NGAY">Chốt Ca Nguyên Ngày (00h00)</option>
+                    <option value="CA_NGAY">Chốt Ca Ngày (15h00 hằng ngày)</option>
                     <option value="CHOT_DOI_GIA_15H">Chốt Cắt Ca Đổi Giá (15h00)</option>
                     {(systemConfig?.workSchedule?.shifts || []).map((sh) => (
                       <option key={sh.id} value={sh.id}>
@@ -3697,6 +3789,20 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal In A4 Báo Cáo Chốt Ca Bán Hàng Hằng Ngày gửi Sếp */}
+      {executivePrintShift && (
+        <ShiftDailyExecutivePrintModal
+          shift={executivePrintShift}
+          cashDeposits={cashDeposits}
+          shiftLogs={shiftLogs}
+          purchaseInvoices={purchaseInvoices}
+          tankDeliveries={tankDeliveries}
+          openingBalances={openingBalances}
+          itemsCatalog={itemsCatalog}
+          onClose={() => setExecutivePrintShift(null)}
+        />
       )}
 
       {/* Modal Mở khóa sửa chứng từ */}

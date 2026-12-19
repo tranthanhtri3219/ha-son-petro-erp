@@ -83,10 +83,11 @@ export default function GdtBatchAutoPostModal({
     }
   }, [defaultStationId, stations]);
 
-  // Kiểm tra kỳ hiện tại đã có Chốt ca M16 chưa (chống trùng doanh thu bán lẻ)
+  // Chỉ cảnh báo trùng doanh thu bán lẻ nếu trong kỳ có ca M16 THỰC SỰ đã ghi sổ doanh thu (voucher_id != null)
   const hasM16InPeriod = useMemo(() => {
     if (isInbound) return false;
     return (Array.isArray(shiftLogs) ? shiftLogs : []).some((s) => {
+      if (!s || (!s.voucher_id && !s.ledger_posted_at)) return false;
       const d = String(s?.shift_date || s?.date || '').slice(0, 10);
       return d && (!periodFrom || d >= periodFrom) && (!periodTo || d <= periodTo);
     });

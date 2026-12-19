@@ -228,21 +228,19 @@ export function computeMonthlyCOGSUnified({
   const shifts = Array.isArray(shiftLogs) ? shiftLogs : [];
   const monthShifts = shifts.filter((s) => (s.date || s.shift_date || '').startsWith(validMonthKey));
 
-  // Với các tháng quá khứ CHƯA có Chốt ca M16 (monthShifts.length === 0): tổng hợp sản lượng xuất bán từ sales_invoices.items
+  // Tổng hợp sản lượng xuất bán từ Hóa đơn bán ra (HĐĐT / sales_invoices) để khớp 100% Doanh thu 5111
   const invoiceOutboundMovements = [];
-  if (monthShifts.length === 0) {
-    (Array.isArray(salesInvoices) ? salesInvoices : []).forEach((si) => {
-      if (!si) return;
-      const st = String(si.status || '').toUpperCase();
-      if (st === 'REVERSED' || st === 'VOIDED' || st === 'DRAFT') return;
-      if (!(si.invoice_date || si.created_at || '').startsWith(validMonthKey)) return;
-      extractFuelMovementsFromInvoice(si, itemsCatalog).forEach((mv) => {
-        invoiceOutboundMovements.push(mv);
-      });
+  (Array.isArray(salesInvoices) ? salesInvoices : []).forEach((si) => {
+    if (!si) return;
+    const st = String(si.status || '').toUpperCase();
+    if (st === 'REVERSED' || st === 'VOIDED' || st === 'DRAFT') return;
+    if (!(si.invoice_date || si.created_at || '').startsWith(validMonthKey)) return;
+    extractFuelMovementsFromInvoice(si, itemsCatalog).forEach((mv) => {
+      invoiceOutboundMovements.push(mv);
     });
-  }
+  });
   const outboundSource =
-    monthShifts.length > 0 ? 'SHIFT_M16' : invoiceOutboundMovements.length > 0 ? 'SALES_INVOICES' : 'NONE';
+    invoiceOutboundMovements.length > 0 ? 'SALES_INVOICES' : monthShifts.length > 0 ? 'SHIFT_M16' : 'NONE';
   const mSupply = Array.isArray(internalSupplyLogs)
     ? internalSupplyLogs.filter((s) => (s.log_date || '').startsWith(validMonthKey))
     : [];
@@ -312,8 +310,11 @@ export function computeMonthlyCOGSUnified({
     const totalQty = openQty + inQty;
     const totalVal = openVal + inVal;
 
-    // Đọc thống nhất 1 nguồn sản lượng vòi bơm (pumpReadings || nozzle_readings || readings)
-    let soldQty = 0;
+    // Nguyên tắc phù hợp TT99/2025 & NĐ 70/2025:
+    // - Ưu tiên số 1: Sản lượng xuất bán từ Hóa đơn bán ra (HĐĐT / sales_invoices) để khớp 100% Doanh thu 5111.
+    // - Fallback sang sản lượng vòi bơm Chốt ca M16 khi tháng chưa hạch toán hóa đơn bán ra (hoặc được yêu cầu rõ).
+    // - Sản lượng cấp phát nội bộ (is_internal) luôn lấy từ M16 + nhật ký CPNB.
+    let m16SoldQty = 0;
     let internalReadingQty = 0;
     monthShifts.forEach((sh) => {
       const readings = Array.isArray(sh.pumpReadings || sh.nozzle_readings || sh.readings)
@@ -335,19 +336,22 @@ export function computeMonthlyCOGSUnified({
         if (pr.is_internal) {
           internalReadingQty += rawQty;
         } else {
-          soldQty += rawQty;
+          m16SoldQty += rawQty;
         }
       });
     });
 
-    if (monthShifts.length === 0 && invoiceOutboundMovements.length > 0) {
+    let invoiceSoldQty = 0;
+    if (invoiceOutboundMovements.length > 0) {
       invoiceOutboundMovements.forEach((mv) => {
         if (normalizeFuelKey(mv.fuel_type || mv.item_code) === code) {
-          soldQty += Number(mv.liters || 0);
+          invoiceSoldQty += Number(mv.liters || 0);
         }
       });
-      soldQty = Number(soldQty.toFixed(3));
+      invoiceSoldQty = Number(invoiceSoldQty.toFixed(3));
     }
+
+    const soldQty = invoiceOutboundMovements.length > 0 ? invoiceSoldQty : m16SoldQty;
 
     // Luồng Xuất bán + Hao hụt định mức TT43
     const matchedLossRule = (activeLossNorms || []).find((n) => normalizeFuelKey(n.fuel_code) === code);

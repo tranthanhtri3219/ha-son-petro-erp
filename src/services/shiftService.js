@@ -546,3 +546,107 @@ export const uploadShiftEvidencePrivate = ({ file, companyId, stationId }) =>
 
 export const getShiftEvidenceSignedUrl = (objectPath) =>
   createSignedAttachmentUrl(objectPath, 300);
+
+/**
+ * Cập nhật ca chốt M16 đã ghi nhận (chỉ DIRECTOR/ACCOUNTANT, tự tính chênh lệch điều chỉnh tồn bồn trên Supabase).
+ */
+export const updateShiftM16Remote = async ({ shiftId, payload = {} } = {}) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { data: { success: true, shift_id: shiftId }, error: null, mode: 'local' };
+  }
+  if (!shiftId) {
+    throw new Error('Thiếu mã ca M16 (shiftId) cần cập nhật.');
+  }
+  const cleanedReadings = Array.isArray(payload.nozzle_readings)
+    ? payload.nozzle_readings.map((nz) => {
+        const next = { ...nz };
+        delete next.meter_img;
+        delete next.meter_photo_preview;
+        delete next.calibration_img;
+        return next;
+      })
+    : undefined;
+
+  const rpcPayload = {
+    shift_date: payload.shift_date || null,
+    shift_type: payload.shift_type || null,
+    shift_time_label: payload.shift_time_label || null,
+    is_price_change_shift:
+      payload.is_price_change_shift !== undefined ? Boolean(payload.is_price_change_shift) : undefined,
+    seller_name: payload.seller_name || null,
+    nozzle_readings: cleanedReadings,
+    lube_sales: Array.isArray(payload.lube_sales) ? payload.lube_sales : undefined,
+    shift_credit_items: Array.isArray(payload.shift_credit_items) ? payload.shift_credit_items : undefined,
+    egas_revenue: payload.egas_revenue !== undefined ? Number(payload.egas_revenue) : undefined,
+    cash_collected:
+      payload.cash_collected !== undefined
+        ? Number(payload.cash_collected)
+        : payload.cash_sales_amount !== undefined
+        ? Number(payload.cash_sales_amount)
+        : undefined,
+    qr_collected:
+      payload.qr_collected !== undefined
+        ? Number(payload.qr_collected)
+        : payload.customer_bank_transfer !== undefined
+        ? Number(payload.customer_bank_transfer)
+        : undefined,
+    pos_collected:
+      payload.pos_collected !== undefined
+        ? Number(payload.pos_collected)
+        : payload.pos_card_collected !== undefined
+        ? Number(payload.pos_card_collected)
+        : undefined,
+    credit_sales_amount:
+      payload.credit_sales_amount !== undefined ? Number(payload.credit_sales_amount) : undefined,
+    opening_cash_balance:
+      payload.opening_cash_balance !== undefined ? Number(payload.opening_cash_balance) : undefined,
+    pump_calibration_amount:
+      payload.pump_calibration_amount !== undefined ? Number(payload.pump_calibration_amount) : undefined,
+    shift_expense_amount:
+      payload.shift_expense_amount !== undefined ? Number(payload.shift_expense_amount) : undefined,
+    debt_collected_amount:
+      payload.debt_collected_amount !== undefined ? Number(payload.debt_collected_amount) : undefined,
+    cash_handed_over:
+      payload.cash_handed_over !== undefined ? Number(payload.cash_handed_over) : undefined,
+    discrepancy_reason: payload.discrepancy_reason ?? undefined,
+    note: payload.note !== undefined ? payload.note : undefined,
+    edit_reason: payload.edit_reason || 'Sửa lại số liệu ca chốt M16',
+    allow_negative_override: Boolean(payload.allow_negative_override ?? payload.allowNegativeOverride),
+    override_reason: payload.override_reason ?? payload.overrideReason ?? '',
+  };
+
+  const { data, error } = await supabase.rpc('update_shift_m16_rpc', {
+    p_shift_id: shiftId,
+    p_payload: rpcPayload,
+  });
+  if (error) {
+    throw new Error(error.message || 'Không thể cập nhật ca chốt M16 trên máy chủ.');
+  }
+  invalidateCachePrefix(SHIFT_CACHE_PREFIX);
+  invalidateCachePrefix('tanks:');
+  invalidateCachePrefix('cash:');
+  return { data, error: null, mode: 'supabase' };
+};
+
+/**
+ * Xóa ca chốt M16 nhập sai (chỉ DIRECTOR/ACCOUNTANT, tự hoàn trả lít vào tồn bồn và ghi audit_logs).
+ */
+export const deleteShiftM16Remote = async ({ shiftId, reason = '' } = {}) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { data: { success: true, deleted_shift_id: shiftId }, error: null, mode: 'local' };
+  }
+  if (!shiftId) {
+    throw new Error('Thiếu mã ca M16 (shiftId) cần xóa.');
+  }
+  const { data, error } = await supabase.rpc('delete_shift_m16_rpc', {
+    p_shift_id: shiftId,
+    p_reason: String(reason || '').trim() || 'Xóa ca chốt M16 nhập sai',
+  });
+  if (error) {
+    throw new Error(error.message || 'Không thể xóa ca chốt M16 trên máy chủ.');
+  }
+  invalidateCachePrefix(SHIFT_CACHE_PREFIX);
+  invalidateCachePrefix('tanks:');
+  invalidateCachePrefix('cash:');
+  return { data, error: null, mode: 'supabase' };
+};
