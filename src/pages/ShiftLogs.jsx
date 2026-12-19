@@ -1796,20 +1796,10 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                             variant="secondary"
                             size="sm"
                             onClick={() => setExecutivePrintShift(shift)}
-                            className="!border-slate-300 !text-slate-800"
-                          >
-                            <i className="ph ph-file-pdf"></i>
-                            <span>In Báo cáo Sếp (A4)</span>
-                          </Button>
-
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => setSelectedShiftDetail(shift)}
+                            className="!border-teal-300 !bg-teal-50/70 !text-teal-800 hover:!bg-teal-100"
                           >
                             <i className="ph ph-printer"></i>
-                            <span>Xem phiếu ca</span>
+                            <span>In Báo cáo A4 / Ảnh Zalo</span>
                           </Button>
 
                           {['ACCOUNTANT', 'DIRECTOR'].includes(userProfile?.role_code) && !shift.voucher_id && (

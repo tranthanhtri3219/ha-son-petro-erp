@@ -1,5 +1,8 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { toPng } from 'html-to-image';
 import PrintCompanyHeader from './PrintCompanyHeader';
+import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import { formatDateVN, getTodayVN } from '../utils/vnDate';
 import { STANDARD_FUELS } from '../utils/fuelMatcher';
 import { normalizeFuelKey } from '../utils/cogsEngine';
@@ -11,13 +14,10 @@ const fmtLiters = (n) =>
   Number(n || 0).toLocaleString('vi-VN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 
 /**
- * ShiftDailyExecutivePrintModal — Mẫu In A4 "Báo Cáo Chốt Ca Bán Hàng Hằng Ngày (15:00)" gửi Sếp.
- * Tổng hợp đầy đủ trên 1–2 trang A4 gọn gàng:
- *  I.   Sản lượng & Doanh thu từng Vòi bơm + Dầu nhớt
- *  II.  Dòng tiền thực thu, Tiền đã nộp về Công ty & Tiền mặt còn giữ lại tại Két Trạm
- *  III. Công nợ B2B phát sinh trong ca
- *  IV.  Nhập hàng xe bồn tại trạm trong ngày
- *  V.   Bảng Nhập – Xuất – Tồn (NXT thực tế tại trạm tính đến cuối ca)
+ * ShiftDailyExecutivePrintModal — Mẫu In A4 & Xuất ảnh PNG gửi nhóm Zalo
+ * "Báo Cáo Chốt Ca Bán Hàng Hằng Ngày (15:00)" gửi Ban Giám Đốc.
+ * Render qua React Portal trực tiếp vào document.body để @media print cô lập 100% tờ A4 trắng sạch
+ * (không dính sidebar, không dính nền xám modal, không thừa trang trắng).
  */
 export default function ShiftDailyExecutivePrintModal({
   shift,
@@ -29,6 +29,10 @@ export default function ShiftDailyExecutivePrintModal({
   itemsCatalog = [],
   onClose,
 }) {
+  const sheetRef = useRef(null);
+  const [exportingPng, setExportingPng] = useState(false);
+  const [copiedZalo, setCopiedZalo] = useState(false);
+
   const reportData = useMemo(() => {
     if (!shift) return null;
     const shiftDate = String(shift.shift_date || shift.date || '').slice(0, 10);
@@ -97,7 +101,10 @@ export default function ShiftDailyExecutivePrintModal({
     const cashRetainedAtStation =
       shift.cash_handed_over !== undefined && shift.cash_handed_over !== null
         ? Number(shift.cash_handed_over)
-        : Math.max(0, openingCash + cashActualSales + debtCollectedCash - calibrationAmt - shiftExpenseAmt - depositedToCompany);
+        : Math.max(
+            0,
+            openingCash + cashActualSales + debtCollectedCash - calibrationAmt - shiftExpenseAmt - depositedToCompany
+          );
 
     // 3. Nhập hàng trong ngày tại trạm (từ purchaseInvoices + tankDeliveries)
     const dayImports = [];
@@ -148,7 +155,7 @@ export default function ShiftDailyExecutivePrintModal({
       });
     });
 
-    // 4. Bảng NXT thực tế tại trạm tính đến cuối ca này (Tồn đầu ngày + Nhập ngày - Xuất ca này)
+    // 4. Bảng NXT thực tế tại trạm tính đến cuối ca này
     const invOpen = Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : [];
     const priorShifts = (Array.isArray(shiftLogs) ? shiftLogs : []).filter((s) => {
       if (!s || String(s.id) === String(shift.id) || !matchSameStation(s)) return false;
@@ -247,8 +254,6 @@ export default function ShiftDailyExecutivePrintModal({
       shiftExpenseAmt,
       debtCollectedCash,
       openingCash,
-      confirmedDeposit,
-      pendingDeposit,
       depositedToCompany,
       cashActualSales,
       actualCollectedTotal,
@@ -260,292 +265,408 @@ export default function ShiftDailyExecutivePrintModal({
 
   if (!shift || !reportData) return null;
 
-  return (
+  const handleExportPngForZalo = async () => {
+    if (!sheetRef.current || exportingPng) return;
+    setExportingPng(true);
+    try {
+      const dataUrl = await toPng(sheetRef.current, {
+        pixelRatio: 2.2,
+        backgroundColor: '#ffffff',
+        cacheBust: true,
+      });
+      const safeStation = String(shift.station_code || 'TRAM').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safeDate = String(reportData.shiftDate || 'ngay').replace(/[^0-9-]/g, '');
+      const link = document.createElement('a');
+      link.download = `BaoCao_ChotCa_${safeStation}_${safeDate}.png`;
+      link.href = dataUrl;
+      link.click();
+    } catch (err) {
+      window.alert(`Không thể xuất ảnh PNG: ${err?.message || 'Lỗi trình duyệt'}`);
+    } finally {
+      setExportingPng(false);
+    }
+  };
+
+  const handleCopyZaloText = async () => {
+    const lines = [
+      `BÁO CÁO CHỐT CA — ${shift.station_code || ''} (${shift.station_name || ''})`,
+      `Ngày: ${formatDateVN(reportData.shiftDate)} • ${shift.shift_time_label || 'Chốt ca 15:00'}`,
+      `Người giao ca: ${shift.seller_name || shift.manager_name || '—'}`,
+      `--------------------------------`,
+      `• Tổng sản lượng bán: ${fmtLiters(reportData.commercialLiters)} Lít`,
+      `• Tổng doanh thu ca: ${fmtVnd(reportData.totalGrossRevenue)}`,
+      `• Khách CK QR / POS: ${fmtVnd(reportData.qrCollected + reportData.posCollected)}`,
+      `• Công nợ B2B ký sổ: ${fmtVnd(reportData.creditSales)}`,
+      `• Tiền mặt bán hàng thực thu: ${fmtVnd(reportData.cashActualSales)}`,
+      `• Tiền mặt đã nộp về Cty: ${fmtVnd(reportData.depositedToCompany)}`,
+      `• TIỀN MẶT CÒN GIỮ TẠI KÉT: ${fmtVnd(reportData.cashRetainedAtStation)}`,
+    ];
+    if (reportData.dayImports.length > 0) {
+      lines.push(`• Nhập hàng trong ngày: ${reportData.dayImports.map((im) => `${im.fuel_name} +${fmtLiters(im.liters)}L`).join(', ')}`);
+    }
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedZalo(true);
+      setTimeout(() => setCopiedZalo(false), 3000);
+    } catch {
+      window.prompt('Copy nội dung báo cáo gửi nhóm Zalo:', lines.join('\n'));
+    }
+  };
+
+  const portalContent = (
     <div
-      className="fixed inset-0 z-[130] bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-3 print:static print:inset-auto print:bg-white print:p-0 print:block"
+      id="shift-executive-print-portal"
+      className="fixed inset-0 z-[200] bg-slate-900/60 backdrop-blur-[1px] overflow-y-auto p-3 sm:p-5 flex flex-col items-center justify-start print:static print:inset-auto print:bg-white print:p-0 print:block"
       onClick={onClose}
     >
+      {/* Cô lập 100% tờ A4 khi In / Lưu PDF — ẩn hoàn toàn phần còn lại của body */}
       <style>{`
         @media print {
           @page { size: A4 portrait; margin: 10mm 12mm; }
-          body * { visibility: hidden; }
-          #shift-executive-a4-sheet, #shift-executive-a4-sheet * { visibility: visible; }
-          #shift-executive-a4-sheet {
-            position: absolute;
-            left: 0;
-            top: 0;
-            width: 100%;
-            box-shadow: none !important;
-            border: none !important;
+          html, body {
+            background: #ffffff !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            height: auto !important;
+            overflow: visible !important;
+          }
+          body > *:not(#shift-executive-print-portal) {
+            display: none !important;
+          }
+          #shift-executive-print-portal {
+            display: block !important;
+            position: static !important;
+            inset: auto !important;
+            width: 100% !important;
+            height: auto !important;
+            overflow: visible !important;
+            background: #ffffff !important;
             padding: 0 !important;
             margin: 0 !important;
+          }
+          #shift-executive-a4-sheet {
+            width: 100% !important;
+            max-width: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            border: none !important;
+            border-radius: 0 !important;
+            box-shadow: none !important;
           }
         }
       `}</style>
 
+      {/* Thanh công cụ phía trên tờ A4 (ẩn hoàn toàn khi in) */}
       <div
-        className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden print:max-w-none print:max-h-none print:rounded-none print:border-none print:shadow-none"
+        className="w-full max-w-[210mm] bg-white rounded-2xl shadow-lg border border-slate-200 px-4 py-3 mb-3 flex flex-wrap items-center justify-between gap-2 print:hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Thanh công cụ (ẩn khi in) */}
-        <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 print:hidden">
-          <div className="text-sm font-bold text-slate-900">
-            Báo Cáo Chốt Ca Bán Hàng Cho Sếp (Khổ A4)
+        <div className="min-w-0">
+          <div className="text-xs font-bold text-slate-900">
+            Báo Cáo Chốt Ca Cho Sếp — {shift.station_code} ({formatDateVN(reportData.shiftDate)})
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="px-4 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <i className="ph ph-printer text-sm"></i>
-              <span>In A4 / Xuất PDF gửi Sếp</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
-            >
-              Đóng
-            </button>
+          <div className="flex flex-wrap items-center gap-2 mt-1">
+            {(shift.deposit_receipt_path || shift.deposit_receipt_img) && (
+              <PrivateAttachmentPreview
+                storagePath={shift.deposit_receipt_path || shift.deposit_receipt_img}
+                label="Xem biên lai nộp tiền"
+                compact
+              />
+            )}
+            {(shift.mech_meter_photo_path || shift.mech_meter_img) && (
+              <PrivateAttachmentPreview
+                storagePath={shift.mech_meter_photo_path || shift.mech_meter_img}
+                label="Xem ảnh đồng hồ cơ"
+                compact
+              />
+            )}
           </div>
         </div>
 
-        {/* Nội dung tờ in A4 */}
-        <div
-          id="shift-executive-a4-sheet"
-          className="overflow-y-auto p-6 space-y-4 text-slate-900 bg-white print:overflow-visible print:p-0 print:text-black"
-        >
-          <PrintCompanyHeader
-            voucherCode={shift.shift_code || 'BC-CA-M16'}
-            legalRef="Báo cáo Chốt ca Bán hàng & Tồn kho Trạm (15:00)"
-            dateStr={`Ngày in: ${formatDateVN(getTodayVN())}`}
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={exportingPng}
+            onClick={handleExportPngForZalo}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <i className="ph ph-image text-sm"></i>
+            <span>{exportingPng ? 'Đang xuất ảnh...' : 'Tải ảnh PNG gửi Zalo'}</span>
+          </button>
 
-          <div className="text-center">
-            <h2 className="text-base font-bold uppercase tracking-tight">
-              BÁO CÁO CHỐT CA BÁN HÀNG &amp; DÒNG TIỀN HẰNG NGÀY
-            </h2>
-            <p className="text-xs text-slate-600 print:text-black mt-0.5">
-              Cửa hàng: <b>{shift.station_code} — {shift.station_name}</b> • Ngày:{' '}
-              <b>{formatDateVN(reportData.shiftDate)}</b> • {shift.shift_time_label || 'Giờ chốt ca: 15h00'} • Người giao ca:{' '}
-              <b>{shift.seller_name || shift.manager_name || '—'}</b>
-            </p>
+          <button
+            type="button"
+            onClick={handleCopyZaloText}
+            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <i className="ph ph-copy text-sm"></i>
+            <span>{copiedZalo ? 'Đã copy tin Zalo!' : 'Copy tin Zalo'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <i className="ph ph-printer text-sm"></i>
+            <span>In A4 / Lưu PDF</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+          >
+            Đóng
+          </button>
+        </div>
+      </div>
+
+      {/* Tờ Báo Cáo Khổ A4 Trắng Tinh (Dùng chung cho cả In A4 PDF & Xuất Ảnh PNG gửi Zalo) */}
+      <div
+        ref={sheetRef}
+        id="shift-executive-a4-sheet"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-[210mm] bg-white rounded-xl shadow-2xl border border-slate-200 p-6 sm:p-8 space-y-4 text-slate-900"
+        style={{ WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }}
+      >
+        <PrintCompanyHeader
+          voucherCode={shift.shift_code || 'BC-CA-M16'}
+          legalRef="Báo cáo Chốt ca Bán hàng & Tồn kho Trạm (15:00)"
+          dateStr={`Ngày lập: ${formatDateVN(getTodayVN())}`}
+        />
+
+        <div className="text-center pt-1">
+          <h2 className="text-base font-bold uppercase tracking-tight text-slate-900">
+            BÁO CÁO CHỐT CA BÁN HÀNG &amp; DÒNG TIỀN HẰNG NGÀY
+          </h2>
+          <p className="text-xs text-slate-700 mt-1">
+            Cửa hàng: <b>{shift.station_code} — {shift.station_name}</b> • Ngày:{' '}
+            <b>{formatDateVN(reportData.shiftDate)}</b> • {shift.shift_time_label || 'Giờ chốt ca: 15h00'} • Người giao ca:{' '}
+            <b>{shift.seller_name || shift.manager_name || '—'}</b>
+          </p>
+        </div>
+
+        {/* 4 ô tóm tắt nhanh đầu trang */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 print:grid-cols-4 break-inside-avoid">
+          <div className="rounded-lg border border-slate-300 bg-slate-50/70 p-2.5">
+            <div className="text-[10px] uppercase text-slate-500 font-semibold">Tổng sản lượng bán</div>
+            <div className="text-sm font-bold tabular-nums text-slate-900 mt-0.5">
+              {fmtLiters(reportData.commercialLiters)} Lít
+            </div>
+            {reportData.internalLiters > 0 && (
+              <div className="text-[10px] text-slate-500">Nội bộ: {fmtLiters(reportData.internalLiters)} L</div>
+            )}
+          </div>
+          <div className="rounded-lg border border-slate-300 bg-slate-50/70 p-2.5">
+            <div className="text-[10px] uppercase text-slate-500 font-semibold">Tổng doanh thu ca</div>
+            <div className="text-sm font-bold tabular-nums text-slate-900 mt-0.5">
+              {fmtVnd(reportData.totalGrossRevenue)}
+            </div>
+            <div className="text-[10px] text-slate-500">
+              Thực thu TM+CK: {fmtVnd(reportData.actualCollectedTotal)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-emerald-300 bg-emerald-50/60 p-2.5">
+            <div className="text-[10px] uppercase text-emerald-800 font-semibold">Đã nộp Cty &amp; Khách CK</div>
+            <div className="text-sm font-bold text-emerald-800 tabular-nums mt-0.5">
+              {fmtVnd(reportData.depositedToCompany + reportData.qrCollected + reportData.posCollected)}
+            </div>
+            <div className="text-[10px] text-emerald-700">
+              Nộp TM: {fmtVnd(reportData.depositedToCompany)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-amber-300 bg-amber-50/60 p-2.5">
+            <div className="text-[10px] uppercase text-amber-900 font-bold">Tiền còn giữ tại két</div>
+            <div className="text-sm font-bold text-amber-950 tabular-nums mt-0.5">
+              {fmtVnd(reportData.cashRetainedAtStation)}
+            </div>
+            <div className="text-[10px] text-amber-800">Công nợ mới: {fmtVnd(reportData.creditSales)}</div>
+          </div>
+        </div>
+
+        {/* I. SẢN LƯỢNG & DOANH THU TỪNG VÒI BƠM */}
+        <div className="space-y-1.5 break-inside-avoid">
+          <h3 className="text-xs font-bold uppercase text-slate-800 border-b border-slate-300 pb-1">
+            I. Chi Tiết Sản Lượng Vòi Bơm &amp; Doanh Thu Bán Hàng
+          </h3>
+          <table className="w-full text-[11px] border-collapse">
+            <thead>
+              <tr className="bg-slate-100 border-b border-slate-300 text-slate-700">
+                <th className="py-1.5 px-2 text-left">Trụ / Vòi</th>
+                <th className="py-1.5 px-2 text-left">Mặt hàng</th>
+                <th className="py-1.5 px-2 text-right">Số ĐT đầu → cuối</th>
+                <th className="py-1.5 px-2 text-right">Sản lượng (L)</th>
+                <th className="py-1.5 px-2 text-right">Đơn giá</th>
+                <th className="py-1.5 px-2 text-right">Thành tiền</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {reportData.nozzles.map((n, idx) => (
+                <tr key={idx}>
+                  <td className="py-1.5 px-2 font-mono font-semibold">T{n.pump_no}–V{n.nozzle_no}</td>
+                  <td className="py-1.5 px-2">{n.fuel_label || n.fuel_type}{n.is_internal ? ' (Nội bộ)' : ''}</td>
+                  <td className="py-1.5 px-2 text-right tabular-nums text-slate-600">
+                    {fmtLiters(n.elec_open)} → {fmtLiters(n.elec_close)}
+                  </td>
+                  <td className="py-1.5 px-2 text-right tabular-nums font-semibold">{fmtLiters(n.sold_liters)}</td>
+                  <td className="py-1.5 px-2 text-right tabular-nums">{fmtVnd(n.unit_price)}</td>
+                  <td className="py-1.5 px-2 text-right tabular-nums font-bold">{fmtVnd(n.revenue)}</td>
+                </tr>
+              ))}
+              {reportData.lubes.map((l, idx) => (
+                <tr key={`lube-${idx}`}>
+                  <td className="py-1.5 px-2 font-mono font-semibold">NHỚT</td>
+                  <td className="py-1.5 px-2">{l.lube_name}</td>
+                  <td className="py-1.5 px-2 text-right text-slate-400">—</td>
+                  <td className="py-1.5 px-2 text-right tabular-nums font-semibold">{l.quantity}</td>
+                  <td className="py-1.5 px-2 text-right tabular-nums">{fmtVnd(l.unit_price)}</td>
+                  <td className="py-1.5 px-2 text-right tabular-nums font-bold">
+                    {fmtVnd(l.revenue || Number(l.quantity || 0) * Number(l.unit_price || 0))}
+                  </td>
+                </tr>
+              ))}
+              <tr className="border-t-2 border-slate-400 bg-slate-50 font-bold">
+                <td colSpan={3} className="py-1.5 px-2">TỔNG CỘNG BÁN HÀNG TRONG CA</td>
+                <td className="py-1.5 px-2 text-right tabular-nums">{fmtLiters(reportData.commercialLiters)} L</td>
+                <td></td>
+                <td className="py-1.5 px-2 text-right tabular-nums">{fmtVnd(reportData.totalGrossRevenue)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        {/* II. QUYẾT TOÁN DÒNG TIỀN & III, IV: CÔNG NỢ + NHẬP HÀNG */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 print:grid-cols-2 break-inside-avoid">
+          <div className="space-y-1.5">
+            <h3 className="text-xs font-bold uppercase text-slate-800 border-b border-slate-300 pb-1">
+              II. Quyết Toán Dòng Tiền &amp; Két Trạm
+            </h3>
+            <div className="divide-y divide-slate-200 text-[11px]">
+              {[
+                ['1. Tổng doanh thu hàng bán trong ca', reportData.totalGrossRevenue, 'font-bold'],
+                ['2. Trừ: Bán chịu công nợ B2B ký sổ', -reportData.creditSales, ''],
+                ['3. Trừ: Khách chuyển khoản QR về Công ty', -reportData.qrCollected, ''],
+                ['4. Trừ: Khách quẹt thẻ POS', -reportData.posCollected, ''],
+                ['5. Tiền mặt bán hàng thực thu trong ca', reportData.cashActualSales, 'font-bold text-emerald-800'],
+                ['6. Cộng: Tồn quỹ tiền mặt đầu ca', reportData.openingCash, ''],
+                ['7. Cộng: Thu nợ khách cũ bằng tiền mặt', reportData.debtCollectedCash, ''],
+                ['8. Trừ: Chi phí tại trạm / Xả kiểm định', -(reportData.shiftExpenseAmt + reportData.calibrationAmt), ''],
+                ['9. Trừ: Tiền mặt đã nộp về Công ty / NH', -reportData.depositedToCompany, 'font-semibold'],
+                ['10. TIỀN MẶT CÒN GIỮ LẠI TẠI KÉT TRẠM', reportData.cashRetainedAtStation, 'font-bold text-xs bg-amber-50/70 px-1.5 rounded'],
+              ].map(([label, val, cls]) => (
+                <div key={label} className={`py-1 flex items-center justify-between gap-2 ${cls}`}>
+                  <span>{label}</span>
+                  <span className="tabular-nums">{fmtVnd(val)}</span>
+                </div>
+              ))}
+            </div>
           </div>
 
-          {/* 4 ô tóm tắt nhanh đầu trang */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 print:grid-cols-4 break-inside-avoid">
-            <div className="rounded-xl border border-slate-200 p-2.5 print:rounded-none">
-              <div className="text-[10px] uppercase text-slate-500 font-semibold">Tổng sản lượng bán</div>
-              <div className="text-sm font-bold tabular-nums mt-0.5">{fmtLiters(reportData.commercialLiters)} Lít</div>
-              {reportData.internalLiters > 0 && (
-                <div className="text-[10px] text-slate-500">Nội bộ: {fmtLiters(reportData.internalLiters)} L</div>
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <h3 className="text-xs font-bold uppercase text-slate-800 border-b border-slate-300 pb-1">
+                III. Công Nợ B2B Phát Sinh Trong Ca ({reportData.creditItems.length})
+              </h3>
+              {reportData.creditItems.length === 0 ? (
+                <p className="text-[11px] text-slate-500 italic py-1">Không phát sinh bán chịu công nợ B2B trong ca.</p>
+              ) : (
+                <div className="divide-y divide-slate-200 text-[11px]">
+                  {reportData.creditItems.map((c, idx) => (
+                    <div key={idx} className="py-1 flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {c.company_name || 'KH B2B'} {c.vehicle_plate ? `(${c.vehicle_plate})` : ''} • {fmtLiters(c.volume_liters)}L
+                      </span>
+                      <span className="font-semibold tabular-nums shrink-0">{fmtVnd(c.amount)}</span>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
-            <div className="rounded-xl border border-slate-200 p-2.5 print:rounded-none">
-              <div className="text-[10px] uppercase text-slate-500 font-semibold">Tổng doanh thu ca</div>
-              <div className="text-sm font-bold tabular-nums mt-0.5">{fmtVnd(reportData.totalGrossRevenue)}</div>
-              <div className="text-[10px] text-slate-500">Thực thu TM+CK: {fmtVnd(reportData.actualCollectedTotal)}</div>
-            </div>
-            <div className="rounded-xl border border-slate-200 p-2.5 print:rounded-none">
-              <div className="text-[10px] uppercase text-slate-500 font-semibold">Đã nộp về Cty / CK</div>
-              <div className="text-sm font-bold text-emerald-700 print:text-black tabular-nums mt-0.5">
-                {fmtVnd(reportData.depositedToCompany + reportData.qrCollected + reportData.posCollected)}
-              </div>
-              <div className="text-[10px] text-slate-500">
-                Nộp TM: {fmtVnd(reportData.depositedToCompany)}
-              </div>
-            </div>
-            <div className="rounded-xl border border-slate-300 bg-slate-50 p-2.5 print:rounded-none">
-              <div className="text-[10px] uppercase text-slate-700 font-bold">Tiền còn giữ tại két</div>
-              <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
-                {fmtVnd(reportData.cashRetainedAtStation)}
-              </div>
-              <div className="text-[10px] text-slate-500">Công nợ mới: {fmtVnd(reportData.creditSales)}</div>
-            </div>
-          </div>
 
-          {/* I. SẢN LƯỢNG & DOANH THU TỪNG VÒI BƠM */}
-          <div className="space-y-1.5 break-inside-avoid">
-            <h3 className="text-xs font-bold uppercase border-b border-slate-200 pb-1">
-              I. Chi Tiết Sản Lượng Vòi Bơm &amp; Doanh Thu Bán Hàng
-            </h3>
-            <table className="w-full text-[11px] border-collapse">
-              <thead>
-                <tr className="border-b border-slate-300 text-slate-500 print:text-black">
-                  <th className="py-1.5 text-left">Trụ / Vòi</th>
-                  <th className="py-1.5 text-left">Mặt hàng</th>
-                  <th className="py-1.5 text-right">Số ĐT đầu → cuối</th>
-                  <th className="py-1.5 text-right">Sản lượng (L)</th>
-                  <th className="py-1.5 text-right">Đơn giá</th>
-                  <th className="py-1.5 text-right">Thành tiền</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 print:divide-slate-300">
-                {reportData.nozzles.map((n, idx) => (
-                  <tr key={idx}>
-                    <td className="py-1 font-mono">T{n.pump_no}–V{n.nozzle_no}</td>
-                    <td className="py-1">{n.fuel_label || n.fuel_type}{n.is_internal ? ' (Nội bộ)' : ''}</td>
-                    <td className="py-1 text-right tabular-nums text-slate-600">
-                      {fmtLiters(n.elec_open)} → {fmtLiters(n.elec_close)}
-                    </td>
-                    <td className="py-1 text-right tabular-nums font-semibold">{fmtLiters(n.sold_liters)}</td>
-                    <td className="py-1 text-right tabular-nums">{fmtVnd(n.unit_price)}</td>
-                    <td className="py-1 text-right tabular-nums font-bold">{fmtVnd(n.revenue)}</td>
-                  </tr>
-                ))}
-                {reportData.lubes.map((l, idx) => (
-                  <tr key={`lube-${idx}`}>
-                    <td className="py-1 font-mono">NHỚT</td>
-                    <td className="py-1">{l.lube_name}</td>
-                    <td className="py-1 text-right text-slate-500">—</td>
-                    <td className="py-1 text-right tabular-nums font-semibold">{l.quantity}</td>
-                    <td className="py-1 text-right tabular-nums">{fmtVnd(l.unit_price)}</td>
-                    <td className="py-1 text-right tabular-nums font-bold">
-                      {fmtVnd(l.revenue || Number(l.quantity || 0) * Number(l.unit_price || 0))}
-                    </td>
-                  </tr>
-                ))}
-                <tr className="border-t border-slate-400 font-bold">
-                  <td colSpan={3} className="py-1.5">TỔNG CỘNG BÁN HÀNG TRONG CA</td>
-                  <td className="py-1.5 text-right tabular-nums">{fmtLiters(reportData.commercialLiters)} L</td>
-                  <td></td>
-                  <td className="py-1.5 text-right tabular-nums">{fmtVnd(reportData.totalGrossRevenue)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          {/* II. TỔNG HỢP DÒNG TIỀN, THỰC THU & NỘP TIỀN */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 print:grid-cols-2 break-inside-avoid">
-            <div className="space-y-1.5">
-              <h3 className="text-xs font-bold uppercase border-b border-slate-200 pb-1">
-                II. Quyết Toán Dòng Tiền &amp; Két Trạm
+            <div className="space-y-1">
+              <h3 className="text-xs font-bold uppercase text-slate-800 border-b border-slate-300 pb-1">
+                IV. Nhập Hàng Xe Bồn Trong Ngày ({reportData.dayImports.length})
               </h3>
-              <div className="divide-y divide-slate-100 text-[11px]">
-                {[
-                  ['1. Tổng doanh thu hàng bán trong ca', reportData.totalGrossRevenue, 'font-bold'],
-                  ['2. Trừ: Bán chịu công nợ B2B ký sổ', -reportData.creditSales, ''],
-                  ['3. Trừ: Khách chuyển khoản QR về Công ty', -reportData.qrCollected, ''],
-                  ['4. Trừ: Khách quẹt thẻ POS', -reportData.posCollected, ''],
-                  ['5. Tiền mặt bán hàng thực thu trong ca', reportData.cashActualSales, 'font-bold text-emerald-700 print:text-black'],
-                  ['6. Cộng: Tồn quỹ tiền mặt đầu ca', reportData.openingCash, ''],
-                  ['7. Cộng: Thu nợ khách cũ bằng tiền mặt', reportData.debtCollectedCash, ''],
-                  ['8. Trừ: Chi phí tại trạm / Xả kiểm định', -(reportData.shiftExpenseAmt + reportData.calibrationAmt), ''],
-                  ['9. Trừ: Tiền mặt đã nộp về Công ty / NH', -reportData.depositedToCompany, 'font-semibold'],
-                  ['10. TIỀN MẶT CÒN GIỮ LẠI TẠI KÉT TRẠM', reportData.cashRetainedAtStation, 'font-bold text-sm'],
-                ].map(([label, val, cls]) => (
-                  <div key={label} className={`py-1 flex items-center justify-between gap-2 ${cls}`}>
-                    <span>{label}</span>
-                    <span className="tabular-nums">{fmtVnd(val)}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* III & IV: CÔNG NỢ B2B & NHẬP HÀNG TRONG NGÀY */}
-            <div className="space-y-3">
-              <div className="space-y-1">
-                <h3 className="text-xs font-bold uppercase border-b border-slate-200 pb-1">
-                  III. Công Nợ B2B Phát Sinh Trong Ca ({reportData.creditItems.length})
-                </h3>
-                {reportData.creditItems.length === 0 ? (
-                  <p className="text-[11px] text-slate-500 italic">Không phát sinh bán chịu công nợ B2B trong ca.</p>
-                ) : (
-                  <div className="divide-y divide-slate-100 text-[11px]">
-                    {reportData.creditItems.map((c, idx) => (
-                      <div key={idx} className="py-1 flex items-center justify-between gap-2">
-                        <span className="truncate">
-                          {c.company_name || 'KH B2B'} {c.vehicle_plate ? `(${c.vehicle_plate})` : ''} • {fmtLiters(c.volume_liters)}L
-                        </span>
-                        <span className="font-semibold tabular-nums shrink-0">{fmtVnd(c.amount)}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-1">
-                <h3 className="text-xs font-bold uppercase border-b border-slate-200 pb-1">
-                  IV. Nhập Hàng Xe Bồn Trong Ngày ({reportData.dayImports.length})
-                </h3>
-                {reportData.dayImports.length === 0 ? (
-                  <p className="text-[11px] text-slate-500 italic">Không phát sinh nhập xe bồn trong ngày.</p>
-                ) : (
-                  <div className="divide-y divide-slate-100 text-[11px]">
-                    {reportData.dayImports.map((im, idx) => (
-                      <div key={idx} className="py-1 flex items-center justify-between gap-2">
-                        <span className="truncate">
-                          {im.fuel_name} ({im.ref})
-                        </span>
-                        <span className="font-semibold tabular-nums shrink-0">
-                          +{fmtLiters(im.liters)} L ({fmtVnd(im.amount)})
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              {reportData.dayImports.length === 0 ? (
+                <p className="text-[11px] text-slate-500 italic py-1">Không phát sinh nhập xe bồn trong ngày.</p>
+              ) : (
+                <div className="divide-y divide-slate-200 text-[11px]">
+                  {reportData.dayImports.map((im, idx) => (
+                    <div key={idx} className="py-1 flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {im.fuel_name} ({im.ref})
+                      </span>
+                      <span className="font-semibold tabular-nums shrink-0">
+                        +{fmtLiters(im.liters)} L ({fmtVnd(im.amount)})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
+        </div>
 
-          {/* V. BẢNG NHẬP - XUẤT - TỒN THỰC TẾ TẠI TRẠM ĐẾN CUỐI CA */}
-          <div className="space-y-1.5 break-inside-avoid">
-            <h3 className="text-xs font-bold uppercase border-b border-slate-200 pb-1">
-              V. Tổng Hợp Nhập – Xuất – Tồn Thực Tế Tại Trạm (Theo Đồng Hồ M16)
-            </h3>
-            <table className="w-full text-[11px] border-collapse">
-              <thead>
-                <tr className="border-b border-slate-300 text-slate-500 print:text-black">
-                  <th className="py-1.5 text-left">Mặt hàng xăng dầu</th>
-                  <th className="py-1.5 text-right">Tồn đầu ngày (L)</th>
-                  <th className="py-1.5 text-right">Nhập trong ngày (L)</th>
-                  <th className="py-1.5 text-right">Xuất bán ca M16 (L)</th>
-                  <th className="py-1.5 text-right">Tồn cuối ca thực tế (L)</th>
+        {/* V. BẢNG NHẬP - XUẤT - TỒN THỰC TẾ TẠI TRẠM ĐẾN CUỐI CA */}
+        <div className="space-y-1.5 break-inside-avoid">
+          <h3 className="text-xs font-bold uppercase text-slate-800 border-b border-slate-300 pb-1">
+            V. Tổng Hợp Nhập – Xuất – Tồn Thực Tế Tại Trạm (Theo Đồng Hồ M16)
+          </h3>
+          <table className="w-full text-[11px] border-collapse">
+            <thead>
+              <tr className="bg-slate-100 border-b border-slate-300 text-slate-700">
+                <th className="py-1.5 px-2 text-left">Mặt hàng xăng dầu</th>
+                <th className="py-1.5 px-2 text-right">Tồn đầu ngày (L)</th>
+                <th className="py-1.5 px-2 text-right">Nhập trong ngày (L)</th>
+                <th className="py-1.5 px-2 text-right">Xuất bán ca M16 (L)</th>
+                <th className="py-1.5 px-2 text-right">Tồn cuối ca thực tế (L)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {reportData.nxtRows.map((r) => (
+                <tr key={r.code}>
+                  <td className="py-1.5 px-2 font-medium">{r.name}</td>
+                  <td className="py-1.5 px-2 text-right tabular-nums">{fmtLiters(r.startOfDayQty)}</td>
+                  <td className="py-1.5 px-2 text-right tabular-nums text-emerald-700">
+                    +{fmtLiters(r.inTodayQty)}
+                  </td>
+                  <td className="py-1.5 px-2 text-right tabular-nums text-rose-700">
+                    -{fmtLiters(r.outShiftQty)}
+                  </td>
+                  <td className="py-1.5 px-2 text-right tabular-nums font-bold">{fmtLiters(r.endOfShiftQty)}</td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 print:divide-slate-300">
-                {reportData.nxtRows.map((r) => (
-                  <tr key={r.code}>
-                    <td className="py-1 font-medium">{r.name}</td>
-                    <td className="py-1 text-right tabular-nums">{fmtLiters(r.startOfDayQty)}</td>
-                    <td className="py-1 text-right tabular-nums text-emerald-700 print:text-black">
-                      +{fmtLiters(r.inTodayQty)}
-                    </td>
-                    <td className="py-1 text-right tabular-nums text-rose-700 print:text-black">
-                      -{fmtLiters(r.outShiftQty)}
-                    </td>
-                    <td className="py-1 text-right tabular-nums font-bold">{fmtLiters(r.endOfShiftQty)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {shift.note && (
+          <div className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+            <b>Ghi chú ca trực:</b> {shift.note}
           </div>
+        )}
 
-          {shift.note && (
-            <div className="text-[11px] text-slate-600 print:text-black">
-              <b>Ghi chú ca trực:</b> {shift.note}
-            </div>
-          )}
-
-          {/* Khối chữ ký 3 bên */}
-          <div className="grid grid-cols-3 gap-4 pt-5 text-center text-xs break-inside-avoid">
-            <div>
-              <p className="font-bold uppercase">Cửa hàng trưởng</p>
-              <p className="italic text-[10px]">(Ký, ghi rõ họ tên)</p>
-              <p className="mt-10 font-semibold">{shift.seller_name || shift.manager_name || ''}</p>
-            </div>
-            <div>
-              <p className="font-bold uppercase">Kế toán kiểm tra</p>
-              <p className="italic text-[10px]">(Ký, ghi rõ họ tên)</p>
-            </div>
-            <div>
-              <p className="font-bold uppercase">Ban Giám đốc duyệt</p>
-              <p className="italic text-[10px]">(Ký, ghi rõ họ tên)</p>
-            </div>
+        {/* Khối chữ ký 3 bên */}
+        <div className="grid grid-cols-3 gap-4 pt-5 text-center text-xs break-inside-avoid">
+          <div>
+            <p className="font-bold uppercase">Cửa hàng trưởng</p>
+            <p className="italic text-[10px] text-slate-500">(Ký, ghi rõ họ tên)</p>
+            <p className="mt-12 font-semibold">{shift.seller_name || shift.manager_name || ''}</p>
+          </div>
+          <div>
+            <p className="font-bold uppercase">Kế toán kiểm tra</p>
+            <p className="italic text-[10px] text-slate-500">(Ký, ghi rõ họ tên)</p>
+          </div>
+          <div>
+            <p className="font-bold uppercase">Ban Giám đốc duyệt</p>
+            <p className="italic text-[10px] text-slate-500">(Ký, ghi rõ họ tên)</p>
           </div>
         </div>
       </div>
     </div>
   );
+
+  if (typeof document === 'undefined') return portalContent;
+  return createPortal(portalContent, document.body);
 }
