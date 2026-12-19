@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useCallback , useEffect} from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import * as XLSX from 'xlsx';
 import { useAuth } from '../contexts/AuthContext';
 import { exportExcelWithAudit, canExportReport, buildExportFooterText } from '../services/exportService';
@@ -3226,7 +3227,7 @@ export default function LedgersAndTax() {
       <style>{`
         @page {
           size: A4 portrait;
-          margin: 12mm 15mm;
+          margin: 15mm 15mm 15mm 20mm;
         }
         @media print {
           body {
@@ -6359,90 +6360,130 @@ export default function LedgersAndTax() {
         </div>
       )}
 
-      {/* MODAL IN TỜ KHAI THUẾ 01/GTGT KHỔ A4 (NOTE 4 & TT 99) */}
-      {showVatA4Modal && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 p-4 sm:p-6 flex items-center justify-center">
-          <div className="bg-white rounded-2xl border border-slate-200 max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95">
-            {/* Top Toolbar */}
-            <div className="flex items-center justify-between p-4 border-b border-slate-200 bg-slate-50 print:hidden">
-              <div className="flex items-center gap-2">
-                <i className="ph ph-printer text-[var(--teal)] text-lg"></i>
-                <h3 className="font-bold text-slate-900 text-sm">
-                  Xem Trước Bản In Tờ Khai Thuế GTGT (Mẫu 01/GTGT - Khổ A4)
-                </h3>
+      {/* MODAL IN TỜ KHAI THUẾ 01/GTGT KHỔ A4 (PORTAL CÔ LẬP 100%, CHUẨN TT 80/2021 & TT 99/2025) */}
+      {showVatA4Modal && typeof document !== 'undefined' && createPortal(
+        <div
+          id="vat01-print-portal"
+          className="fixed inset-0 z-[200] overflow-y-auto bg-slate-900/60 p-4 sm:p-6 flex flex-col items-center justify-start print:static print:inset-auto print:bg-white print:p-0 print:block"
+        >
+          <style>{`
+            @media print {
+              @page { size: A4 portrait; margin: 0; }
+              body > *:not(#vat01-print-portal) { display: none !important; }
+              #vat01-print-portal, #vat01-print-portal * { visibility: visible !important; }
+              #vat01-print-portal {
+                position: static !important;
+                display: block !important;
+                background: #ffffff !important;
+                padding: 0 !important;
+                margin: 0 !important;
+                overflow: visible !important;
+              }
+              #vat01-print-root {
+                width: 210mm !important;
+                margin: 0 !important;
+                box-shadow: none !important;
+                border: none !important;
+              }
+            }
+          `}</style>
+          <div className="w-full max-w-[210mm] bg-white rounded-[var(--radius-md)] border border-slate-200 px-4 py-2.5 mb-3 flex items-center justify-between gap-2 print:hidden">
+            <div className="flex items-center gap-2 min-w-0">
+              <i className="ph ph-printer text-[var(--teal)] text-lg"></i>
+              <h3 className="font-bold text-slate-900 text-sm truncate">
+                Xem Trước Bản In Tờ Khai Thuế GTGT (Mẫu 01/GTGT — Khổ A4)
+              </h3>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button type="button" variant="primary" size="sm" icon="ph-printer" onClick={() => window.print()}>
+                In Tờ Khai (A4)
+              </Button>
+              <Button type="button" variant="secondary" size="sm" onClick={() => setShowVatA4Modal(false)}>
+                Đóng
+              </Button>
+            </div>
+          </div>
+
+          <div
+            id="vat01-print-root"
+            className="legal-a4-doc bg-white text-black border border-slate-300 shadow-sm print:border-none print:shadow-none"
+            style={{
+              width: '210mm',
+              minHeight: '296mm',
+              padding: '15mm 15mm 15mm 20mm',
+              boxSizing: 'border-box',
+              fontFamily: "'Times New Roman', Times, 'Liberation Serif', serif",
+              fontSize: '11.5pt',
+              lineHeight: '1.4',
+            }}
+          >
+            {/* Quốc hiệu - Tiêu ngữ + Mẫu số 01/GTGT chuẩn TT 80/2021/TT-BTC */}
+            <div className="flex justify-between items-start gap-4 border-b border-black pb-3 mb-4 break-inside-avoid">
+              <div className="flex-1 min-w-0 text-center">
+                <div className="legal-motto-title text-[10.5pt]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
+                <div className="legal-motto-sub text-[11.5pt] mt-0.5">Độc lập - Tự do - Hạnh phúc</div>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="px-4 py-2 bg-[var(--teal)] hover:bg-[var(--teal)] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all"
-                >
-                  <i className="ph ph-printer text-base"></i>
-                  <span>In Tờ Khai (A4)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowVatA4Modal(false)}
-                  className="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition-colors"
-                >
-                  Đóng
-                </button>
+              <div className="shrink-0 text-center border border-black px-3 py-1.5" style={{ width: '62mm' }}>
+                <div className="font-bold text-[10.5pt]">Mẫu số: 01/GTGT</div>
+                <div className="italic text-[8.5pt] leading-tight mt-0.5">
+                  (Ban hành kèm theo Thông tư số 80/2021/TT-BTC ngày 29/9/2021 của Bộ trưởng Bộ Tài chính)
+                </div>
               </div>
             </div>
 
-            {/* Printable Content */}
-            <div className="overflow-y-auto p-8 text-black text-xs leading-normal print:p-0 print:m-0 print:border-none print: bg-white">
-              <PrintCompanyHeader
-                voucherCode="Mẫu số 01/GTGT"
-                legalRef="Ban hành kèm theo TT 80/2021/TT-BTC & TT 99/2025/TT-BTC"
-                className="mb-4"
-              />
+            <div className="text-center space-y-1 mb-5">
+              <h2 className="text-[15pt] font-bold uppercase text-black leading-tight">
+                TỜ KHAI THUẾ GIÁ TRỊ GIA TĂNG
+              </h2>
+              <p className="text-[10.5pt] italic">
+                (Áp dụng đối với người nộp thuế tính thuế theo phương pháp khấu trừ)
+              </p>
+              <p className="text-[11pt] font-bold text-black pt-1">
+                Kỳ tính thuế: {vatPeriodType === 'QUARTER' ? vatQuarter : `Tháng ${taxPeriod.split('-')[1]} năm ${taxPeriod.split('-')[0]}`}
+              </p>
+            </div>
 
-              <div className="text-center space-y-1 mb-6">
-                <div className="text-[11pt] font-bold uppercase tracking-wider">
-                  CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
-                </div>
-                <div className="text-[10pt] font-semibold underline underline-offset-4">
-                  Độc lập - Tự do - Hạnh phúc
-                </div>
-                <h2 className="text-[14pt] font-bold uppercase pt-3 text-black">
-                  TỜ KHAI THUẾ GIÁ TRỊ GIA TĂNG
-                </h2>
-                <p className="text-[10pt] italic">
-                  (Áp dụng đối với người nộp thuế tính thuế theo phương pháp khấu trừ)
-                </p>
-                <p className="text-[10pt] font-bold text-black pt-1">
-                  Kỳ tính thuế: {vatPeriodType === 'QUARTER' ? vatQuarter : `Tháng ${taxPeriod.split('-')[1]} năm ${taxPeriod.split('-')[0]}`}
-                </p>
-              </div>
+            {/* Thông tin đơn vị */}
+            <table className="w-full border-collapse text-[11pt] mb-4">
+              <tbody>
+                <tr>
+                  <td className="w-[30%] py-0.5 font-bold whitespace-nowrap">[01] Tên người nộp thuế:</td>
+                  <td className="py-0.5 font-bold uppercase">{companyLegalName}</td>
+                </tr>
+                <tr>
+                  <td className="py-0.5 font-bold whitespace-nowrap">[02] Mã số thuế:</td>
+                  <td className="py-0.5 font-bold">{companyTaxCode}</td>
+                </tr>
+                <tr>
+                  <td className="py-0.5 font-bold whitespace-nowrap">[03] Địa chỉ:</td>
+                  <td className="py-0.5">{companyAddress}</td>
+                </tr>
+                <tr>
+                  <td className="py-0.5 font-bold whitespace-nowrap">[04] Ngành nghề kinh doanh:</td>
+                  <td className="py-0.5">Bán buôn, bán lẻ xăng dầu và mỡ nhờn</td>
+                </tr>
+              </tbody>
+            </table>
 
-              {/* Thông tin đơn vị */}
-              <div className="space-y-1 mb-4 text-[10pt]">
-                <p><b>[01] Người nộp thuế:</b> {companyLegalName}</p>
-                <p><b>[02] Mã số thuế:</b> {companyTaxCode}</p>
-                <p><b>[03] Địa chỉ:</b> {companyAddress}</p>
-                <p><b>[04] Ngành nghề kinh doanh:</b> Bán buôn, bán lẻ xăng dầu và mỡ nhờn</p>
-              </div>
-
-              {/* Bảng kê chỉ tiêu */}
-              <table className="w-full text-left border-collapse border border-black text-[9.5pt] mb-6">
-                <thead>
-                  <tr className="bg-slate-100 text-center font-bold border-b border-black">
-                    <th className="p-2 border-r border-black w-10">STT</th>
-                    <th className="p-2 border-r border-black">Chỉ Tiêu Tờ Khai</th>
-                    <th className="p-2 border-r border-black w-14">Mã</th>
-                    <th className="p-2 border-r border-black text-right w-36">Giá Trị HHDV (VNĐ)</th>
-                    <th className="p-2 text-right w-36">Thuế GTGT (VNĐ)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-black">
-                  <tr>
-                    <td className="p-1.5 text-center border-r border-black">1</td>
-                    <td className="p-1.5 border-r border-black">Không phát sinh hoạt động mua, bán trong kỳ</td>
-                    <td className="p-1.5 text-center font-bold border-r border-black">[21]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono">-</td>
-                    <td className="p-1.5 text-right font-mono">-</td>
-                  </tr>
+            {/* Bảng kê chỉ tiêu */}
+            <table className="legal-table border border-black text-[10.5pt] mb-6">
+              <thead>
+                <tr>
+                  <th className="p-2 border border-black text-center w-[7%]">STT</th>
+                  <th className="p-2 border border-black text-center">Chỉ tiêu tờ khai</th>
+                  <th className="p-2 border border-black text-center w-[10%]">Mã</th>
+                  <th className="p-2 border border-black text-center w-[22%]">Giá trị HHDV (VNĐ)</th>
+                  <th className="p-2 border border-black text-center w-[21%]">Thuế GTGT (VNĐ)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="p-1.5 text-center border border-black">1</td>
+                  <td className="p-1.5 border border-black">Không phát sinh hoạt động mua, bán trong kỳ</td>
+                  <td className="p-1.5 text-center font-bold border border-black">[21]</td>
+                  <td className="p-1.5 text-right border border-black">—</td>
+                  <td className="p-1.5 text-right border border-black">—</td>
+                </tr>
                   <tr>
                     <td className="p-1.5 text-center border-r border-black">2</td>
                     <td className="p-1.5 border-r border-black">Thuế GTGT còn được khấu trừ kỳ trước chuyển sang</td>
@@ -6563,26 +6604,26 @@ export default function LedgersAndTax() {
               </table>
 
               {/* Chữ ký 3 bên */}
-              <div className="grid grid-cols-3 gap-4 text-center mt-8 pt-4">
-                <div className="space-y-1">
-                  <p className="font-bold uppercase text-[9.5pt]">NGƯỜI LẬP BIỂU</p>
-                  <p className="text-[8.5pt] italic text-slate-600">(Ký, ghi rõ họ tên)</p>
-                  <div className="h-20" />
+              <div className="signature-block grid grid-cols-3 gap-6 text-center mt-8 pt-2">
+                <div className="space-y-0.5">
+                  <p className="font-bold uppercase text-[10.5pt]">NGƯỜI LẬP BIỂU</p>
+                  <p className="text-[9.5pt] italic">(Ký, ghi rõ họ tên)</p>
+                  <div className="h-24" />
                 </div>
-                <div className="space-y-1">
-                  <p className="font-bold uppercase text-[9.5pt]">KẾ TOÁN TRƯỞNG</p>
-                  <p className="text-[8.5pt] italic text-slate-600">(Ký, ghi rõ họ tên)</p>
-                  <div className="h-20" />
+                <div className="space-y-0.5">
+                  <p className="font-bold uppercase text-[10.5pt]">KẾ TOÁN TRƯỞNG</p>
+                  <p className="text-[9.5pt] italic">(Ký, ghi rõ họ tên)</p>
+                  <div className="h-24" />
                 </div>
-                <div className="space-y-1">
-                  <p className="font-bold uppercase text-[9.5pt]">NGƯỜI ĐẠI DIỆN PHÁP LUẬT</p>
-                  <p className="text-[8.5pt] italic text-slate-600">(Ký, đóng dấu & họ tên)</p>
-                  <div className="h-20" />
+                <div className="space-y-0.5">
+                  <p className="font-bold uppercase text-[10.5pt]">NGƯỜI ĐẠI DIỆN PHÁP LUẬT</p>
+                  <p className="text-[9.5pt] italic">(Ký, ghi rõ họ tên và đóng dấu)</p>
+                  <div className="h-24" />
                 </div>
               </div>
-            </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {confirmDialog && (

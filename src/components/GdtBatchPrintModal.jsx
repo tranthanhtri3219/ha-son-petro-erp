@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { getTctStatusMeta } from '../services/gdtInvoiceService';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 
@@ -102,7 +103,7 @@ export default function GdtBatchPrintModal({
     [safeInvoices]
   );
 
-  if (!isOpen || safeInvoices.length === 0) return null;
+  if (!isOpen || safeInvoices.length === 0 || typeof document === 'undefined') return null;
 
   const handlePrint = () => {
     if (typeof window !== 'undefined' && typeof window.print === 'function') {
@@ -110,32 +111,51 @@ export default function GdtBatchPrintModal({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-[130] bg-slate-900/70 flex items-center justify-center p-2 sm:p-4 print:static print:bg-white print:p-0 print:block">
+  const modalNode = (
+    <div
+      id="gdt-batch-print-portal"
+      className="fixed inset-0 z-[200] bg-slate-900/70 flex items-center justify-center p-2 sm:p-4 print:static print:inset-auto print:bg-white print:p-0 print:block"
+    >
       <style>{`
         @media print {
           @page {
             size: A4 ${printMode === 'SUMMARY_TABLE' ? 'landscape' : 'portrait'};
-            margin: 12mm 14mm;
+            margin: ${printMode === 'SUMMARY_TABLE' ? '12mm 14mm' : '15mm 15mm 15mm 20mm'};
           }
-          body {
+          body > *:not(#gdt-batch-print-portal) {
+            display: none !important;
+          }
+          #gdt-batch-print-portal {
+            position: static !important;
+            display: block !important;
+            background: #ffffff !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            overflow: visible !important;
+          }
+          #gdt-batch-print-root,
+          #gdt-batch-print-root * {
+            font-family: 'Times New Roman', Times, 'Liberation Serif', serif !important;
+            color: #000000 !important;
+            border-color: #000000 !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
           .gdt-batch-print-table thead {
-            display: table-header-group;
+            display: table-header-group !important;
           }
-          .gdt-batch-print-table tr {
-            break-inside: avoid;
-            page-break-inside: avoid;
+          .gdt-batch-print-table tr,
+          .signature-block {
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
           }
           .gdt-invoice-page-break {
-            break-after: page;
-            page-break-after: always;
+            break-after: page !important;
+            page-break-after: always !important;
           }
           .gdt-invoice-page-break:last-child {
-            break-after: auto;
-            page-break-after: auto;
+            break-after: auto !important;
+            page-break-after: auto !important;
           }
         }
       `}</style>
@@ -195,7 +215,10 @@ export default function GdtBatchPrintModal({
         </div>
 
         {/* Vùng nội dung in */}
-        <div className="overflow-y-auto p-4 sm:p-6 space-y-6 bg-slate-100/70 print:bg-white print:p-0 print:space-y-0 print:overflow-visible">
+        <div
+          id="gdt-batch-print-root"
+          className="legal-a4-doc overflow-y-auto p-4 sm:p-6 space-y-6 bg-slate-100/70 print:bg-white print:p-0 print:space-y-0 print:overflow-visible"
+        >
           {printMode === 'DETAIL_PAGES' ? (
             safeInvoices.map((inv, idx) => {
               const items = Array.isArray(inv.items) ? inv.items : [];
@@ -205,7 +228,7 @@ export default function GdtBatchPrintModal({
               return (
                 <article
                   key={inv.id || `${inv.invoice_series}-${inv.invoice_no}-${idx}`}
-                  className="gdt-invoice-page-break bg-white text-black border border-slate-300 rounded-lg shadow-sm p-6 sm:p-8 print:shadow-none print:border-0 print:rounded-none print:p-0"
+                  className="gdt-invoice-page-break legal-a4-doc bg-white text-black border border-black p-6 sm:p-8 print:shadow-none print:border-0 print:rounded-none print:p-0"
                 >
                   {/* Dải thông tin nhanh không in (nếu tờ này có file PDF gốc có logo của NCC) */}
                   {inv.pdf_storage_path && (
@@ -383,7 +406,7 @@ export default function GdtBatchPrintModal({
             })
           ) : (
             /* CHẾ ĐỘ BẢNG KÊ TỔNG HỢP A4 NGANG */
-            <article className="bg-white text-black border border-slate-300 rounded-lg shadow-sm p-6 print:shadow-none print:border-0 print:rounded-none print:p-0">
+            <article className="legal-a4-doc bg-white text-black border border-black p-6 print:shadow-none print:border-0 print:rounded-none print:p-0">
               <div className="text-center mb-4">
                 <h1 className="text-lg font-extrabold uppercase">
                   BẢNG KÊ HÓA ĐƠN ĐIỆN TỬ {direction === 'INBOUND' ? 'MUA VÀO' : 'BÁN RA'}
@@ -469,21 +492,21 @@ export default function GdtBatchPrintModal({
                 </tbody>
               </table>
 
-              <div className="break-inside-avoid grid grid-cols-3 gap-6 text-center text-xs pt-4">
+              <div className="signature-block break-inside-avoid grid grid-cols-3 gap-6 text-center text-[11pt] pt-5">
                 <div>
                   <div className="font-bold uppercase">Người lập biểu</div>
-                  <div className="italic text-[11px] text-slate-600">(Ký, họ tên)</div>
-                  <div className="h-14" />
+                  <div className="italic text-[10pt]">(Ký, ghi rõ họ tên)</div>
+                  <div className="h-20" />
                 </div>
                 <div>
                   <div className="font-bold uppercase">Kế toán trưởng</div>
-                  <div className="italic text-[11px] text-slate-600">(Ký, họ tên)</div>
-                  <div className="h-14" />
+                  <div className="italic text-[10pt]">(Ký, ghi rõ họ tên)</div>
+                  <div className="h-20" />
                 </div>
                 <div>
                   <div className="font-bold uppercase">Giám đốc</div>
-                  <div className="italic text-[11px] text-slate-600">(Ký, họ tên, đóng dấu)</div>
-                  <div className="h-14" />
+                  <div className="italic text-[10pt]">(Ký, họ tên, đóng dấu)</div>
+                  <div className="h-20" />
                 </div>
               </div>
             </article>
@@ -492,4 +515,6 @@ export default function GdtBatchPrintModal({
       </div>
     </div>
   );
+
+  return createPortal(modalNode, document.body);
 }

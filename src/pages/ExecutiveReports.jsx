@@ -917,7 +917,7 @@ export default function ExecutiveReports({ setActiveTab }) {
       <style>{`
         @page {
           size: A4 portrait;
-          margin: 12mm 15mm;
+          margin: 15mm 15mm 15mm 20mm;
         }
         @media print {
           body {

@@ -42,89 +42,92 @@ export default function PrintCompanyHeader({
 
   return (
     <div
-      className={`flex justify-between items-start pb-3 border-b border-black text-black text-[10pt] leading-tight break-inside-avoid print:break-inside-avoid select-none ${className}`.trim()}
+      className={`legal-a4-doc flex justify-between items-start gap-4 pb-3 border-b border-black text-black leading-snug break-inside-avoid print:break-inside-avoid ${className}`.trim()}
       style={{
+        fontFamily: "'Times New Roman', Times, 'Liberation Serif', serif",
         WebkitPrintColorAdjust: 'exact',
         printColorAdjust: 'exact',
       }}
     >
       {/* Khối bên trái: Pháp nhân công ty chuẩn lề trái theo NĐ 30/2020 & TT 99/2025 */}
-      <div className="flex-1 min-w-0 pr-3 sm:pr-4 text-left flex flex-col items-start">
+      <div className="flex-1 min-w-0 pr-2 text-left flex flex-col items-start">
         {showTopLogo && (
           <BrandLogo
             size="sm"
             hideIfEmpty
-            className="mb-2 h-7 sm:h-8 print:h-8 w-auto object-contain"
+            className="mb-1.5 h-7 print:h-7 w-auto object-contain"
           />
         )}
         <div className="flex flex-col w-full">
-          <p className="font-bold uppercase text-[10.5pt] sm:text-[11pt] tracking-tight sm:tracking-normal leading-snug text-black whitespace-nowrap">
+          <p className="font-bold uppercase text-[11pt] leading-[1.3] text-black">
             {companyName || 'Chưa cấu hình pháp nhân công ty'}
           </p>
-          <p className="text-[9.5pt] text-black mt-0.5">
-            Mã số thuế: <b>{taxCode || 'Chưa cấu hình'}</b>
+          <p className="text-[10pt] text-black mt-0.5 leading-[1.35]">
+            Mã số thuế: <b className="font-bold">{taxCode || 'Chưa cấu hình'}</b>
           </p>
-          <p className="text-[9pt] text-black leading-tight mt-0.5 break-words">
+          <p className="text-[9.5pt] text-black leading-[1.35] mt-0.5">
             Địa chỉ: {address || 'Chưa có dữ liệu'}
           </p>
           {(phone || hotline) && (
-            <p className="text-[8.5pt] text-black leading-tight mt-0.5">
-              {phone ? `Điện thoại: ${phone}` : ''}{phone && hotline ? ' • ' : ''}{hotline ? `Hotline: ${hotline}` : ''}
+            <p className="text-[9pt] text-black leading-[1.35] mt-0.5">
+              {phone ? `Điện thoại: ${phone}` : ''}
+              {phone && hotline ? ' — ' : ''}
+              {hotline ? `Hotline: ${hotline}` : ''}
             </p>
           )}
-          {voucherNo && !isNationalMotto && (
-            <p className="text-[9.5pt] font-bold text-black mt-1">
-              Số: {voucherNo}
+          {voucherNo && (
+            <p className="text-[10pt] text-black mt-1 leading-[1.35]">
+              Số: <b className="font-bold">{voucherNo}</b>
             </p>
           )}
           {scope && (
-            <p className="text-[9pt] text-black mt-0.5">
+            <p className="text-[9.5pt] text-black mt-0.5 leading-[1.35]">
               Phạm vi: <b>{scope}</b>
             </p>
           )}
         </div>
       </div>
 
-      {/* Khối bên phải: Mẫu số biểu mẫu hoặc Quốc hiệu - Tiêu ngữ */}
+      {/* Khối bên phải: Quốc hiệu - Tiêu ngữ (NĐ 30/2020) hoặc Mẫu số biểu mẫu (TT 99/2025) */}
       {isNationalMotto ? (
-        <div className="shrink-0 text-center flex flex-col items-center pl-2">
-          <p className="font-bold text-[10pt] sm:text-[10.5pt] uppercase text-black leading-snug tracking-tight sm:tracking-normal whitespace-nowrap">
+        <div className="shrink-0 text-center flex flex-col items-center pl-2" style={{ minWidth: '78mm' }}>
+          <p className="legal-motto-title text-[10.5pt] font-bold uppercase text-black whitespace-nowrap">
             CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
           </p>
-          <p className="font-bold text-[10.5pt] sm:text-[11.5pt] text-black mt-0.5 leading-snug border-b border-black pb-0.5 inline-block whitespace-nowrap">
+          <p className="legal-motto-sub text-[11.5pt] font-bold text-black mt-0.5 whitespace-nowrap">
             Độc lập - Tự do - Hạnh phúc
           </p>
           {voucherCode && (
-            <p className="font-bold text-[10pt] sm:text-[10.5pt] text-black mt-1.5 leading-snug whitespace-nowrap">
+            <p className="font-bold text-[10pt] text-black mt-1.5 leading-snug whitespace-nowrap">
               {voucherCode}
             </p>
           )}
           {legalRef && (
-            <p className="italic text-[8.5pt] text-black leading-snug mt-0.5 whitespace-nowrap">
-              ({legalRef})
+            <p className="italic text-[9pt] text-black leading-snug mt-0.5 max-w-[78mm]">
+              {legalRef.startsWith('(') ? legalRef : `(${legalRef})`}
             </p>
           )}
           {dateStr && (
-            <p className="italic text-[9.5pt] sm:text-[10pt] text-black mt-1 whitespace-nowrap">
+            <p className="italic text-[10.5pt] text-black mt-1.5 whitespace-nowrap">
               {dateStr}
             </p>
           )}
         </div>
       ) : (
-        <div className="shrink-0 text-center pl-2 max-w-[46%]">
+        <div className="shrink-0 text-center flex flex-col items-center pl-2" style={{ width: '68mm' }}>
           {voucherCode && (
-            <p className="font-bold text-[11pt] sm:text-[11.5pt] text-black leading-snug whitespace-nowrap">
+            <p className="font-bold text-[11pt] text-black leading-snug whitespace-nowrap">
               {voucherCode}
             </p>
           )}
-          <p className="italic text-[8.5pt] sm:text-[9pt] text-black mt-0.5 leading-snug">
+          <p className="italic text-[9.5pt] text-black mt-0.5 leading-[1.35]">
             {legalRef ||
               '(Ban hành kèm theo Thông tư số 99/2025/TT-BTC ngày 27/10/2025 của Bộ trưởng Bộ Tài chính)'}
           </p>
-          {voucherNo && (
-            <div className="text-[9.5pt] font-semibold text-black mt-1 whitespace-nowrap">
-              Số: <b>{voucherNo}</b>
-            </div>
+          {dateStr && (
+            <p className="italic text-[9.5pt] text-black mt-1 whitespace-nowrap">
+              {dateStr}
+            </p>
           )}
         </div>
       )}

@@ -911,7 +911,7 @@ export default function VoucherTemplates() {
       <style>{`
         @page {
           size: A4 portrait;
-          margin: 12mm 15mm;
+          margin: 15mm 15mm 15mm 20mm;
         }
         @media print {
           body {
@@ -1116,45 +1116,49 @@ export default function VoucherTemplates() {
                   </div>
                 )}
 
-                {/* Văn bản Quyết định A4 */}
-                <div className="space-y-6 max-w-3xl mx-auto font-serif text-[13pt] leading-relaxed text-black">
-                  <div className="grid grid-cols-2 text-center text-[11pt]">
-                    <div>
-                      <p className="font-bold uppercase tracking-wider">{companyLegal.companyName || 'Chưa cấu hình pháp nhân'}</p>
-                      <p className="text-[10pt] font-sans">MST: {companyLegal.taxCode || 'Chưa cấu hình'}</p>
-                      <p className="font-bold mt-1 text-[10pt]">
-                        Số: {tt99DecisionMeta.valid ? tt99DecisionMeta.decisionNo : 'Chưa cấu hình (thiếu mã viết tắt / MST)'}
+                {/* Văn bản Quyết định A4 chuẩn Nghị định 30/2020/NĐ-CP */}
+                <div className="legal-a4-doc space-y-5 max-w-3xl mx-auto text-[12.5pt] leading-[1.45] text-black">
+                  <div className="flex justify-between items-start gap-4 text-center break-inside-avoid">
+                    <div className="flex-1 min-w-0 pr-2">
+                      <p className="font-bold uppercase text-[11pt] leading-[1.3]">
+                        {companyLegal.companyName || 'CHƯA CẤU HÌNH PHÁP NHÂN'}
+                      </p>
+                      <div className="w-36 border-b border-black mx-auto mt-1 mb-1.5" />
+                      <p className="text-[10pt]">MST: <b>{companyLegal.taxCode || 'Chưa cấu hình'}</b></p>
+                      <p className="mt-1 text-[10.5pt]">
+                        Số: <b>{tt99DecisionMeta.valid ? tt99DecisionMeta.decisionNo : 'Chưa cấu hình (thiếu mã viết tắt / MST)'}</b>
                       </p>
                     </div>
-                    <div>
-                      <p className="font-bold uppercase">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p>
-                      <p className="font-bold underline text-[10.5pt]">Độc lập - Tự do - Hạnh phúc</p>
-                      <p className="italic text-[10pt] mt-1">TP. Hồ Chí Minh, ngày 02 tháng 01 năm 2026</p>
+                    <div className="shrink-0 text-center" style={{ minWidth: '82mm' }}>
+                      <p className="legal-motto-title text-[10.5pt]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p>
+                      <p className="legal-motto-sub text-[11.5pt] mt-0.5">Độc lập - Tự do - Hạnh phúc</p>
+                      <p className="italic text-[11pt] mt-2 whitespace-nowrap">TP. Hồ Chí Minh, ngày 02 tháng 01 năm 2026</p>
                     </div>
                   </div>
 
                   <div className="text-center pt-2">
-                    <h2 className="text-[16pt] font-bold uppercase tracking-wide">QUYẾT ĐỊNH</h2>
+                    <h2 className="text-[15.5pt] font-bold uppercase">QUYẾT ĐỊNH</h2>
                     <p className="text-[12pt] font-bold mt-1">
-                      Về việc Ban hành Hệ thống Biểu mẫu Chứng từ & Sổ Kế toán Doanh nghiệp
+                      Về việc Ban hành Hệ thống Biểu mẫu Chứng từ và Sổ Kế toán Doanh nghiệp
                     </p>
-                    <p className="text-[10.5pt] italic text-slate-700">
+                    <div className="w-40 border-b border-black mx-auto mt-1.5 mb-1.5" />
+                    <p className="text-[11pt] italic">
                       (Áp dụng theo Luật Kế toán 2015, Nghị định 70/2025/NĐ-CP và Thông tư 99/2025/TT-BTC)
                     </p>
                   </div>
 
-                  <div className="text-[11.5pt] italic space-y-1.5 text-justify">
+                  <div className="text-[12pt] italic space-y-1.5 text-justify">
                     <p>- Căn cứ Luật Doanh nghiệp số 59/2020/QH14 được Quốc hội thông qua ngày 17/06/2020;</p>
                     <p>- Căn cứ Luật Kế toán số 88/2015/QH13 được Quốc hội thông qua ngày 20/11/2015;</p>
                     <p>- Căn cứ Nghị định số 70/2025/NĐ-CP của Chính phủ quy định về quản lý hóa đơn điện tử kết nối trụ bơm xăng dầu;</p>
-                    <p>- Căn cứ Thông tư số 99/2025/TT-BTC ngày 24/11/2025 của Bộ Tài chính hướng dẫn Chế độ Kế toán Doanh nghiệp;</p>
+                    <p>- Căn cứ Thông tư số 99/2025/TT-BTC ngày 27/10/2025 của Bộ trưởng Bộ Tài chính hướng dẫn Chế độ Kế toán Doanh nghiệp;</p>
                     <p>- Căn cứ Điều lệ tổ chức và Quy chế quản lý tài chính nội bộ (QC-02) của {companyLegal.companyName};</p>
                     <p>- Xét đề nghị của Kế toán trưởng Công ty,</p>
                   </div>
 
-                  <div className="pt-2">
-                    <p className="text-center font-bold text-[13pt] uppercase tracking-wider mb-3">QUYẾT ĐỊNH:</p>
-                    <div className="space-y-4 text-justify text-[11.5pt]">
+                  <div className="pt-1">
+                    <p className="text-center font-bold text-[12.5pt] uppercase mb-3">QUYẾT ĐỊNH:</p>
+                    <div className="space-y-3.5 text-justify text-[12pt]">
                       <p>
                         <b>Điều 1.</b> Ban hành kèm theo Quyết định này Hệ thống 13 biểu mẫu chứng từ kế toán tiêu chuẩn (Phụ lục I) và Danh mục 7 cuốn Sổ Kế toán chính thức (Phụ lục II) áp dụng thống nhất tại Trụ sở chính và tất cả Cửa hàng bán lẻ xăng dầu trực thuộc {companyLegal.companyName}.
                       </p>
@@ -1163,7 +1167,7 @@ export default function VoucherTemplates() {
                         <br />
                         1. Toàn bộ chứng từ phát sinh phải được lập kịp thời, chính xác và đầy đủ 7 yếu tố quy định tại Điều 16 Luật Kế toán 2015.
                         <br />
-                        2. Quy tắc đánh số chứng từ: Tự động tăng dần theo tháng theo cú pháp <code className="font-mono font-bold">[LOẠI]-[YYMM]-[STT 4 số]</code>. Không được ngắt quãng hoặc xóa bỏ số chứng từ đã ghi sổ.
+                        2. Quy tắc đánh số chứng từ: Tự động tăng dần theo tháng theo cú pháp <b>[LOẠI]-[YYMM]-[STT 4 số]</b>. Không được ngắt quãng hoặc xóa bỏ số chứng từ đã ghi sổ.
                         <br />
                         3. Thực hiện nghiêm ngặt Quy chế QC-02: Mọi khoản chi/tạm ứng tiền mặt từ 5.000.000 đồng trở lên bắt buộc thực hiện qua Chuyển khoản ngân hàng.
                       </p>
@@ -1176,25 +1180,24 @@ export default function VoucherTemplates() {
                   </div>
 
                   {/* Khối chữ ký chừa khoảng trống ký sống & đóng dấu thực tế */}
-                  <div className="pt-8 grid grid-cols-2 text-[11pt] break-inside-avoid">
-                    <div>
+                  <div className="signature-block pt-6 grid grid-cols-2 text-[11.5pt] break-inside-avoid">
+                    <div className="text-[10.5pt]">
                       <p className="font-bold italic">Nơi nhận:</p>
-                      <p className="text-[10pt]">- Như Điều 3;</p>
-                      <p className="text-[10pt]">- Ban Kiểm soát Công ty;</p>
-                      <p className="text-[10pt]">- Lưu: VT, KT.</p>
+                      <p>- Như Điều 3;</p>
+                      <p>- Ban Kiểm soát Công ty;</p>
+                      <p>- Lưu: VT, KT.</p>
                     </div>
                     <div className="text-center">
-                      <p className="font-bold uppercase">{companyLegal.companyName}</p>
-                      <p className="font-bold uppercase text-[11pt]">GIÁM ĐỐC</p>
+                      <p className="font-bold uppercase">GIÁM ĐỐC</p>
                       <p className="italic text-[10pt]">(Ký, ghi rõ họ tên và đóng dấu)</p>
                       <div className="h-24" />
                     </div>
                   </div>
 
                   {/* Phụ lục I & II vắn tắt */}
-                  <div className="pt-6 border-t border-slate-200 text-[10pt] space-y-3 font-sans">
-                    <p className="font-bold uppercase text-slate-800">Phụ lục I: Danh mục 13 Biểu mẫu chứng từ kế toán tiêu chuẩn</p>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px] text-slate-600">
+                  <div className="pt-5 border-t border-black text-[10.5pt] space-y-2.5">
+                    <p className="font-bold uppercase">Phụ lục I: Danh mục 13 Biểu mẫu chứng từ kế toán tiêu chuẩn</p>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[10pt]">
                       <div>1. Phiếu Thu (Mẫu 01-TT)</div>
                       <div>2. Phiếu Chi (Mẫu 02-TT)</div>
                       <div>3. Giấy đề nghị tạm ứng (03-TT)</div>

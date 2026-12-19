@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { toPng } from 'html-to-image';
 import { numberToVietnameseWords } from '../utils/numberToVietnameseWords';
 import { getDirectorSealSignedUrl, DEFAULT_FRANCHISE_SUPPLIER } from '../services/fuelProcurementService';
@@ -28,8 +29,20 @@ function toWordsCap(amount) {
   return txt.charAt(0).toUpperCase() + txt.slice(1);
 }
 
+const A4_SHEET_STYLE = {
+  fontFamily: "'Times New Roman', Times, 'Liberation Serif', serif",
+  fontSize: '12pt',
+  lineHeight: '1.42',
+  color: '#000000',
+  width: '210mm',
+  minHeight: '296mm',
+  padding: '15mm 15mm 15mm 20mm',
+  boxSizing: 'border-box',
+  backgroundColor: '#ffffff',
+};
+
 // =============================================================================
-// 1. MẪU A4: ĐƠN ĐẶT HÀNG (KHỚP 100% BẢN PDF HÀ SƠN PETRO -> PETROLIMEX SÀI GÒN)
+// 1. MẪU A4: ĐƠN ĐẶT HÀNG (CHUẨN NĐ 30/2020 & BẢN GỐC HÀ SƠN PETRO -> PETROLIMEX)
 // =============================================================================
 export function PurchaseOrderPrintSheet({ order, companyLegal, showDirectorSeal = false, directorSealUrl = '' }) {
   const orderDate = parseDateParts(order?.order_date);
@@ -37,94 +50,95 @@ export function PurchaseOrderPrintSheet({ order, companyLegal, showDirectorSeal 
   const items = Array.isArray(order?.items) ? order.items : [];
   const totalAmount =
     Number(order?.total_amount || 0) ||
-    items.reduce((s, it) => s + Math.round(Number(it.line_total || Number(it.quantity_liters || 0) * Number(it.unit_price || 0))), 0);
+    items.reduce(
+      (s, it) => s + Math.round(Number(it.line_total || Number(it.quantity_liters || 0) * Number(it.unit_price || 0))),
+      0
+    );
 
   const shortCompanyName =
-    String(companyLegal?.shortName || '')
-      .trim() ||
+    String(companyLegal?.shortName || '').trim() ||
     String(companyLegal?.companyName || 'CTY TNHH HÀ SƠN PETRO')
       .replace(/^CÔNG TY/i, 'CTY')
       .toUpperCase();
-  const fullCompanyName = companyLegal?.companyName || 'Công Ty TNHH Hà Sơn Petro';
+  const fullCompanyName = companyLegal?.companyName || 'Công ty TNHH Hà Sơn Petro';
   const directorName = companyLegal?.signatories?.director || '';
   const supplierName = String(order?.supplier_name || DEFAULT_FRANCHISE_SUPPLIER).toUpperCase();
 
   return (
-    <div
-      className="bg-white text-black mx-auto w-[210mm] min-h-[275mm] px-[18mm] py-[14mm] leading-relaxed"
-      style={{ fontFamily: "'Times New Roman', Times, Georgia, serif", fontSize: '12.5pt' }}
-    >
-      {/* HEADER 2 CỘT */}
-      <div className="grid grid-cols-12 gap-2 items-start">
-        <div className="col-span-5 text-center">
-          <div className="font-bold uppercase text-[12pt] tracking-tight">{shortCompanyName}</div>
-          <div className="w-40 border-b border-black mx-auto mt-1 mb-2" />
-          <div className="text-[11.5pt] text-left pl-1">
+    <div className="legal-a4-doc bg-white text-black mx-auto" style={A4_SHEET_STYLE}>
+      {/* QUỐC HIỆU & TÊN ĐƠN VỊ CHUẨN NGHỊ ĐỊNH 30/2020/NĐ-CP */}
+      <div className="flex justify-between items-start gap-4 break-inside-avoid">
+        <div className="flex-1 min-w-0 text-center pr-2">
+          <div className="font-bold uppercase text-[11pt] leading-[1.3]">{shortCompanyName}</div>
+          <div className="w-36 border-b border-black mx-auto mt-1 mb-2" />
+          <div className="text-[11pt] text-center">
             Số:{' '}
-            <span className="font-semibold text-[#991B1B]">
+            <span className="font-bold legal-keep-red text-[#991B1B]">
               {order?.order_no || `01-${orderDate.dd}.${orderDate.mm}/${orderDate.yyyy}/ĐĐH`}
             </span>
           </div>
         </div>
-        <div className="col-span-7 text-center">
-          <div className="font-bold uppercase text-[11.5pt]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
-          <div className="font-bold text-[12pt] underline underline-offset-4">Độc lập - Tự do - Hạnh phúc</div>
-          <div className="italic text-[11.5pt] mt-2">
-            Tp Hồ Chí Minh, ngày <span className="text-[#991B1B] font-semibold not-italic">{orderDate.dd}</span> tháng{' '}
-            <span className="text-[#991B1B] font-semibold not-italic">{orderDate.mm}</span> năm {orderDate.yyyy}
+        <div className="shrink-0 text-center" style={{ minWidth: '82mm' }}>
+          <div className="legal-motto-title text-[10.5pt]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
+          <div className="legal-motto-sub text-[11.5pt] mt-0.5">Độc lập - Tự do - Hạnh phúc</div>
+          <div className="italic text-[11pt] mt-2 whitespace-nowrap">
+            TP. Hồ Chí Minh, ngày{' '}
+            <span className="legal-keep-red text-[#991B1B] font-bold not-italic">{orderDate.dd}</span> tháng{' '}
+            <span className="legal-keep-red text-[#991B1B] font-bold not-italic">{orderDate.mm}</span> năm{' '}
+            {orderDate.yyyy}
           </div>
         </div>
       </div>
 
       {/* TIÊU ĐỀ */}
-      <div className="text-center mt-6 mb-5">
-        <h1 className="text-[16pt] font-bold uppercase tracking-wide">ĐƠN ĐẶT HÀNG</h1>
+      <div className="text-center mt-7 mb-5">
+        <h1 className="text-[16pt] font-bold uppercase leading-tight">ĐƠN ĐẶT HÀNG</h1>
       </div>
 
       {/* KÍNH GỬI */}
-      <div className="flex items-baseline gap-6 mb-4 pl-6">
+      <div className="flex items-baseline gap-4 mb-4 pl-4">
         <span className="text-[12pt] whitespace-nowrap">Kính gửi:</span>
-        <span className="text-[12.5pt] font-bold uppercase flex-1 text-center pr-6">{supplierName}</span>
+        <span className="text-[12pt] font-bold uppercase flex-1 text-center pr-4">{supplierName}</span>
       </div>
 
       {/* 6 MỤC THÔNG TIN CHUẨN */}
-      <div className="space-y-1 text-[12pt]">
-        <p>
+      <div className="text-[12pt]">
+        <p className="mb-1.5 text-justify">
           <span className="font-bold">{fullCompanyName}</span> xin gửi đến Quý công ty đơn đặt hàng như sau:
         </p>
-        <table className="w-full border-collapse mt-1">
+        <table className="w-full border-collapse">
           <tbody>
             <tr>
-              <td className="w-8 py-0.5 align-top">1</td>
-              <td className="w-56 py-0.5 align-top">Kho nhận</td>
-              <td className="py-0.5 align-top font-semibold text-[#991B1B]">
+              <td className="w-7 py-0.5 align-top">1.</td>
+              <td className="w-52 py-0.5 align-top whitespace-nowrap">Kho nhận:</td>
+              <td className="py-0.5 align-top font-bold legal-keep-red text-[#991B1B]">
                 {order?.depot_name || 'Kho Petrolimex NB'}
               </td>
             </tr>
             <tr>
-              <td className="py-0.5 align-top">2</td>
-              <td className="py-0.5 align-top">Phương tiện nhận hàng</td>
+              <td className="py-0.5 align-top">2.</td>
+              <td className="py-0.5 align-top whitespace-nowrap">Phương tiện nhận hàng:</td>
               <td className="py-0.5 align-top">{order?.vehicle_info || 'Thông báo khi nhận hàng'}</td>
             </tr>
             <tr>
-              <td className="py-0.5 align-top">3</td>
-              <td className="py-0.5 align-top">Người nhận hàng</td>
+              <td className="py-0.5 align-top">3.</td>
+              <td className="py-0.5 align-top whitespace-nowrap">Người nhận hàng:</td>
               <td className="py-0.5 align-top">{order?.receiver_info || 'Thông báo khi nhận hàng'}</td>
             </tr>
             <tr>
-              <td className="py-0.5 align-top">4</td>
-              <td className="py-0.5 align-top">Thời gian nhận hàng</td>
-              <td className="py-0.5 align-top font-semibold text-[#991B1B]">
-                Ngày {deliveryDate.dd}-{deliveryDate.mm}-{deliveryDate.yyyy}
+              <td className="py-0.5 align-top">4.</td>
+              <td className="py-0.5 align-top whitespace-nowrap">Thời gian nhận hàng:</td>
+              <td className="py-0.5 align-top font-bold legal-keep-red text-[#991B1B]">
+                Ngày {deliveryDate.dd}/{deliveryDate.mm}/{deliveryDate.yyyy}
               </td>
             </tr>
             <tr>
-              <td className="py-0.5 align-top">5</td>
-              <td className="py-0.5 align-top">Thời gian thanh toán:</td>
+              <td className="py-0.5 align-top">5.</td>
+              <td className="py-0.5 align-top whitespace-nowrap">Thời gian thanh toán:</td>
               <td className="py-0.5 align-top">{order?.payment_terms || 'Theo thỏa thuận giữa hai bên'}</td>
             </tr>
             <tr>
-              <td className="py-0.5 align-top">6</td>
+              <td className="py-0.5 align-top">6.</td>
               <td colSpan={2} className="py-0.5 align-top">
                 Theo số lượng cụ thể như sau:
               </td>
@@ -134,32 +148,34 @@ export function PurchaseOrderPrintSheet({ order, companyLegal, showDirectorSeal 
       </div>
 
       {/* BẢNG 6 CỘT CHI TIẾT SỐ LƯỢNG & CK */}
-      <table className="w-full border-collapse border border-black mt-3 text-[11.5pt]">
+      <table className="legal-table border border-black mt-3 text-[11pt]">
         <thead>
           <tr>
-            <th rowSpan={2} className="border border-black px-2.5 py-2 text-center font-bold w-[30%]">
+            <th rowSpan={2} className="border border-black px-2 py-2 text-center w-[31%]">
               Mặt hàng
             </th>
-            <th rowSpan={2} className="border border-black px-2 py-2 text-center font-bold w-[9%]">
+            <th rowSpan={2} className="border border-black px-2 py-2 text-center w-[8%]">
               ĐVT
             </th>
-            <th rowSpan={2} className="border border-black px-2 py-2 text-center font-bold w-[15%]">
+            <th rowSpan={2} className="border border-black px-2 py-2 text-center w-[15%]">
               Số lượng
               <br />
               đăng ký
             </th>
-            <th rowSpan={2} className="border border-black px-2 py-2 text-center font-bold w-[14%]">
+            <th rowSpan={2} className="border border-black px-2 py-2 text-center w-[14%]">
               Đơn giá
               <br />
               (VNĐ)
             </th>
-            <th rowSpan={2} className="border border-black px-2 py-2 text-center font-bold w-[19%]">
-              Thành tiền (VNĐ)
+            <th rowSpan={2} className="border border-black px-2 py-2 text-center w-[20%]">
+              Thành tiền
+              <br />
+              (VNĐ)
             </th>
-            <th className="border border-black px-2 py-1 text-center font-bold w-[13%]">Ghi chú</th>
+            <th className="border border-black px-2 py-1 text-center w-[12%]">Ghi chú</th>
           </tr>
           <tr>
-            <th className="border border-black px-2 py-1 text-center font-bold">CK</th>
+            <th className="border border-black px-2 py-1 text-center">CK</th>
           </tr>
         </thead>
         <tbody>
@@ -172,41 +188,39 @@ export function PurchaseOrderPrintSheet({ order, companyLegal, showDirectorSeal 
               <tr key={`${it.item_code || idx}-${idx}`}>
                 <td className="border border-black px-2.5 py-2 text-left">{it.item_name || it.item_code}</td>
                 <td className="border border-black px-2 py-2 text-center">{it.unit || 'Lít'}</td>
-                <td className="border border-black px-2.5 py-2 text-right tabular-nums">{formatNum(qty)}</td>
-                <td className="border border-black px-2.5 py-2 text-right tabular-nums">{formatNum(price)}</td>
-                <td className="border border-black px-2.5 py-2 text-right tabular-nums">{formatNum(lineTotal)}</td>
-                <td className="border border-black px-2.5 py-2 text-right tabular-nums">{ck > 0 ? formatNum(ck) : ''}</td>
+                <td className="border border-black px-2.5 py-2 legal-num">{formatNum(qty)}</td>
+                <td className="border border-black px-2.5 py-2 legal-num">{formatNum(price)}</td>
+                <td className="border border-black px-2.5 py-2 legal-num">{formatNum(lineTotal)}</td>
+                <td className="border border-black px-2.5 py-2 legal-num">{ck > 0 ? formatNum(ck) : ''}</td>
               </tr>
             );
           })}
           <tr>
-            <td colSpan={4} className="border border-black px-2.5 py-2.5 text-center font-bold">
+            <td colSpan={4} className="border border-black px-2.5 py-2 text-center font-bold uppercase">
               Tổng cộng
             </td>
-            <td className="border border-black px-2.5 py-2.5 text-right font-bold tabular-nums">
-              {formatNum(totalAmount)}
-            </td>
-            <td className="border border-black px-2 py-2.5" />
+            <td className="border border-black px-2.5 py-2 legal-num font-bold">{formatNum(totalAmount)}</td>
+            <td className="border border-black px-2 py-2" />
           </tr>
         </tbody>
       </table>
 
       {/* BẰNG CHỮ */}
-      <p className="mt-2.5 italic text-[11.5pt]">
-        Bằng chữ: <span className="font-normal">{toWordsCap(totalAmount)}</span>
+      <p className="mt-3 text-[11.5pt]">
+        <i>Bằng chữ:</i> <b className="italic">{toWordsCap(totalAmount)}</b>
       </p>
 
       {/* XÁC NHẬN 2 BÊN */}
-      <div className="grid grid-cols-2 gap-8 mt-8 text-center">
+      <div className="signature-block grid grid-cols-2 gap-8 mt-9 text-center">
         <div>
           <div className="text-[11.5pt]">Xác nhận của</div>
-          <div className="font-bold uppercase text-[11.5pt] mt-1 leading-snug">{supplierName}</div>
+          <div className="font-bold uppercase text-[11pt] mt-0.5 leading-snug">{supplierName}</div>
           <div className="italic text-[10pt] mt-0.5">(Đại diện công ty ký tên và đóng dấu)</div>
           <div className="h-28" />
         </div>
         <div>
           <div className="text-[11.5pt]">Xác nhận của</div>
-          <div className="font-bold uppercase text-[11.5pt] mt-1 leading-snug">{shortCompanyName}</div>
+          <div className="font-bold uppercase text-[11pt] mt-0.5 leading-snug">{shortCompanyName}</div>
           <div className="italic text-[10pt] mt-0.5">(Đại diện công ty ký tên và đóng dấu)</div>
           <div className="h-28 flex items-center justify-center relative my-1">
             {showDirectorSeal && directorSealUrl ? (
@@ -218,9 +232,7 @@ export function PurchaseOrderPrintSheet({ order, companyLegal, showDirectorSeal 
               />
             ) : null}
           </div>
-          {directorName && !showDirectorSeal && (
-            <div className="font-bold text-[12pt] mt-1">{directorName}</div>
-          )}
+          {directorName && !showDirectorSeal && <div className="font-bold text-[11.5pt] mt-1">{directorName}</div>}
         </div>
       </div>
     </div>
@@ -228,7 +240,7 @@ export function PurchaseOrderPrintSheet({ order, companyLegal, showDirectorSeal 
 }
 
 // =============================================================================
-// 2. MẪU A4: GIẤY ĐỀ XUẤT MUA HÀNG (ĐXMH CHUẨN NỘI BỘ CÔNG TY)
+// 2. MẪU A4: GIẤY ĐỀ XUẤT MUA HÀNG (ĐXMH CHUẨN HÀNH CHÍNH NĐ 30/2020/NĐ-CP)
 // =============================================================================
 export function PurchaseRequisitionPrintSheet({ requisition, companyLegal, stationName = '' }) {
   const reqDate = parseDateParts(requisition?.requisition_date);
@@ -239,121 +251,142 @@ export function PurchaseRequisitionPrintSheet({ requisition, companyLegal, stati
     Number(requisition?.total_amount || 0) || items.reduce((s, it) => s + Number(it.line_total || 0), 0);
 
   return (
-    <div
-      className="bg-white text-black mx-auto w-[210mm] min-h-[275mm] px-[18mm] py-[14mm] leading-relaxed"
-      style={{ fontFamily: "'Times New Roman', Times, Georgia, serif", fontSize: '12pt' }}
-    >
-      <div className="flex justify-between items-start border-b border-black pb-3">
-        <div className="max-w-[60%]">
-          <div className="font-bold uppercase text-[11.5pt]">
+    <div className="legal-a4-doc bg-white text-black mx-auto" style={A4_SHEET_STYLE}>
+      {/* HEADER 2 CỘT CHUẨN NĐ 30/2020/NĐ-CP */}
+      <div className="flex justify-between items-start gap-4 border-b border-black pb-3 break-inside-avoid">
+        <div className="flex-1 min-w-0 text-left pr-2">
+          <div className="font-bold uppercase text-[11pt] leading-[1.3]">
             {companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
           </div>
-          <div className="text-[10.5pt]">
+          {companyLegal?.taxCode && (
+            <div className="text-[9.5pt] leading-[1.35] mt-0.5">
+              Mã số thuế: <b>{companyLegal.taxCode}</b>
+            </div>
+          )}
+          <div className="text-[9.5pt] leading-[1.35] mt-0.5">
             Địa chỉ: {companyLegal?.address || 'TP. Hồ Chí Minh'}
           </div>
-          {companyLegal?.taxCode && (
-            <div className="text-[10.5pt]">MST: {companyLegal.taxCode}</div>
-          )}
+          <div className="text-[10pt] mt-1">
+            Số: <b>{requisition?.requisition_no || 'ĐXMH'}</b>
+          </div>
         </div>
-        <div className="text-right text-[10.5pt]">
-          <div className="font-bold uppercase">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
-          <div className="font-bold underline underline-offset-2">Độc lập - Tự do - Hạnh phúc</div>
-          <div className="italic mt-1">
-            Số: <span className="not-italic font-bold">{requisition?.requisition_no || 'ĐXMH'}</span>
+
+        <div className="shrink-0 text-center" style={{ minWidth: '82mm' }}>
+          <div className="legal-motto-title text-[10.5pt]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
+          <div className="legal-motto-sub text-[11.5pt] mt-0.5">Độc lập - Tự do - Hạnh phúc</div>
+          <div className="italic text-[10pt] mt-2 whitespace-nowrap">
+            TP. Hồ Chí Minh, ngày {reqDate.dd} tháng {reqDate.mm} năm {reqDate.yyyy}
           </div>
         </div>
       </div>
 
-      <div className="text-center my-5">
-        <h1 className="text-[15.5pt] font-bold uppercase tracking-wide">GIẤY ĐỀ XUẤT MUA HÀNG</h1>
+      {/* TIÊU ĐỀ */}
+      <div className="text-center mt-5 mb-4">
+        <h1 className="text-[15.5pt] font-bold uppercase leading-tight">GIẤY ĐỀ XUẤT MUA HÀNG</h1>
         <div className="italic text-[11pt] mt-0.5">
-          Ngày {reqDate.dd} tháng {reqDate.mm} năm {reqDate.yyyy}
+          (V/v nhập bổ sung hàng hóa xăng dầu phục vụ kinh doanh)
         </div>
       </div>
 
-      <div className="space-y-1.5 text-[11.5pt] mb-4">
-        <div>
-          <b>Kính gửi:</b> Ban Giám Đốc {companyLegal?.companyName || 'Công ty TNHH Hà Sơn Petro'}
-        </div>
-        <div className="grid grid-cols-2 gap-x-6 gap-y-1">
-          <div>
-            <b>Người đề xuất:</b> {requisition?.created_by_name || 'Phòng Kinh doanh'}
-          </div>
-          <div>
-            <b>Cửa hàng / Bộ phận nhận:</b> {stationName || 'Toàn hệ thống / Kho trạm'}
-          </div>
-          <div>
-            <b>Nhà cung cấp đầu mối:</b> {requisition?.supplier_name || DEFAULT_FRANCHISE_SUPPLIER}
-          </div>
-          <div>
-            <b>Kho xuất hàng:</b> {requisition?.depot_name || 'Kho Petrolimex NB'}
-          </div>
-          <div>
-            <b>Ngày dự kiến nhận hàng:</b> {delivDate.dd}/{delivDate.mm}/{delivDate.yyyy}
-          </div>
-          <div>
-            <b>Trạng thái duyệt:</b>{' '}
-            {requisition?.status === 'APPROVED' || requisition?.status === 'CONVERTED'
-              ? `Đã duyệt (${requisition?.approved_by_name || 'Giám đốc'})`
-              : requisition?.status === 'REJECTED'
-                ? 'Đã từ chối'
-                : 'Chờ phê duyệt'}
-          </div>
-        </div>
-        <div>
-          <b>Lý do / Căn cứ đề xuất:</b>{' '}
-          {requisition?.reason || 'Nhập bổ sung tồn bồn phục vụ kinh doanh tại cửa hàng'}
-        </div>
-      </div>
+      {/* KHỐI THÔNG TIN CĂN THẲNG HÀNG KHÔNG VỠ DÒNG */}
+      <table className="w-full border-collapse text-[11.5pt] mb-4">
+        <tbody>
+          <tr>
+            <td className="w-[30%] py-1 align-top font-bold whitespace-nowrap">Kính gửi:</td>
+            <td className="py-1 align-top">
+              Ban Giám Đốc {companyLegal?.companyName || 'Công ty TNHH Hà Sơn Petro'}
+            </td>
+          </tr>
+          <tr>
+            <td className="py-1 align-top font-bold whitespace-nowrap">Người đề xuất:</td>
+            <td className="py-1 align-top">{requisition?.created_by_name || 'Phòng Kinh doanh'}</td>
+          </tr>
+          <tr>
+            <td className="py-1 align-top font-bold whitespace-nowrap">Đơn vị / Cửa hàng nhận:</td>
+            <td className="py-1 align-top">{stationName || 'Toàn hệ thống / Kho trạm'}</td>
+          </tr>
+          <tr>
+            <td className="py-1 align-top font-bold whitespace-nowrap">Nhà cung cấp đầu mối:</td>
+            <td className="py-1 align-top font-bold uppercase">
+              {requisition?.supplier_name || DEFAULT_FRANCHISE_SUPPLIER}
+            </td>
+          </tr>
+          <tr>
+            <td className="py-1 align-top font-bold whitespace-nowrap">Kho xuất / Ngày dự kiến:</td>
+            <td className="py-1 align-top">
+              {requisition?.depot_name || 'Kho Petrolimex NB'} — Ngày nhận dự kiến:{' '}
+              <b>
+                {delivDate.dd}/{delivDate.mm}/{delivDate.yyyy}
+              </b>
+            </td>
+          </tr>
+          <tr>
+            <td className="py-1 align-top font-bold whitespace-nowrap">Lý do / Căn cứ đề xuất:</td>
+            <td className="py-1 align-top text-justify">
+              {requisition?.reason || 'Nhập bổ sung tồn bồn phục vụ kinh doanh tại cửa hàng'}
+            </td>
+          </tr>
+          <tr>
+            <td className="py-1 align-top font-bold whitespace-nowrap">Trạng thái phê duyệt:</td>
+            <td className="py-1 align-top">
+              {requisition?.status === 'APPROVED' || requisition?.status === 'CONVERTED'
+                ? `Đã phê duyệt (${requisition?.approved_by_name || 'Giám đốc'})`
+                : requisition?.status === 'REJECTED'
+                  ? 'Không phê duyệt'
+                  : 'Trình Ban Giám Đốc phê duyệt'}
+            </td>
+          </tr>
+        </tbody>
+      </table>
 
-      <table className="w-full border-collapse border border-black text-[11pt]">
+      {/* BẢNG CHI TIẾT HÀNG HÓA */}
+      <table className="legal-table border border-black text-[10.5pt]">
         <thead>
-          <tr className="bg-slate-100">
-            <th className="border border-black px-2 py-2 text-center w-10">STT</th>
-            <th className="border border-black px-2 py-2 text-left">Mặt hàng xăng dầu</th>
-            <th className="border border-black px-2 py-2 text-center w-12">ĐVT</th>
-            <th className="border border-black px-2 py-2 text-right w-24">Số lượng</th>
-            <th className="border border-black px-2 py-2 text-right w-24">Giá bán lẻ</th>
-            <th className="border border-black px-2 py-2 text-right w-20">CK (đ/l)</th>
-            <th className="border border-black px-2 py-2 text-right w-24">Đơn giá mua</th>
-            <th className="border border-black px-2 py-2 text-right w-32">Thành tiền (VNĐ)</th>
+          <tr>
+            <th className="border border-black px-1.5 py-2 text-center w-[6%]">STT</th>
+            <th className="border border-black px-2 py-2 text-center w-[28%]">Mặt hàng xăng dầu</th>
+            <th className="border border-black px-1.5 py-2 text-center w-[7%]">ĐVT</th>
+            <th className="border border-black px-1.5 py-2 text-center w-[12%]">Số lượng</th>
+            <th className="border border-black px-1.5 py-2 text-center w-[12%]">Giá bán lẻ</th>
+            <th className="border border-black px-1.5 py-2 text-center w-[9%]">CK (đ/l)</th>
+            <th className="border border-black px-1.5 py-2 text-center w-[11%]">Đơn giá</th>
+            <th className="border border-black px-2 py-2 text-center w-[15%]">Thành tiền (VNĐ)</th>
           </tr>
         </thead>
         <tbody>
           {items.map((it, idx) => (
             <tr key={`${it.item_code || idx}-${idx}`}>
-              <td className="border border-black px-2 py-1.5 text-center">{idx + 1}</td>
-              <td className="border border-black px-2 py-1.5">{it.item_name || it.item_code}</td>
-              <td className="border border-black px-2 py-1.5 text-center">{it.unit || 'Lít'}</td>
-              <td className="border border-black px-2 py-1.5 text-right tabular-nums">{formatVndVi(it.quantity_liters)}</td>
-              <td className="border border-black px-2 py-1.5 text-right tabular-nums">
+              <td className="border border-black px-1.5 py-1.5 text-center">{idx + 1}</td>
+              <td className="border border-black px-2 py-1.5 text-left">{it.item_name || it.item_code}</td>
+              <td className="border border-black px-1.5 py-1.5 text-center">{it.unit || 'Lít'}</td>
+              <td className="border border-black px-1.5 py-1.5 legal-num">{formatVndVi(it.quantity_liters)}</td>
+              <td className="border border-black px-1.5 py-1.5 legal-num">
                 {Number(it.retail_price || 0) > 0 ? formatVndVi(it.retail_price) : '—'}
               </td>
-              <td className="border border-black px-2 py-1.5 text-right tabular-nums">
+              <td className="border border-black px-1.5 py-1.5 legal-num">
                 {Number(it.discount_per_liter || 0) > 0 ? formatVndVi(it.discount_per_liter) : '0'}
               </td>
-              <td className="border border-black px-2 py-1.5 text-right tabular-nums">{formatVndVi(it.unit_price)}</td>
-              <td className="border border-black px-2 py-1.5 text-right font-semibold tabular-nums">
-                {formatVndVi(it.line_total)}
-              </td>
+              <td className="border border-black px-1.5 py-1.5 legal-num">{formatVndVi(it.unit_price)}</td>
+              <td className="border border-black px-2 py-1.5 legal-num font-bold">{formatVndVi(it.line_total)}</td>
             </tr>
           ))}
           <tr className="font-bold">
-            <td colSpan={3} className="border border-black px-2 py-2 text-center">
-              TỔNG CỘNG
+            <td colSpan={3} className="border border-black px-2 py-2 text-center uppercase">
+              Tổng cộng
             </td>
-            <td className="border border-black px-2 py-2 text-right tabular-nums">{formatVndVi(totalLiters)}</td>
+            <td className="border border-black px-1.5 py-2 legal-num">{formatVndVi(totalLiters)}</td>
             <td colSpan={3} className="border border-black px-2 py-2" />
-            <td className="border border-black px-2 py-2 text-right tabular-nums">{formatVndVi(totalAmount)}</td>
+            <td className="border border-black px-2 py-2 legal-num">{formatVndVi(totalAmount)}</td>
           </tr>
         </tbody>
       </table>
 
-      <p className="mt-2.5 italic text-[11.5pt]">
-        Bằng chữ: <b>{toWordsCap(totalAmount)}</b>
+      <p className="mt-3 text-[11.5pt]">
+        <i>Tổng số tiền viết bằng chữ:</i> <b className="italic">{toWordsCap(totalAmount)}</b>
       </p>
 
-      <div className="grid grid-cols-3 gap-6 mt-10 text-center text-[11pt]">
+      {/* 3 CHỮ KÝ CHUẨN */}
+      <div className="signature-block grid grid-cols-3 gap-6 mt-10 text-center text-[11pt]">
         <div>
           <div className="font-bold uppercase">Người đề xuất</div>
           <div className="italic text-[10pt]">(Ký, ghi rõ họ tên)</div>
@@ -361,14 +394,14 @@ export function PurchaseRequisitionPrintSheet({ requisition, companyLegal, stati
           <div className="font-bold">{requisition?.created_by_name || ''}</div>
         </div>
         <div>
-          <div className="font-bold uppercase">Kế toán kiểm soát</div>
+          <div className="font-bold uppercase">Kế toán trưởng</div>
           <div className="italic text-[10pt]">(Ký, ghi rõ họ tên)</div>
           <div className="h-24" />
           <div className="font-bold">{companyLegal?.signatories?.chiefAccountant || ''}</div>
         </div>
         <div>
           <div className="font-bold uppercase">Giám đốc phê duyệt</div>
-          <div className="italic text-[10pt]">(Ký, đóng dấu)</div>
+          <div className="italic text-[10pt]">(Ký, họ tên, đóng dấu)</div>
           <div className="h-24" />
           <div className="font-bold">{requisition?.approved_by_name || companyLegal?.signatories?.director || ''}</div>
         </div>
@@ -378,7 +411,7 @@ export function PurchaseRequisitionPrintSheet({ requisition, companyLegal, stati
 }
 
 // =============================================================================
-// 3. MẪU A4: GIẤY ĐỀ NGHỊ THANH TOÁN (ĐNTT RIÊNG CHUẨN DOANH NGHIỆP)
+// 3. MẪU A4: GIẤY ĐỀ NGHỊ THANH TOÁN (MẪU SỐ 05-TT — THÔNG TƯ 99/2025/TT-BTC)
 // =============================================================================
 export function PaymentRequestPrintSheet({ request, companyLegal }) {
   const createdDate = parseDateParts(request?.created_at || request?.due_date);
@@ -393,104 +426,147 @@ export function PaymentRequestPrintSheet({ request, companyLegal }) {
       ? `Hóa đơn GTGT số: ${linkedInvoices.map((inv) => inv.invoice_no || inv).join(', ')}`
       : request?.title || 'Chứng từ đề nghị thanh toán đính kèm';
 
+  const paymentMethodLabel =
+    request?.payment_method === 'CASH' ? 'Tiền mặt (Phiếu chi)' : 'Chuyển khoản ngân hàng (Ủy nhiệm chi)';
+  const dueDateLabel = dueDate ? `${dueDate.dd}/${dueDate.mm}/${dueDate.yyyy}` : 'Thanh toán trong ngày';
+
   return (
-    <div
-      className="bg-white text-black mx-auto w-[210mm] min-h-[275mm] px-[18mm] py-[14mm] leading-relaxed"
-      style={{ fontFamily: "'Times New Roman', Times, Georgia, serif", fontSize: '12pt' }}
-    >
-      <div className="flex justify-between items-start border-b border-black pb-3">
-        <div className="max-w-[60%]">
-          <div className="font-bold uppercase text-[11.5pt]">
+    <div className="legal-a4-doc bg-white text-black mx-auto" style={A4_SHEET_STYLE}>
+      {/* HEADER 2 CỘT CHUẨN NGHỊ ĐỊNH 30/2020 & MẪU SỐ 05-TT (TT 99/2025/TT-BTC) */}
+      <div className="flex justify-between items-start gap-4 border-b border-black pb-3 break-inside-avoid">
+        <div className="flex-1 min-w-0 text-left pr-2">
+          <div className="font-bold uppercase text-[11pt] leading-[1.3]">
             {companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
           </div>
-          <div className="text-[10.5pt]">Địa chỉ: {companyLegal?.address || 'TP. Hồ Chí Minh'}</div>
-          {companyLegal?.taxCode && <div className="text-[10.5pt]">MST: {companyLegal.taxCode}</div>}
+          {companyLegal?.taxCode && (
+            <div className="text-[9.5pt] leading-[1.35] mt-0.5">
+              Mã số thuế: <b>{companyLegal.taxCode}</b>
+            </div>
+          )}
+          <div className="text-[9.5pt] leading-[1.35] mt-0.5">
+            Địa chỉ: {companyLegal?.address || 'TP. Hồ Chí Minh'}
+          </div>
+          <div className="text-[10pt] mt-1">
+            Số: <b>{request?.request_code || 'DNTT'}</b>
+          </div>
         </div>
-        <div className="text-right text-[10.5pt]">
-          <div className="font-bold uppercase">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
-          <div className="font-bold underline underline-offset-2">Độc lập - Tự do - Hạnh phúc</div>
-          <div className="mt-1">
-            Số: <span className="font-bold">{request?.request_code || 'DNTT'}</span>
+
+        <div className="shrink-0 text-center" style={{ minWidth: '82mm' }}>
+          <div className="legal-motto-title text-[10.5pt]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
+          <div className="legal-motto-sub text-[11.5pt] mt-0.5">Độc lập - Tự do - Hạnh phúc</div>
+          <div className="font-bold text-[10pt] mt-1.5">Mẫu số 05 - TT</div>
+          <div className="italic text-[8.5pt] leading-tight">
+            (Ban hành kèm theo Thông tư số 99/2025/TT-BTC
+            <br />
+            ngày 27/10/2025 của Bộ trưởng Bộ Tài chính)
           </div>
         </div>
       </div>
 
-      <div className="text-center my-5">
-        <h1 className="text-[16pt] font-bold uppercase tracking-wide">GIẤY ĐỀ NGHỊ THANH TOÁN</h1>
-        <div className="italic text-[11pt] mt-0.5">
+      {/* TIÊU ĐỀ VĂN BẢN */}
+      <div className="text-center mt-5 mb-4">
+        <h1 className="text-[16pt] font-bold uppercase leading-tight">GIẤY ĐỀ NGHỊ THANH TOÁN</h1>
+        <div className="italic text-[11pt] mt-1">
           Ngày {createdDate.dd} tháng {createdDate.mm} năm {createdDate.yyyy}
         </div>
       </div>
 
-      {/* THÔNG TIN CHUNG & THỤ HƯỞNG */}
-      <div className="space-y-1.5 text-[11.5pt] mb-4">
-        <div>
-          <b>Kính gửi:</b> Ban Giám Đốc &amp; Phòng Kế toán — Tài chính
-        </div>
-        <div className="grid grid-cols-2 gap-x-6 gap-y-1">
-          <div>
-            <b>Họ tên người đề nghị:</b> {request?.requester_name || 'Phòng Kinh doanh'}
-          </div>
-          <div>
-            <b>Bộ phận / Cửa hàng:</b> {request?.station_name || 'Văn phòng Công ty'}
-          </div>
-          <div>
-            <b>Hình thức thanh toán:</b>{' '}
-            {request?.payment_method === 'CASH' ? 'Tiền mặt (Phiếu chi)' : 'Chuyển khoản ngân hàng (UNC)'}
-          </div>
-          <div>
-            <b>Hạn thanh toán:</b>{' '}
-            {dueDate ? `${dueDate.dd}/${dueDate.mm}/${dueDate.yyyy}` : 'Thanh toán trong ngày'}
-          </div>
-        </div>
-        <div>
-          <b>Nội dung thanh toán:</b> {request?.reason || request?.title || 'Thanh toán tiền hàng hóa / dịch vụ'}
-        </div>
-        <div>
-          <b>Căn cứ chứng từ:</b> {basisLabel}
-        </div>
+      {/* KHỐI THÔNG TIN ĐỀ NGHỊ (BẢNG CĂN THẲNG LỀ, KHÔNG GÃY TỪ LẺ) */}
+      <table className="w-full border-collapse text-[11.5pt] mb-3.5">
+        <tbody>
+          <tr>
+            <td className="w-[28%] py-1 align-top font-bold whitespace-nowrap">Kính gửi:</td>
+            <td className="py-1 align-top">Ban Giám Đốc và Phòng Kế toán – Tài chính</td>
+          </tr>
+          <tr>
+            <td className="py-1 align-top font-bold whitespace-nowrap">Họ và tên người đề nghị:</td>
+            <td className="py-1 align-top">
+              <b>{request?.requester_name || 'Phòng Kinh doanh'}</b>
+            </td>
+          </tr>
+          <tr>
+            <td className="py-1 align-top font-bold whitespace-nowrap">Bộ phận / Cửa hàng:</td>
+            <td className="py-1 align-top">{request?.station_name || 'Văn phòng Công ty'}</td>
+          </tr>
+          <tr>
+            <td className="py-1 align-top font-bold whitespace-nowrap">Hình thức thanh toán:</td>
+            <td className="py-1 align-top">
+              {paymentMethodLabel}
+              <span className="ml-6">
+                <b>Hạn thanh toán:</b> {dueDateLabel}
+              </span>
+            </td>
+          </tr>
+          <tr>
+            <td className="py-1 align-top font-bold whitespace-nowrap">Nội dung thanh toán:</td>
+            <td className="py-1 align-top text-justify">
+              {request?.reason || request?.title || 'Thanh toán tiền hàng hóa, dịch vụ theo chứng từ đính kèm'}
+            </td>
+          </tr>
+          <tr>
+            <td className="py-1 align-top font-bold whitespace-nowrap">Căn cứ chứng từ kèm theo:</td>
+            <td className="py-1 align-top">{basisLabel}</td>
+          </tr>
+        </tbody>
+      </table>
 
-        {/* KHỐI THÔNG TIN THỤ HƯỞNG */}
-        <div className="mt-3 p-3 border border-black bg-slate-50/50 space-y-1">
-          <div className="font-bold uppercase text-[11pt] underline underline-offset-2">
-            Thông tin đơn vị thụ hưởng
-          </div>
-          <div>
-            <b>Tên đơn vị / Cá nhân nhận tiền:</b>{' '}
-            <span className="font-bold uppercase">{request?.beneficiary_info || '—'}</span>
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <b>Số tài khoản:</b>{' '}
-              <span className="font-bold">{request?.beneficiary_bank_account || 'Theo hợp đồng / Hóa đơn đính kèm'}</span>
-            </div>
-            <div>
-              <b>Tại Ngân hàng:</b> {request?.beneficiary_bank_name || '—'}
-            </div>
-          </div>
+      {/* KHỐI THÔNG TIN ĐƠN VỊ THỤ HƯỞNG */}
+      <div className="border border-black px-3.5 py-2.5 mb-4 break-inside-avoid bg-[#FAFAFA]">
+        <div className="font-bold uppercase text-[10.5pt] border-b border-black pb-1 mb-1.5">
+          Thông tin đơn vị thụ hưởng
         </div>
+        <table className="w-full border-collapse text-[11pt]">
+          <tbody>
+            <tr>
+              <td className="w-[30%] py-0.5 align-top font-bold whitespace-nowrap">Đơn vị / Cá nhân nhận tiền:</td>
+              <td className="py-0.5 align-top font-bold uppercase">{request?.beneficiary_info || 'Theo chứng từ đính kèm'}</td>
+            </tr>
+            <tr>
+              <td className="py-0.5 align-top font-bold whitespace-nowrap">Số tài khoản thụ hưởng:</td>
+              <td className="py-0.5 align-top">
+                <b>{request?.beneficiary_bank_account || 'Theo hợp đồng / Hóa đơn đính kèm'}</b>
+                {request?.beneficiary_bank_name ? (
+                  <span className="ml-4">
+                    <b>Tại Ngân hàng:</b> {request.beneficiary_bank_name}
+                  </span>
+                ) : null}
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
 
-      {/* BẢNG KÊ CHI TIẾT */}
-      <table className="w-full border-collapse border border-black text-[11pt]">
+      {/* BẢNG KÊ CHI TIẾT THANH TOÁN */}
+      <table className="legal-table border border-black text-[11pt]">
         <thead>
-          <tr className="bg-slate-100">
-            <th className="border border-black px-2 py-2 text-center w-10">STT</th>
-            <th className="border border-black px-2.5 py-2 text-left">Diễn giải chi tiết / Chứng từ / Mặt hàng</th>
-            <th className="border border-black px-2.5 py-2 text-right w-36">Số lượng / Ghi chú</th>
-            <th className="border border-black px-2.5 py-2 text-right w-36">Số tiền (VNĐ)</th>
+          <tr>
+            <th className="border border-black px-2 py-2 text-center w-[7%]">STT</th>
+            <th className="border border-black px-2.5 py-2 text-center w-[45%]">
+              Diễn giải chi tiết / Chứng từ / Mặt hàng
+            </th>
+            <th className="border border-black px-2 py-2 text-center w-[26%] whitespace-nowrap">
+              Số lượng / Đơn giá
+            </th>
+            <th className="border border-black px-2.5 py-2 text-center w-[22%] whitespace-nowrap">
+              Số tiền (VNĐ)
+            </th>
           </tr>
         </thead>
         <tbody>
           {lineItems.length > 0 ? (
             lineItems.map((ln, idx) => (
               <tr key={idx}>
-                <td className="border border-black px-2 py-1.5 text-center">{idx + 1}</td>
-                <td className="border border-black px-2.5 py-1.5">{ln.label || ln.item_name || ln.description}</td>
-                <td className="border border-black px-2.5 py-1.5 text-right tabular-nums">
-                  {ln.meta || (ln.quantity_liters ? `${formatVndVi(ln.quantity_liters)} lít × ${formatVndVi(ln.unit_price)}` : '—')}
+                <td className="border border-black px-2 py-2 text-center">{idx + 1}</td>
+                <td className="border border-black px-2.5 py-2 text-left">
+                  {ln.label || ln.item_name || ln.description}
                 </td>
-                <td className="border border-black px-2.5 py-1.5 text-right font-semibold tabular-nums">
+                <td className="border border-black px-2 py-2 text-right tabular-nums whitespace-nowrap">
+                  {ln.meta ||
+                    (ln.quantity_liters
+                      ? `${formatVndVi(ln.quantity_liters)} lít × ${formatVndVi(ln.unit_price)}`
+                      : '—')}
+                </td>
+                <td className="border border-black px-2.5 py-2 legal-num font-bold">
                   {formatVndVi(ln.amount ?? ln.line_total)}
                 </td>
               </tr>
@@ -498,52 +574,53 @@ export function PaymentRequestPrintSheet({ request, companyLegal }) {
           ) : (
             <tr>
               <td className="border border-black px-2 py-2 text-center">1</td>
-              <td className="border border-black px-2.5 py-2">{request?.title || request?.reason}</td>
-              <td className="border border-black px-2.5 py-2 text-right">1 bộ chứng từ</td>
-              <td className="border border-black px-2.5 py-2 text-right font-semibold tabular-nums">
-                {formatVndVi(totalAmount)}
-              </td>
+              <td className="border border-black px-2.5 py-2 text-left">{request?.title || request?.reason}</td>
+              <td className="border border-black px-2 py-2 text-center whitespace-nowrap">01 bộ chứng từ</td>
+              <td className="border border-black px-2.5 py-2 legal-num font-bold">{formatVndVi(totalAmount)}</td>
             </tr>
           )}
           <tr className="font-bold">
-            <td colSpan={3} className="border border-black px-2.5 py-2 text-center">
-              TỔNG SỐ TIỀN ĐỀ NGHỊ THANH TOÁN
+            <td colSpan={3} className="border border-black px-2.5 py-2 text-center uppercase">
+              Tổng cộng số tiền đề nghị thanh toán
             </td>
-            <td className="border border-black px-2.5 py-2 text-right tabular-nums text-[12pt]">
-              {formatVndVi(totalAmount)}
-            </td>
+            <td className="border border-black px-2.5 py-2 legal-num text-[11.5pt]">{formatVndVi(totalAmount)}</td>
           </tr>
         </tbody>
       </table>
 
-      <p className="mt-2.5 italic text-[11.5pt]">
-        Bằng chữ: <b>{toWordsCap(totalAmount)}</b>
+      <p className="mt-3 text-[11.5pt]">
+        <i>Số tiền viết bằng chữ:</i> <b className="italic">{toWordsCap(totalAmount)}</b>
       </p>
 
-      {/* 4 CHỮ KÝ CHUẨN QUY TRÌNH KIỂM SOÁT CHI */}
-      <div className="grid grid-cols-4 gap-3 mt-10 text-center text-[10.5pt]">
-        <div>
-          <div className="font-bold uppercase">Người đề nghị</div>
-          <div className="italic text-[9.5pt]">(Ký, ghi rõ họ tên)</div>
-          <div className="h-24" />
-          <div className="font-bold">{request?.requester_name || ''}</div>
+      {/* 4 CHỮ KÝ CHUẨN KIỂM SOÁT CHI TT99 */}
+      <div className="signature-block mt-8 pt-2">
+        <div className="text-right italic text-[10.5pt] mb-3">
+          TP. Hồ Chí Minh, ngày {createdDate.dd} tháng {createdDate.mm} năm {createdDate.yyyy}
         </div>
-        <div>
-          <div className="font-bold uppercase">Trưởng bộ phận</div>
-          <div className="italic text-[9.5pt]">(Ký, ghi rõ họ tên)</div>
-          <div className="h-24" />
-        </div>
-        <div>
-          <div className="font-bold uppercase">Kế toán trưởng</div>
-          <div className="italic text-[9.5pt]">(Ký, ghi rõ họ tên)</div>
-          <div className="h-24" />
-          <div className="font-bold">{companyLegal?.signatories?.chiefAccountant || ''}</div>
-        </div>
-        <div>
-          <div className="font-bold uppercase">Giám đốc duyệt chi</div>
-          <div className="italic text-[9.5pt]">(Ký, đóng dấu)</div>
-          <div className="h-24" />
-          <div className="font-bold">{companyLegal?.signatories?.director || ''}</div>
+        <div className="grid grid-cols-4 gap-3 text-center text-[10.5pt]">
+          <div>
+            <div className="font-bold uppercase">Người đề nghị</div>
+            <div className="italic text-[9.5pt]">(Ký, ghi rõ họ tên)</div>
+            <div className="h-24" />
+            <div className="font-bold">{request?.requester_name || ''}</div>
+          </div>
+          <div>
+            <div className="font-bold uppercase">Trưởng bộ phận</div>
+            <div className="italic text-[9.5pt]">(Ký, ghi rõ họ tên)</div>
+            <div className="h-24" />
+          </div>
+          <div>
+            <div className="font-bold uppercase">Kế toán trưởng</div>
+            <div className="italic text-[9.5pt]">(Ký, ghi rõ họ tên)</div>
+            <div className="h-24" />
+            <div className="font-bold">{companyLegal?.signatories?.chiefAccountant || ''}</div>
+          </div>
+          <div>
+            <div className="font-bold uppercase">Giám đốc duyệt chi</div>
+            <div className="italic text-[9.5pt]">(Ký, họ tên, đóng dấu)</div>
+            <div className="h-24" />
+            <div className="font-bold">{companyLegal?.signatories?.director || ''}</div>
+          </div>
         </div>
       </div>
     </div>
@@ -551,7 +628,7 @@ export function PaymentRequestPrintSheet({ request, companyLegal }) {
 }
 
 // =============================================================================
-// 4. MODAL XEM TRƯỚC, IN A4, XUẤT PNG ZALO & BẬT/TẮT CON DẤU GIÁM ĐỐC
+// 4. MODAL XEM TRƯỚC, IN A4 (PORTAL CÔ LẬP 100%), XUẤT PNG ZALO & CON DẤU GĐ
 // =============================================================================
 export default function ProcurementPrintModal({
   docType, // 'ORDER' | 'REQUISITION' | 'PAYMENT_REQUEST'
@@ -587,7 +664,7 @@ export default function ProcurementPrintModal({
     };
   }, [showDirectorSeal, sealPath]);
 
-  if (!record) return null;
+  if (!record || typeof document === 'undefined') return null;
 
   const titleLabel =
     docType === 'ORDER'
@@ -605,8 +682,10 @@ export default function ProcurementPrintModal({
         backgroundColor: '#ffffff',
         cacheBust: true,
       });
-      const safeCode = String(record.order_no || record.requisition_no || record.request_code || 'chung_tu')
-        .replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safeCode = String(record.order_no || record.requisition_no || record.request_code || 'chung_tu').replace(
+        /[^a-zA-Z0-9_-]/g,
+        '_'
+      );
       const link = document.createElement('a');
       link.download = `${safeCode}.png`;
       link.href = dataUrl;
@@ -616,23 +695,29 @@ export default function ProcurementPrintModal({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/55 flex flex-col items-center justify-start overflow-y-auto p-4 print:static print:inset-auto print:bg-white print:p-0">
-      {/* CSS in A4 cô lập chỉ in đúng tờ chứng từ */}
+  const modalContent = (
+    <div
+      id="procurement-a4-print-portal"
+      className="fixed inset-0 z-[200] bg-slate-900/60 flex flex-col items-center justify-start overflow-y-auto p-4 print:static print:inset-auto print:bg-white print:p-0 print:block"
+    >
       <style>{`
         @media print {
-          body * { visibility: hidden !important; }
-          #procurement-a4-print-root, #procurement-a4-print-root * { visibility: visible !important; }
+          @page { size: A4 portrait; margin: 0; }
+          body > *:not(#procurement-a4-print-portal) { display: none !important; }
+          #procurement-a4-print-portal {
+            position: static !important;
+            display: block !important;
+            background: #ffffff !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            overflow: visible !important;
+          }
           #procurement-a4-print-root {
-            position: absolute !important;
-            left: 0 !important;
-            top: 0 !important;
             width: 210mm !important;
             margin: 0 !important;
             box-shadow: none !important;
             border: none !important;
           }
-          @page { size: A4 portrait; margin: 0; }
         }
       `}</style>
 
@@ -677,7 +762,7 @@ export default function ProcurementPrintModal({
         </div>
       </div>
 
-      {/* Tờ A4 */}
+      {/* Tờ A4 chuẩn NĐ 30/2020 & TT99/2025 */}
       <div
         id="procurement-a4-print-root"
         ref={sheetRef}
@@ -704,4 +789,6 @@ export default function ProcurementPrintModal({
       </div>
     </div>
   );
+
+  return createPortal(modalContent, document.body);
 }

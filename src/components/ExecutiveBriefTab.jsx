@@ -611,8 +611,11 @@ export default function ExecutiveBriefTab() {
         </button>
       </div>
 
-      {/* KHUNG BÁO CÁO CHÍNH (Hỗ trợ in A4 chuẩn mực) */}
-      <div className="space-y-5 print:space-y-3 print:bg-white print:text-black">
+      {/* KHUNG BÁO CÁO CHÍNH (Gắn #printable-tt99-report để in A4 chuẩn mực, không bị trang trắng) */}
+      <div
+        id="printable-tt99-report"
+        className="space-y-5 print:space-y-3 print:bg-white print:text-black print:font-serif"
+      >
         {/* Header pháp nhân chỉ hiện khi In A4 */}
         <div className="hidden print:block">
           <PrintCompanyHeader

@@ -1,4 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { toPng } from 'html-to-image';
 import UnifiedPrintTemplate from './UnifiedPrintTemplate';
 import { useData } from '../contexts/DataContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -35,29 +37,23 @@ const VOUCHER_TYPE_NAMES = {
   QDDG: { title: 'QUYẾT ĐỊNH ĐIỀU CHỈNH GIÁ BÁN LẺ', code: 'QĐDG', legalRef: 'Nghị định 80/2023/NĐ-CP & Công văn Liên Bộ Công Thương - Tài chính' },
 };
 
-export default function VoucherPreviewModal({
-  isOpen,
-  onClose,
-  voucherNo,
-  voucherData,
-}) {
+export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, voucherData }) {
   const { voucherVault = [], allJournalEntries = [], systemConfig, stations = [] } = useData() || {};
   const { userProfile } = useAuth() || {};
   const [printBlockedMsg, setPrintBlockedMsg] = useState('');
+  const [exportingPng, setExportingPng] = useState(false);
+  const sheetRef = useRef(null);
 
-  // Tìm kiếm thông tin voucher trong kho voucherVault hoặc dựng nhanh từ allJournalEntries
   const activeVoucher = useMemo(() => {
     if (voucherData) return voucherData;
     if (!voucherNo) return null;
 
-    // 1. Tìm trong voucherVault
     const fromVault = voucherVault.find(
-      (v) => (v.voucher_no || '').trim().toUpperCase() === voucherNo.trim().toUpperCase() ||
-             v.id === voucherNo
+      (v) =>
+        (v.voucher_no || '').trim().toUpperCase() === voucherNo.trim().toUpperCase() || v.id === voucherNo
     );
     if (fromVault) return fromVault;
 
-    // 2. Dựng nhanh từ allJournalEntries nếu là bút toán cũ
     const matchedEntries = allJournalEntries.filter(
       (e) => (e.voucher_no || '').trim().toUpperCase() === voucherNo.trim().toUpperCase()
     );
@@ -120,32 +116,27 @@ export default function VoucherPreviewModal({
 
   const legalInfo = systemConfig?.companyLegal || {};
   const companyLegalName = legalInfo.companyName || legalInfo.shortName || '';
-  const companyTaxCode = legalInfo.taxCode || '';
-  const companyAddress = legalInfo.address || '';
+  const directorName = legalInfo.signatories?.director || legalInfo.directorName || '';
 
   const stationName = useMemo(() => {
     const st = (stations || []).find(
-      (s) => s.id === activeVoucher?.station_id || s.code === activeVoucher?.station_id || s.station_code === activeVoucher?.station_id
+      (s) =>
+        s.id === activeVoucher?.station_id ||
+        s.code === activeVoucher?.station_id ||
+        s.station_code === activeVoucher?.station_id
     );
     return st?.station_name || st?.name || activeVoucher?.station_id || companyLegalName;
   }, [stations, activeVoucher, companyLegalName]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
-  const signatories = {
-    director: legalInfo.signatories?.director || legalInfo.directorName || '',
-    chiefAccountant: legalInfo.signatories?.chiefAccountant || legalInfo.chiefAccountantName || '',
-    treasurer: legalInfo.signatories?.treasurer || '',
-    preparer: legalInfo.signatories?.preparer || userProfile?.full_name || '',
-  };
-
-  const typeConfig = VOUCHER_TYPE_NAMES[activeVoucher?.voucher_type] || {
+  const vTypeUpper = String(activeVoucher?.voucher_type || '').toUpperCase();
+  const typeConfig = VOUCHER_TYPE_NAMES[vTypeUpper] || {
     title: 'CHỨNG TỪ KẾ TOÁN',
     code: 'Mẫu TT99/2025/TT-BTC',
     legalRef: 'Thông tư số 99/2025/TT-BTC',
   };
 
-  const vTypeUpper = String(activeVoucher?.voucher_type || '').toUpperCase();
   const printReadiness = validatePrintDocumentReadiness({
     companyLegal: legalInfo,
     debitAccount:
@@ -172,121 +163,171 @@ export default function VoucherPreviewModal({
     window.print();
   };
 
+  const handleExportPng = async () => {
+    if (!sheetRef.current || exportingPng) return;
+    setExportingPng(true);
+    try {
+      const dataUrl = await toPng(sheetRef.current, {
+        pixelRatio: 2.4,
+        backgroundColor: '#ffffff',
+        cacheBust: true,
+      });
+      const safeCode = String(activeVoucher?.voucher_no || voucherNo || 'chung_tu').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const link = document.createElement('a');
+      link.download = `${safeCode}.png`;
+      link.href = dataUrl;
+      link.click();
+    } finally {
+      setExportingPng(false);
+    }
+  };
+
   const rawDateStr = String(activeVoucher?.voucher_date || getTodayVN()).slice(0, 10);
   const dateParts = rawDateStr.split('-');
   const yearStr = dateParts[0] || String(new Date().getFullYear());
   const monthStr = (dateParts[1] || '01').padStart(2, '0');
   const dayStr = (dateParts[2] || '01').padStart(2, '0');
 
-  const isBankCredit = activeVoucher?.voucher_type === 'BC';
-  const isBankDebitUnc = activeVoucher?.voucher_type === 'BN' || activeVoucher?.voucher_type === 'UNC';
-  const isCashCountSheet = activeVoucher?.voucher_type === 'KKQ';
+  const isBankCredit = vTypeUpper === 'BC';
+  const isBankDebitUnc = vTypeUpper === 'BN' || vTypeUpper === 'UNC';
   const bankAccCode = isBankCredit ? activeVoucher?.debit_account : isBankDebitUnc ? activeVoucher?.credit_account : '';
   const matchedBankConfig = (legalInfo.bankAccounts || systemConfig?.bankingAndCredit?.bankAccounts || []).find(
     (b) => b.sub_account === bankAccCode || b.account_no === bankAccCode
   );
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#12232B]/40 overflow-y-auto print:p-0 print:bg-white print:static">
-      <div className="relative w-full max-w-3xl bg-[var(--surface)] rounded-[var(--radius-md)] border border-[var(--line)] my-auto overflow-hidden print:border-none print:max-w-none print:w-full">
-        {/* Modal Toolbar (Ẩn khi In) */}
-        <div className="flex items-center justify-between px-4 py-3 bg-[var(--surface-muted)] border-b border-[var(--line)] print:hidden">
+  const modalNode = (
+    <div
+      id="voucher-preview-print-portal"
+      className="fixed inset-0 z-[200] flex flex-col items-center justify-start p-3 sm:p-5 bg-[#12232B]/55 overflow-y-auto print:static print:inset-auto print:p-0 print:bg-white print:block"
+    >
+      <style>{`
+        @media print {
+          @page { size: A4 portrait; margin: 0; }
+          body > *:not(#voucher-preview-print-portal) { display: none !important; }
+          #voucher-preview-print-portal {
+            position: static !important;
+            display: block !important;
+            background: #ffffff !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            overflow: visible !important;
+          }
+          #voucher-preview-print-root {
+            width: 210mm !important;
+            margin: 0 !important;
+            box-shadow: none !important;
+            border: none !important;
+          }
+        }
+      `}</style>
+
+      {/* Thanh công cụ in (Ẩn khi In) */}
+      <div className="w-full max-w-[210mm] bg-[var(--surface)] rounded-[var(--radius-md)] border border-[var(--line)] mb-3 overflow-hidden print:hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[var(--surface-muted)]">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--teal-soft)] text-[var(--teal)] flex items-center justify-center shrink-0">
               <i className="ph ph-file-text text-[16px] leading-none" aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <h3 className="erp-card-title truncate">
-                Chi tiết & In chứng từ:{' '}
+                {typeConfig.title}:{' '}
                 <span className="erp-mono text-[var(--teal)]">{activeVoucher?.voucher_no || voucherNo}</span>
               </h3>
               <p className="text-[11px] leading-4 text-[var(--mute)]">
-                Chuẩn Điều 16 Luật Kế toán & Thông tư 99/2025/TT-BTC
+                Chuẩn Nghị định 30/2020/NĐ-CP &amp; Thông tư 99/2025/TT-BTC
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              icon={exportingPng ? 'ph-spinner' : 'ph-image'}
+              disabled={exportingPng || !printReadiness.allowed}
+              onClick={handleExportPng}
+            >
+              {exportingPng ? 'Đang xuất...' : 'Tải ảnh PNG (Zalo)'}
+            </Button>
             <Button
               variant="primary"
-              size="lg"
+              size="sm"
               icon="ph-printer"
               disabled={!printReadiness.allowed}
               onClick={handlePrint}
             >
-              In phiếu này (A4)
+              In A4 / PDF
             </Button>
-            <Button
-              variant="secondary"
-              size="lg"
-              icon="ph-x"
-              onClick={onClose}
-              aria-label="Đóng xem trước chứng từ"
-            >
+            <Button variant="secondary" size="sm" icon="ph-x" onClick={onClose} aria-label="Đóng xem trước chứng từ">
               Đóng
             </Button>
           </div>
         </div>
-
         {(!printReadiness.allowed || printBlockedMsg) && (
-          <div className="mx-4 mt-3 p-3 rounded-[var(--radius-md)] bg-[var(--flame-soft)] border border-[var(--flame)] text-[var(--flame)] text-[13px] font-medium print:hidden">
+          <div className="mx-4 my-2.5 p-2.5 rounded-[var(--radius-md)] bg-[var(--flame-soft)] border border-[var(--flame)] text-[var(--flame)] text-[12px] font-medium">
             {printBlockedMsg || printReadiness.message}
           </div>
         )}
+      </div>
 
-        {/* Bản in Khổ A4: Quyết Định Giá hoặc Chứng từ Kế toán TT99 */}
-        {activeVoucher?.voucher_type === 'QDDG' ? (
-          <div className="p-6 sm:p-10 bg-white text-slate-900 font-sans leading-relaxed text-xs print:p-0">
-            <style>{`
-              @page {
-                size: A4 portrait;
-                margin: 15mm 20mm;
-              }
-            `}</style>
+      {/* Bản in Khổ A4: Quyết Định Giá (NĐ 30/2020) hoặc Chứng từ Kế toán (TT99/2025) */}
+      <div
+        id="voucher-preview-print-root"
+        ref={sheetRef}
+        className="border border-slate-300 shadow-sm print:border-none print:shadow-none bg-white"
+      >
+        {vTypeUpper === 'QDDG' ? (
+          <div
+            className="legal-a4-doc bg-white text-black mx-auto"
+            style={{
+              fontFamily: "'Times New Roman', Times, 'Liberation Serif', serif",
+              fontSize: '12.5pt',
+              lineHeight: '1.45',
+              width: '210mm',
+              minHeight: '296mm',
+              padding: '15mm 15mm 15mm 20mm',
+              boxSizing: 'border-box',
+            }}
+          >
             {/* Đầu trang 2 cột chuẩn hành chính Nghị định 30/2020/NĐ-CP */}
-            <div className="flex justify-between items-start pb-4 border-b border-black">
-              <div className="text-center space-y-1">
-                <p className="font-bold text-xs uppercase text-slate-900">
-                  {companyLegalName}
-                </p>
-                <p className="text-xs font-semibold text-slate-700">
-                  Số: <span className="font-mono">{activeVoucher?.voucher_no || 'QĐDG-2611-01'}</span>
+            <div className="flex justify-between items-start gap-4 pb-3 break-inside-avoid">
+              <div className="flex-1 min-w-0 text-center pr-2">
+                <p className="font-bold text-[11pt] uppercase leading-[1.3]">{companyLegalName}</p>
+                <div className="w-36 border-b border-black mx-auto mt-1 mb-1.5" />
+                <p className="text-[11pt]">
+                  Số: <b>{activeVoucher?.voucher_no || 'QĐDG'}</b>
                 </p>
               </div>
 
-              <div className="text-center space-y-0.5">
-                <p className="font-bold text-xs uppercase text-slate-900">
-                  CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
-                </p>
-                <p className="text-xs font-bold text-slate-900 underline underline-offset-4">
-                  Độc lập - Tự do - Hạnh phúc
-                </p>
-                <p className="text-[11px] italic text-slate-600 pt-1">
+              <div className="shrink-0 text-center" style={{ minWidth: '82mm' }}>
+                <p className="legal-motto-title text-[10.5pt]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p>
+                <p className="legal-motto-sub text-[11.5pt] mt-0.5">Độc lập - Tự do - Hạnh phúc</p>
+                <p className="text-[11pt] italic mt-2 whitespace-nowrap">
                   TP. Hồ Chí Minh, ngày {dayStr} tháng {monthStr} năm {yearStr}
                 </p>
               </div>
             </div>
 
             {/* Tiêu đề Quyết định */}
-            <div className="text-center my-6 space-y-1">
-              <h1 className="text-base font-extrabold uppercase tracking-wide text-slate-900">
-                QUYẾT ĐỊNH
-              </h1>
-              <p className="text-xs font-bold italic text-slate-800">
+            <div className="text-center mt-5 mb-4 space-y-1">
+              <h1 className="text-[15pt] font-bold uppercase leading-tight">QUYẾT ĐỊNH</h1>
+              <p className="text-[12pt] font-bold">
                 Về việc điều chỉnh giá bán lẻ xăng dầu tại hệ thống Cửa hàng Xăng dầu trực thuộc
               </p>
-              <p className="text-xs font-extrabold uppercase tracking-wider text-slate-900 pt-1">
-                GIÁM ĐỐC {companyLegalName}
-              </p>
+              <div className="w-40 border-b border-black mx-auto pt-1" />
+              <p className="text-[12pt] font-bold uppercase pt-3">GIÁM ĐỐC {companyLegalName}</p>
             </div>
 
             {/* Phần căn cứ pháp lý */}
-            <div className="space-y-1 text-xs text-justify leading-relaxed italic text-slate-700">
+            <div className="space-y-1.5 text-[12pt] text-justify italic">
               <p>
-                - Căn cứ Nghị định số 83/2014/NĐ-CP ngày 03/9/2014, Nghị định số 95/2021/NĐ-CP ngày 01/11/2021 và Nghị định số 80/2023/NĐ-CP ngày 17/11/2023 của Chính phủ về kinh doanh xăng dầu;
+                - Căn cứ Nghị định số 83/2014/NĐ-CP ngày 03/9/2014, Nghị định số 95/2021/NĐ-CP ngày 01/11/2021 và Nghị
+                định số 80/2023/NĐ-CP ngày 17/11/2023 của Chính phủ về kinh doanh xăng dầu;
               </p>
               <p>
-                - Căn cứ Công văn số <b className="font-mono text-slate-900 not-italic">{activeVoucher?.bct_dispatch_no || '9846/BCT-TTTN'}</b> ngày{' '}
-                <b className="text-slate-900 not-italic">
+                - Căn cứ Công văn số{' '}
+                <b className="not-italic">{activeVoucher?.bct_dispatch_no || '.../BCT-TTTN'}</b> ngày{' '}
+                <b className="not-italic">
                   {activeVoucher?.bct_dispatch_date
                     ? activeVoucher.bct_dispatch_date.split('-').reverse().join('/')
                     : `${dayStr}/${monthStr}/${yearStr}`}
@@ -298,83 +339,100 @@ export default function VoucherPreviewModal({
               </p>
             </div>
 
-            <div className="text-center font-extrabold text-xs uppercase tracking-wide my-3 text-slate-900">
-              QUYẾT ĐỊNH:
-            </div>
+            <div className="text-center font-bold text-[12.5pt] uppercase my-4">QUYẾT ĐỊNH:</div>
 
             {/* Nội dung các Điều */}
-            <div className="space-y-4 text-xs leading-relaxed text-slate-900 text-justify">
+            <div className="space-y-3 text-[12pt] text-justify">
               <p>
-                <b>Điều 1.</b> Ban hành giá bán lẻ các mặt hàng xăng dầu áp dụng thống nhất tại hệ thống Cửa hàng Xăng dầu trực thuộc {companyLegalName} kể từ <b>{activeVoucher?.effective_time || '15h00'}</b> chi tiết như sau (Đã bao gồm Thuế BVMT và Thuế GTGT):
+                <b>Điều 1.</b> Ban hành giá bán lẻ các mặt hàng xăng dầu áp dụng thống nhất tại hệ thống Cửa hàng Xăng
+                dầu trực thuộc {companyLegalName} kể từ <b>{activeVoucher?.effective_time || '15h00'}</b> ngày{' '}
+                <b>
+                  {dayStr}/{monthStr}/{yearStr}
+                </b>{' '}
+                chi tiết như sau (Đã bao gồm Thuế BVMT và Thuế GTGT):
               </p>
 
               {/* Bảng giá trong Quyết định */}
-              <div className="overflow-x-auto my-2">
-                <table className="w-full text-left border-collapse border border-black text-xs">
-                  <thead>
-                    <tr className="bg-slate-100 font-bold text-center">
-                      <th rowSpan={2} className="border border-black p-2 text-left w-56">Tên Mặt Hàng</th>
-                      <th colSpan={3} className="border border-black p-1.5 uppercase">Vùng 1 (đồng/lít)</th>
-                      <th colSpan={3} className="border border-black p-1.5 uppercase">Vùng 2 (đồng/lít)</th>
+              <table className="legal-table border border-black text-[10.5pt] my-2">
+                <thead>
+                  <tr>
+                    <th rowSpan={2} className="border border-black px-2 py-2 text-center w-[30%]">
+                      Tên mặt hàng
+                    </th>
+                    <th colSpan={3} className="border border-black px-1.5 py-1.5 text-center uppercase">
+                      Vùng 1 (đồng/lít)
+                    </th>
+                    <th colSpan={3} className="border border-black px-1.5 py-1.5 text-center uppercase">
+                      Vùng 2 (đồng/lít)
+                    </th>
+                  </tr>
+                  <tr>
+                    <th className="border border-black px-1.5 py-1 text-center w-[11.5%]">Giá cũ</th>
+                    <th className="border border-black px-1.5 py-1 text-center w-[11.5%]">Giá mới</th>
+                    <th className="border border-black px-1.5 py-1 text-center w-[12%]">Tăng/Giảm</th>
+                    <th className="border border-black px-1.5 py-1 text-center w-[11.5%]">Giá cũ</th>
+                    <th className="border border-black px-1.5 py-1 text-center w-[11.5%]">Giá mới</th>
+                    <th className="border border-black px-1.5 py-1 text-center w-[12%]">Tăng/Giảm</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(Array.isArray(activeVoucher?.items) ? activeVoucher.items : []).map((it, idx) => (
+                    <tr key={idx}>
+                      <td className="border border-black px-2 py-1.5 font-bold text-left">{it.fuel_name}</td>
+                      <td className="border border-black px-1.5 py-1.5 legal-num">
+                        {Number(it.zone1_old || 0).toLocaleString('vi-VN')}
+                      </td>
+                      <td className="border border-black px-1.5 py-1.5 legal-num font-bold">
+                        {Number(it.zone1_new || 0).toLocaleString('vi-VN')}
+                      </td>
+                      <td className="border border-black px-1.5 py-1.5 legal-num">
+                        {Number(it.zone1_diff) > 0
+                          ? `+${Number(it.zone1_diff).toLocaleString('vi-VN')}`
+                          : Number(it.zone1_diff).toLocaleString('vi-VN')}
+                      </td>
+                      <td className="border border-black px-1.5 py-1.5 legal-num">
+                        {Number(it.zone2_old || 0).toLocaleString('vi-VN')}
+                      </td>
+                      <td className="border border-black px-1.5 py-1.5 legal-num font-bold">
+                        {Number(it.zone2_new || 0).toLocaleString('vi-VN')}
+                      </td>
+                      <td className="border border-black px-1.5 py-1.5 legal-num">
+                        {Number(it.zone2_diff) > 0
+                          ? `+${Number(it.zone2_diff).toLocaleString('vi-VN')}`
+                          : Number(it.zone2_diff).toLocaleString('vi-VN')}
+                      </td>
                     </tr>
-                    <tr className="bg-slate-50 font-bold text-center text-[11px]">
-                      <th className="border border-black p-1 w-20">Giá cũ</th>
-                      <th className="border border-black p-1 w-20">Giá mới</th>
-                      <th className="border border-black p-1 w-20">Tăng/Giảm</th>
-                      <th className="border border-black p-1 w-20">Giá cũ</th>
-                      <th className="border border-black p-1 w-20">Giá mới</th>
-                      <th className="border border-black p-1 w-20">Tăng/Giảm</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(Array.isArray(activeVoucher?.items) ? activeVoucher.items : []).map((it, idx) => (
-                      <tr key={idx} className="hover:bg-slate-50 text-slate-800">
-                        <td className="border border-black p-1.5 font-semibold">{it.fuel_name}</td>
-                        <td className="border border-black p-1.5 text-right font-mono">{Number(it.zone1_old || 0).toLocaleString('vi-VN')}</td>
-                        <td className="border border-black p-1.5 text-right font-mono font-bold">{Number(it.zone1_new || 0).toLocaleString('vi-VN')}</td>
-                        <td className="border border-black p-1.5 text-right font-mono font-semibold">
-                          {Number(it.zone1_diff) > 0 ? `+${Number(it.zone1_diff).toLocaleString('vi-VN')}` : Number(it.zone1_diff).toLocaleString('vi-VN')}
-                        </td>
-                        <td className="border border-black p-1.5 text-right font-mono">{Number(it.zone2_old || 0).toLocaleString('vi-VN')}</td>
-                        <td className="border border-black p-1.5 text-right font-mono font-bold">{Number(it.zone2_new || 0).toLocaleString('vi-VN')}</td>
-                        <td className="border border-black p-1.5 text-right font-mono font-semibold">
-                          {Number(it.zone2_diff) > 0 ? `+${Number(it.zone2_diff).toLocaleString('vi-VN')}` : Number(it.zone2_diff).toLocaleString('vi-VN')}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                  ))}
+                </tbody>
+              </table>
 
               <p>
-                <b>Điều 2.</b> Phòng Kinh doanh, Kế toán, Cửa hàng trưởng các Cửa hàng Xăng dầu trực thuộc chịu trách nhiệm tổ chức niêm yết công khai tại quầy thu ngân, trụ bơm và điều chỉnh đồng hồ tính tiền trên trụ bơm chính xác tại thời điểm quy định tại Điều 1.
+                <b>Điều 2.</b> Phòng Kinh doanh, Phòng Kế toán và Cửa hàng trưởng các Cửa hàng Xăng dầu trực thuộc chịu
+                trách nhiệm tổ chức niêm yết công khai giá bán lẻ tại quầy thu ngân, trụ bơm và điều chỉnh đồng hồ tính
+                tiền trên trụ bơm chính xác tại thời điểm quy định tại Điều 1.
               </p>
 
               <p>
-                <b>Điều 3.</b> Quyết định này có hiệu lực thi hành kể từ thời điểm nêu tại Điều 1 và thay thế cho các văn bản điều chỉnh giá xăng dầu trước đây. Các Ông/Bà Trưởng các bộ phận liên quan và Cửa hàng trưởng các CHXD căn cứ quyết định thi hành.
+                <b>Điều 3.</b> Quyết định này có hiệu lực thi hành kể từ thời điểm nêu tại Điều 1 và thay thế cho các
+                văn bản điều chỉnh giá xăng dầu trước đây. Các Ông/Bà Trưởng các bộ phận liên quan và Cửa hàng trưởng
+                các CHXD căn cứ Quyết định thi hành./.
               </p>
             </div>
 
-            {/* Khối chữ ký Giám Đốc */}
-            <div className="mt-8 pt-4 flex justify-between items-start break-inside-avoid print:break-inside-avoid">
-              <div className="text-[11px] space-y-0.5 text-slate-600">
-                <p className="font-bold uppercase text-slate-800">Nơi nhận:</p>
+            {/* Khối Nơi nhận & Chữ ký Giám Đốc chuẩn NĐ 30/2020 */}
+            <div className="signature-block mt-8 pt-2 flex justify-between items-start gap-6 break-inside-avoid">
+              <div className="text-[10.5pt] space-y-0.5">
+                <p className="font-bold italic">Nơi nhận:</p>
                 <p>- Như Điều 2 (để thực hiện);</p>
                 <p>- Hội đồng Thành viên (để báo cáo);</p>
                 <p>- Lưu: VT, KD, KT.</p>
               </div>
 
-              <div className="text-center font-sans space-y-1 w-64">
-                <p className="font-bold text-xs uppercase text-slate-900">
-                  {companyLegalName}
-                </p>
-                <p className="font-extrabold text-xs uppercase tracking-wide text-slate-900">
-                  GIÁM ĐỐC
-                </p>
-                <p className="italic text-slate-500 text-xs">
-                  (Ký, ghi rõ họ tên và đóng dấu)
-                </p>
+              <div className="text-center w-64">
+                <p className="font-bold text-[11.5pt] uppercase">GIÁM ĐỐC</p>
+                <p className="italic text-[10pt]">(Ký, ghi rõ họ tên và đóng dấu)</p>
                 <div className="h-24" />
+                {directorName ? <p className="font-bold text-[12pt]">{directorName}</p> : null}
               </div>
             </div>
           </div>
@@ -385,9 +443,12 @@ export default function VoucherPreviewModal({
             stationName={stationName}
             matchedBankConfig={matchedBankConfig}
             currentUser={userProfile}
+            sheetId="printable-voucher-sheet-modal"
           />
         )}
       </div>
     </div>
   );
+
+  return createPortal(modalNode, document.body);
 }

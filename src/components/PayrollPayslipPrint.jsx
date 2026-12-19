@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import BrandLogo from './BrandLogo';
 import { Button } from './ui/IndustrialUI';
 
@@ -25,7 +26,7 @@ export default function PayrollPayslipPrint({
 
   const safeRecords = useMemo(() => (Array.isArray(records) ? records : []), [records]);
 
-  if (!isOpen || safeRecords.length === 0) return null;
+  if (!isOpen || safeRecords.length === 0 || typeof document === 'undefined') return null;
 
   const handlePrint = () => {
     if (typeof onLogPrintAudit === 'function') {
@@ -46,8 +47,33 @@ export default function PayrollPayslipPrint({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-2 sm:p-4 print:static print:bg-white print:p-0 print:block">
+  const modalNode = (
+    <div
+      id="payroll-payslip-print-portal"
+      className="fixed inset-0 z-[200] bg-slate-900/60 flex items-center justify-center p-2 sm:p-4 print:static print:inset-auto print:bg-white print:p-0 print:block"
+    >
+      <style>{`
+        @media print {
+          @page { size: A4 portrait; margin: 15mm 15mm 15mm 20mm; }
+          body > *:not(#payroll-payslip-print-portal) { display: none !important; }
+          #payroll-payslip-print-portal {
+            position: static !important;
+            display: block !important;
+            background: #ffffff !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            overflow: visible !important;
+          }
+          #payroll-payslip-print-root,
+          #payroll-payslip-print-root * {
+            font-family: 'Times New Roman', Times, 'Liberation Serif', serif !important;
+            color: #000000 !important;
+            border-color: #000000 !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+        }
+      `}</style>
       <div className="bg-white rounded-xl border border-slate-200 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden print:max-w-none print:max-h-none print:border-0 print:rounded-none print:block">
         {/* Thanh công cụ không in */}
         <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 bg-slate-50 print:hidden">
@@ -76,7 +102,10 @@ export default function PayrollPayslipPrint({
         </div>
 
         {/* Vùng nội dung in */}
-        <div className="overflow-y-auto p-4 sm:p-6 space-y-6 bg-slate-100/60 print:bg-white print:p-0 print:space-y-0 print:overflow-visible">
+        <div
+          id="payroll-payslip-print-root"
+          className="overflow-y-auto p-4 sm:p-6 space-y-6 bg-slate-100/60 print:bg-white print:p-0 print:space-y-0 print:overflow-visible"
+        >
           {safeRecords.map((rec, idx) => {
             const showUnion = Boolean(enableUnionFee || Number(rec.employee_union_fee || 0) > 0);
             const totalDeductions =
@@ -87,29 +116,33 @@ export default function PayrollPayslipPrint({
             return (
               <div
                 key={rec.id || rec.employee_id || idx}
-                className="bg-white border border-slate-300 rounded-lg p-5 text-slate-900 text-[12px] leading-snug print:border-0 print:rounded-none print:p-4"
+                className="legal-a4-doc bg-white border border-black p-6 text-black text-[11pt] leading-[1.4] print:border-0 print:rounded-none print:p-0"
                 style={{ pageBreakAfter: idx < safeRecords.length - 1 ? 'always' : 'auto' }}
               >
-                {/* Header Công ty */}
-                <div className="flex items-start justify-between gap-4 pb-3 border-b-2 border-slate-800">
-                  <div className="flex items-center gap-3">
-                    <BrandLogo size="sm" hideIfEmpty className="h-9 w-auto object-contain" />
+                {/* Header Công ty chuẩn văn bản nhà nước */}
+                <div className="flex items-start justify-between gap-4 pb-3 border-b border-black">
+                  <div className="flex items-start gap-2.5 flex-1 min-w-0">
+                    <BrandLogo size="sm" hideIfEmpty className="h-8 w-auto object-contain shrink-0 mt-0.5" />
                     <div>
-                      <div className="font-bold uppercase text-sm text-slate-900">
+                      <div className="font-bold uppercase text-[11pt] leading-[1.3]">
                         {legal.companyName || 'DOANH NGHIỆP'}
                       </div>
-                      <div className="text-[11px] text-slate-600">
-                        MST: <b>{legal.taxCode || '—'}</b>
-                        {legal.address ? ` • ${legal.address}` : ''}
+                      <div className="text-[9.5pt] mt-0.5">
+                        Mã số thuế: <b>{legal.taxCode || '—'}</b>
                       </div>
+                      {legal.address ? <div className="text-[9.5pt]">Địa chỉ: {legal.address}</div> : null}
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="font-extrabold uppercase text-base tracking-wide text-slate-900">
+                  <div className="text-center shrink-0" style={{ minWidth: '68mm' }}>
+                    <div className="font-bold uppercase text-[13pt] leading-tight">
                       PHIẾU LƯƠNG THÁNG {monthLabel}
                     </div>
-                    <div className="text-[11px] text-slate-600">
-                      Mã NV: <b>{rec.emp_code || rec.employee_code || '—'}</b> • TK chi phí: <b>{rec.expense_account || '6411'}</b>
+                    <div className="italic text-[9.5pt] mt-0.5">
+                      (Ban hành kèm theo Quy chế Tiền lương — TT 99/2025/TT-BTC)
+                    </div>
+                    <div className="text-[10pt] mt-0.5">
+                      Mã NV: <b>{rec.emp_code || rec.employee_code || '—'}</b> — TK chi phí:{' '}
+                      <b>{rec.expense_account || '6411'}</b>
                     </div>
                   </div>
                 </div>
@@ -277,25 +310,33 @@ export default function PayrollPayslipPrint({
                           <td className="border border-slate-300 px-2 py-1 text-right font-mono">{fmtVnd(rec.cash_or_hold_amount)} đ</td>
                         </tr>
                       )}
-                      <tr className="bg-slate-900 text-white font-bold">
-                        <td className="border border-slate-800 px-2 py-1.5">SỐ TIỀN CHUYỂN KHOẢN NGÂN HÀNG (DS CK)</td>
-                        <td className="border border-slate-800 px-2 py-1.5 text-right font-mono">{fmtVnd(rec.net_bank_transfer ?? rec.net_salary)} đ</td>
+                      <tr className="bg-[#F2F2F2] font-bold">
+                        <td className="border border-black px-2 py-2 uppercase">
+                          Số tiền chuyển khoản ngân hàng (DS CK)
+                        </td>
+                        <td className="border border-black px-2 py-2 text-right tabular-nums text-[11.5pt]">
+                          {fmtVnd(rec.net_bank_transfer ?? rec.net_salary)} đ
+                        </td>
                       </tr>
                     </tbody>
                   </table>
                 </div>
 
                 {/* Chữ ký */}
-                <div className="grid grid-cols-2 gap-4 mt-4 pt-2 text-center text-[11px]">
+                <div className="signature-block grid grid-cols-2 gap-8 mt-6 pt-2 text-center text-[10.5pt]">
                   <div>
-                    <div className="font-bold">Kế toán tiền lương</div>
-                    <div className="italic text-slate-500">(Ký, ghi rõ họ tên)</div>
-                    <div className="h-16" />
+                    <div className="font-bold uppercase">Kế toán tiền lương</div>
+                    <div className="italic text-[9.5pt]">(Ký, ghi rõ họ tên)</div>
+                    <div className="h-20" />
+                    {legal.signatories?.chiefAccountant ? (
+                      <div className="font-bold">{legal.signatories.chiefAccountant}</div>
+                    ) : null}
                   </div>
                   <div>
-                    <div className="font-bold">Người lao động xác nhận</div>
-                    <div className="italic text-slate-500">(Ký, ghi rõ họ tên)</div>
-                    <div className="h-16" />
+                    <div className="font-bold uppercase">Người lao động xác nhận</div>
+                    <div className="italic text-[9.5pt]">(Ký, ghi rõ họ tên)</div>
+                    <div className="h-20" />
+                    {rec.full_name ? <div className="font-bold">{rec.full_name}</div> : null}
                   </div>
                 </div>
               </div>
@@ -305,4 +346,6 @@ export default function PayrollPayslipPrint({
       </div>
     </div>
   );
+
+  return createPortal(modalNode, document.body);
 }

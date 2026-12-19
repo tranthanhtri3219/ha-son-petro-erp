@@ -322,7 +322,7 @@ export default function ShiftDailyExecutivePrintModal({
       {/* Cô lập 100% tờ A4 khi In / Lưu PDF — ẩn hoàn toàn phần còn lại của body */}
       <style>{`
         @media print {
-          @page { size: A4 portrait; margin: 10mm 12mm; }
+          @page { size: A4 portrait; margin: 12mm 14mm 12mm 18mm; }
           html, body {
             background: #ffffff !important;
             margin: 0 !important;
@@ -427,8 +427,14 @@ export default function ShiftDailyExecutivePrintModal({
         ref={sheetRef}
         id="shift-executive-a4-sheet"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[210mm] bg-white rounded-xl shadow-2xl border border-slate-200 p-6 sm:p-8 space-y-4 text-slate-900"
-        style={{ WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }}
+        className="legal-a4-doc w-full max-w-[210mm] bg-white rounded-none shadow-2xl border border-slate-300 p-6 sm:p-8 space-y-4 text-black"
+        style={{
+          fontFamily: "'Times New Roman', Times, 'Liberation Serif', serif",
+          fontSize: '11pt',
+          lineHeight: '1.38',
+          WebkitPrintColorAdjust: 'exact',
+          printColorAdjust: 'exact',
+        }}
       >
         <PrintCompanyHeader
           voucherCode={shift.shift_code || 'BC-CA-M16'}

@@ -346,16 +346,33 @@
 /* ==========================================================================
    QUY CHUẨN THỂ THỨC VĂN BẢN PHÁP LUẬT & KẾ TOÁN VIỆT NAM
    Căn cứ: Nghị định 30/2020/NĐ-CP & Thông tư 99/2025/TT-BTC
+   Áp dụng đồng nhất 100% Times New Roman, chữ đen tuyền, viền mảnh sắc nét
    ========================================================================== */
 .font-legal-doc,
 .legal-document,
+.legal-a4-doc,
+.legal-a4-doc *,
 #printable-voucher-sheet,
 #printable-voucher-sheet *,
 #printable-tt99-report,
 #printable-tt99-report *,
 #printable-pnl-report,
-#printable-pnl-report * {
-  font-family: 'Times New Roman', Times, 'Tinos', 'Noto Serif', serif !important;
+#printable-pnl-report *,
+#procurement-a4-print-root,
+#procurement-a4-print-root *,
+#voucher-preview-print-root,
+#voucher-preview-print-root *,
+#gdt-batch-print-root,
+#gdt-batch-print-root *,
+#payroll-payslip-print-root,
+#payroll-payslip-print-root *,
+#vat01-print-root,
+#vat01-print-root *,
+#tt99-decision-printable,
+#tt99-decision-printable *,
+#book-print-container,
+#book-print-container * {
+  font-family: 'Times New Roman', Times, 'Liberation Serif', 'Tinos', 'Noto Serif', serif !important;
   letter-spacing: 0 !important;
   word-spacing: normal !important;
   font-variant-ligatures: normal !important;
@@ -364,27 +381,90 @@
   -moz-osx-font-smoothing: grayscale !important;
 }
 
-#printable-voucher-sheet table,
-#printable-tt99-report table,
-#printable-pnl-report table {
-  border-collapse: collapse !important;
+.legal-a4-doc,
+#printable-voucher-sheet,
+#procurement-a4-print-root,
+#voucher-preview-print-root,
+#gdt-batch-print-root,
+#payroll-payslip-print-root,
+#vat01-print-root,
+#tt99-decision-printable {
+  color: #000000;
+  background-color: #ffffff;
+  font-size: 12pt;
+  line-height: 1.42;
 }
 
-#printable-voucher-sheet td,
-#printable-voucher-sheet th,
-#printable-tt99-report td,
-#printable-tt99-report th,
-#printable-pnl-report td,
-#printable-pnl-report th {
+.legal-a4-doc .legal-motto-title {
+  font-weight: 700;
+  text-transform: uppercase;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+
+.legal-a4-doc .legal-motto-sub {
+  display: inline-block;
+  font-weight: 700;
+  white-space: nowrap;
+  line-height: 1.25;
+  padding-bottom: 3px;
+  border-bottom: 1px solid #000000;
+}
+
+.legal-a4-doc .legal-table,
+#printable-voucher-sheet table,
+#printable-tt99-report table,
+#printable-pnl-report table,
+#procurement-a4-print-root table.legal-table,
+#voucher-preview-print-root table.legal-table,
+#gdt-batch-print-root table,
+#payroll-payslip-print-root table,
+#vat01-print-root table,
+#book-print-container table {
+  border-collapse: collapse !important;
+  width: 100%;
+}
+
+.legal-a4-doc .legal-table th,
+.legal-a4-doc .legal-table td,
+#printable-voucher-sheet table td,
+#printable-voucher-sheet table th,
+#printable-tt99-report table td,
+#printable-tt99-report table th,
+#printable-pnl-report table td,
+#printable-pnl-report table th,
+#gdt-batch-print-root table td,
+#gdt-batch-print-root table th,
+#payroll-payslip-print-root table td,
+#payroll-payslip-print-root table th,
+#vat01-print-root table td,
+#vat01-print-root table th,
+#book-print-container table td,
+#book-print-container table th {
   border-color: #000000 !important;
 }
 
+.legal-a4-doc .legal-table th {
+  background-color: #f2f2f2;
+  font-weight: 700;
+  color: #000000;
+  vertical-align: middle;
+}
+
+.legal-a4-doc .legal-num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
 /* ==========================================================================
-   PRINT A4 MASTER STYLESHEET (Căn lề chuẩn A4 12mm 15mm, Chống rớt chữ ký, Lặp lại thead)
+   PRINT A4 MASTER STYLESHEET
+   Căn lề chuẩn Nghị định 30/2020/NĐ-CP & Thông tư 99/2025/TT-BTC
+   (Lề trái 20mm để đóng gáy/bấm lỗ lưu hồ sơ thanh kiểm tra nhà nước)
    ========================================================================== */
 @page {
   size: A4 portrait;
-  margin: 12mm 15mm;
+  margin: 15mm 15mm 15mm 20mm;
 }
 
 @page.landscape-page {
@@ -411,6 +491,28 @@
     color: #000000 !important;
     height: auto !important;
     overflow: visible !important;
+  }
+
+  .legal-a4-doc,
+  .legal-a4-doc *,
+  #printable-voucher-sheet,
+  #printable-voucher-sheet *,
+  #printable-tt99-report,
+  #printable-tt99-report *,
+  #printable-pnl-report,
+  #printable-pnl-report *,
+  #book-print-container,
+  #book-print-container *,
+  #tt99-decision-printable,
+  #tt99-decision-printable * {
+    color: #000000 !important;
+    border-color: #000000 !important;
+    box-shadow: none !important;
+  }
+
+  .legal-a4-doc .legal-keep-red,
+  #procurement-a4-print-root .legal-keep-red {
+    color: #991b1b !important;
   }
 
   #printable-voucher-sheet,
