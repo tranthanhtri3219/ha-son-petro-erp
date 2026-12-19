@@ -23,7 +23,7 @@ import {
   STANDARD_TEST_BANK_STATEMENTS,
   matchBankStatementRow,
 } from '../utils/bankStatementReconcileEngine';
-import { getTodayVN, getLastDayOfMonth } from '../utils/vnDate';
+import { getTodayVN, getCurrentMonthVN, getLastDayOfMonth } from '../utils/vnDate';
 import {
   computeAccountBalance,
   computePartnerBalances,
