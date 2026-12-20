@@ -27,16 +27,25 @@ const CONF_BADGE = {
 };
 
 const INBOUND_DEBIT_OPTIONS = [
-  { code: '1561', label: '1561 — Hàng hóa xăng dầu' },
-  { code: '6428', label: '6428 — Phí NH / CP QLDN khác' },
-  { code: '635', label: '635 — Chi phí lãi vay' },
-  { code: '6427', label: '6427 — Dịch vụ mua ngoài (QLDN)' },
-  { code: '6421', label: '6421 — Chi phí QLDN' },
-  { code: '641', label: '641 — Chi phí bán hàng tại trạm' },
-  { code: '242', label: '242 — Chi phí trả trước / CCDC' },
-  { code: '211', label: '211 — Tài sản cố định hữu hình' },
-  { code: '213', label: '213 — TSCĐ vô hình / Phần mềm' },
+  { code: '1561', label: '1561 — Hàng hóa xăng dầu / nhớt' },
+  { code: '1562', label: '1562 — Chi phí thu mua (Cước VC xăng dầu)' },
+  { code: '152', label: '152 — Nguyên vật liệu' },
+  { code: '153', label: '153 — Công cụ, dụng cụ nhập kho' },
+  { code: '242', label: '242 — Chi phí trả trước / CCDC phân bổ' },
+  { code: '211', label: '211 — Tài sản cố định hữu hình (≥ 30tr)' },
+  { code: '213', label: '213 — TSCĐ vô hình / Phần mềm (≥ 30tr)' },
+  { code: '641', label: '641 — Chi phí bán hàng tại trạm (chung)' },
+  { code: '6413', label: '6413 — Dụng cụ, đồ dùng tại trạm' },
+  { code: '6417', label: '6417 — Dịch vụ mua ngoài tại trạm (Thuê trạm, điện nước)' },
+  { code: '6418', label: '6418 — Chi phí bằng tiền khác tại trạm' },
+  { code: '6421', label: '6421 — Chi phí nhân viên quản lý' },
+  { code: '6423', label: '6423 — Đồ dùng văn phòng' },
+  { code: '6427', label: '6427 — Dịch vụ mua ngoài (QLDN / Phần mềm)' },
+  { code: '6428', label: '6428 — Phí NH / Tiếp khách / CP QLDN khác' },
+  { code: '635', label: '635 — Chi phí lãi vay / tài chính' },
+  { code: '811', label: '811 — Chi phí khác' },
 ];
+const INBOUND_DEBIT_CODE_SET = new Set(INBOUND_DEBIT_OPTIONS.map((o) => o.code));
 
 /**
  * GdtBatchAutoPostModal — Màn hình AI Định khoản & Hạch toán hàng loạt chuẩn TT99 (hỗ trợ cả Mua vào & Bán ra quá khứ chưa có M16).
@@ -267,7 +276,7 @@ export default function GdtBatchAutoPostModal({
           } else if (patch.debit_account === '242') {
             next.posting_mode = 'ASSET_OR_TOOL';
             next.asset_kind = 'TOOL';
-            next.useful_months = 12;
+            next.useful_months = Number(next.useful_months || 0) >= 2 ? Number(next.useful_months) : 12;
           } else {
             next.posting_mode = 'SERVICE_EXPENSE';
           }
@@ -477,7 +486,7 @@ export default function GdtBatchAutoPostModal({
             </div>
             <div className="text-[11px] text-slate-500 mt-0.5">
               {isInbound
-                ? 'Áp dụng luật chuẩn Hà Sơn Petro (Xăng dầu 1561 + Bồn, Phí NH 6428, Lãi vay 635, Dịch vụ 6427) + Gemini AI kiểm duyệt.'
+                ? 'Áp dụng luật chuẩn Hà Sơn Petro (Xăng dầu 1561, Cước VC 1562, Thuê trạm 6417/242, Phí NH 6428, Lãi vay 635, Dịch vụ 6427) + Gemini AI.'
                 : 'Dành cho các tháng quá khứ chưa có Chốt ca M16 (Cả Khách lẻ KHACH_LE & B2B đều treo Nợ 131 / Có 5111+33311; cấn trừ Tiền mặt 1111 & Sao kê QR 1121 sau).'}
             </div>
           </div>
@@ -742,20 +751,42 @@ export default function GdtBatchAutoPostModal({
                             {Number(inv.env_tax_amount || 0) > 0 ? ` • BVMT: ${fmtVnd(inv.env_tax_amount)}` : ''}
                           </div>
                         </td>
-                        <td className="p-2 align-top">
+                        <td className="p-2 align-top space-y-1">
                           {isInbound ? (
-                            <select
-                              value={p.debit_account}
-                              disabled={posting || p.blocked || doneOk}
-                              onChange={(e) => updatePlan(p.id, { debit_account: e.target.value })}
-                              className="px-2 py-1 rounded border border-[var(--line)] bg-white font-mono text-[11px] max-w-[165px]"
-                            >
-                              {INBOUND_DEBIT_OPTIONS.map((opt) => (
-                                <option key={opt.code} value={opt.code}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                            </select>
+                            <>
+                              <select
+                                value={p.debit_account}
+                                disabled={posting || p.blocked || doneOk}
+                                onChange={(e) => updatePlan(p.id, { debit_account: e.target.value })}
+                                className="px-2 py-1 rounded border border-[var(--line)] bg-white font-mono text-[11px] max-w-[185px]"
+                              >
+                                {!INBOUND_DEBIT_CODE_SET.has(String(p.debit_account || '')) && p.debit_account && (
+                                  <option value={p.debit_account}>{p.debit_account} — Tài khoản tùy chỉnh</option>
+                                )}
+                                {INBOUND_DEBIT_OPTIONS.map((opt) => (
+                                  <option key={opt.code} value={opt.code}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                              {['242', '211', '213'].includes(String(p.debit_account || '')) && (
+                                <div className="flex items-center gap-1 text-[10px] text-slate-700">
+                                  <span>Phân bổ/KH:</span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={240}
+                                    value={p.useful_months || 12}
+                                    disabled={posting || p.blocked || doneOk}
+                                    onChange={(e) =>
+                                      updatePlan(p.id, { useful_months: Math.max(1, Number(e.target.value) || 12) })
+                                    }
+                                    className="w-12 px-1.5 py-0.5 rounded border border-[var(--line)] bg-white font-mono text-[11px] text-right"
+                                  />
+                                  <span>tháng</span>
+                                </div>
+                              )}
+                            </>
                           ) : (
                             <select
                               value={p.debit_account}
