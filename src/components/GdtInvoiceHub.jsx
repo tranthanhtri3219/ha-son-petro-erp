@@ -410,18 +410,34 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
     abortCtrlRef.current = ctrl;
 
     const runHydrateForPeriod = async (tokenForHydrate, cookiesForHydrate) => {
+      // Ưu tiên nạp các hóa đơn đang thiếu chi tiết dòng hàng (items = []) trước;
+      // tôn trọng ô Tìm kiếm (vd gõ "C26THS") và loại trừ bảng gộp bán lẻ Excel / POS khi không tích POS.
       const periodRes = await fetchGdtInvoices({
         companyId: userProfile?.company_id,
         direction: syncDirection,
         periodFrom: syncFromDate,
         periodTo: syncToDate,
+        onlyMissingOriginal: true,
+        search: search || '',
         page: 1,
-        pageSize: 100,
+        pageSize: 200,
       });
-      const candidates = Array.isArray(periodRes?.data) ? periodRes.data : [];
-      const missingCount = candidates.filter(
-        (inv) => !inv.xml_storage_path || !Array.isArray(inv.items) || inv.items.length === 0
-      ).length;
+      const rawCandidates = Array.isArray(periodRes?.data) ? periodRes.data : [];
+      const candidates = rawCandidates
+        .filter((inv) => {
+          if (inv?.raw_payload?.ingest_channel === 'TCT_EXCEL_RETAIL_DAILY') return false;
+          if (syncDirection === 'OUTBOUND' && !includePosSco) {
+            const ser = String(inv?.invoice_series || '').toUpperCase();
+            if (inv?.is_pos_sco || /^[0-9]?C\d{2}M/.test(ser)) return false;
+          }
+          return !inv.xml_storage_path || !Array.isArray(inv.items) || inv.items.length === 0;
+        })
+        .sort((a, b) => {
+          const aNoItems = !Array.isArray(a.items) || a.items.length === 0 ? 0 : 1;
+          const bNoItems = !Array.isArray(b.items) || b.items.length === 0 ? 0 : 1;
+          return aNoItems - bNoItems;
+        });
+      const missingCount = candidates.length;
       if (missingCount === 0) {
         return {
           ok: true,
