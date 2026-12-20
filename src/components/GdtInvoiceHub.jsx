@@ -133,6 +133,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
 
   // In gộp hàng loạt A4 nhiều trang & Hướng dẫn Gmail tự động
   const [showBatchPrintModal, setShowBatchPrintModal] = useState(false);
+  const [previewSingleInvoice, setPreviewSingleInvoice] = useState(null);
   const [showGmailSetupModal, setShowGmailSetupModal] = useState(false);
 
   const loadRows = useCallback(async () => {
@@ -1397,6 +1398,15 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                       </td>
                       <td className="px-3 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewSingleInvoice(row)}
+                            title="Xem đầy đủ toàn bộ mặt hàng, thuế GTGT & tổng tiền trên bản thể hiện Hóa đơn A4 (không cần tải XML)"
+                            className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <i className="ph ph-eye text-xs" />
+                            Xem HĐ
+                          </button>
                           {row.pdf_storage_path && (
                             <PrivateAttachmentPreview
                               storagePath={row.pdf_storage_path}
@@ -1933,11 +1943,14 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         </div>
       )}
 
-      {/* Modal In gộp hàng loạt A4 nhiều trang chuẩn NĐ123 */}
+      {/* Modal Xem nhanh 1 hóa đơn hoặc In gộp hàng loạt A4 nhiều trang chuẩn NĐ123 */}
       <GdtBatchPrintModal
-        isOpen={showBatchPrintModal}
-        onClose={() => setShowBatchPrintModal(false)}
-        invoices={selectedInvoices}
+        isOpen={showBatchPrintModal || Boolean(previewSingleInvoice)}
+        onClose={() => {
+          setShowBatchPrintModal(false);
+          setPreviewSingleInvoice(null);
+        }}
+        invoices={previewSingleInvoice ? [previewSingleInvoice] : selectedInvoices}
         direction={direction}
       />
 

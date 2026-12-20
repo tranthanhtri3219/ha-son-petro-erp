@@ -43,6 +43,34 @@ const TOOL_EQUIPMENT_RE =
 const FUEL_SUPPLIER_HINT_RE =
   /XĂNG DẦU|XANG DAU|PETRO|NĂNG LƯỢNG|NANG LUONG|NHIÊN LIỆU|NHIEN LIEU|PVOIL|PETROLIMEX|MIPEC|SÀI GÒN PETRO|SAIGON PETRO/i;
 
+const FUEL_FREIGHT_RE =
+  /CƯỚC VẬN CHUYỂN|CUOC VAN CHUYEN|VẬN CHUYỂN XĂNG|VAN CHUYEN XANG|VẬN CHUYỂN DẦU|VAN CHUYEN DAU|VẬN TẢI NHÀ BÈ|VAN TAI NHA BE|CƯỚC XE BỒN|CUOC XE BON|VẬN TẢI XĂNG DẦU|VAN TAI XANG DAU/i;
+
+const RENT_PREMISES_RE =
+  /THUÊ CÂY XĂNG|THUE CAY XANG|THUÊ MẶT BẰNG|THUE MAT BANG|THUÊ CỬA HÀNG|THUE CUA HANG|THUÊ TRẠM|THUE TRAM|THUÊ ĐẤT|THUE DAT|THUÊ KHO|THUE KHO/i;
+
+function detectRentMonthsCount(text = '') {
+  const s = String(text || '');
+  // Khớp dạng "tháng 03,04,05,06/2026" hoặc "tháng 12/2025, tháng 01,02/2026"
+  const multiListMatch = s.match(/th[aá]ng\s*(\d{1,2}(?:\s*[,;&-]\s*\d{1,2})+)/i);
+  if (multiListMatch) {
+    const nums = multiListMatch[1].match(/\d{1,2}/g) || [];
+    const hasPrevYear = /th[aá]ng\s*12\s*\/\s*20\d{2}/i.test(s) && !nums.includes('12');
+    const count = nums.length + (hasPrevYear ? 1 : 0);
+    if (count >= 2 && count <= 24) return count;
+  }
+  const rangeMatch = s.match(/th[aá]ng\s*(\d{1,2})\s*(?:đến|den|-|–|->)\s*(?:th[aá]ng\s*)?(\d{1,2})/i);
+  if (rangeMatch) {
+    const a = Number(rangeMatch[1]);
+    const b = Number(rangeMatch[2]);
+    if (a >= 1 && b >= a && b <= 12 && b - a + 1 >= 2) return b - a + 1;
+  }
+  if (/1\s*năm|một\s*năm|12\s*tháng|cả\s*năm/i.test(s)) return 12;
+  if (/6\s*tháng|nửa\s*năm/i.test(s)) return 6;
+  if (/quý|3\s*tháng/i.test(s)) return 3;
+  return 1;
+}
+
 export function buildInvoiceItemsSummary(items) {
   if (!Array.isArray(items) || items.length === 0) return '';
   return items
@@ -204,6 +232,25 @@ export function classifyInboundInvoiceLocal(invoice, context = {}) {
     };
   }
 
+  // 0. Cước vận chuyển xăng dầu từ kho đầu mối về trạm -> TK 1562 (Chi phí thu mua hàng hóa, tự phân bổ 632 cuối kỳ)
+  const isFuelFreight = envTax === 0 && FUEL_FREIGHT_RE.test(fullText);
+  if (isFuelFreight) {
+    return {
+      ...base,
+      posting_mode: 'SERVICE_EXPENSE',
+      debit_account: '1562',
+      credit_account: '331',
+      vat_group: 1,
+      confidence: isAdjusted ? 'REVIEW' : 'HIGH',
+      selected: !isAdjusted,
+      needsAi: false,
+      sourceRule: 'FREIGHT_1562',
+      reason: isAdjusted
+        ? 'HĐ cước vận chuyển xăng dầu đã điều chỉnh — kiểm tra lại số tiền trước khi ghi sổ TK 1562.'
+        : 'Cước vận chuyển xăng dầu nhập kho → TK 1562 (tự động phân bổ vào giá vốn TK 632 cuối tháng theo từng trạm).',
+    };
+  }
+
   // 1. Hóa đơn mua xăng dầu (có mặt hàng khớp fuelMatcher hoặc BVMT > 0)
   const hasFuelLine = items.some((it) => {
     const c = String(it?.code || '').trim();
@@ -282,6 +329,39 @@ export function classifyInboundInvoiceLocal(invoice, context = {}) {
     };
   }
 
+  // 4b. Chi phí thuê cây xăng / thuê mặt bằng (tách rõ thuê nhiều tháng -> TK 242 vs thuê 1 tháng -> TK 6417, KHÔNG đẩy nhầm vào 211 TSCĐ)
+  if (RENT_PREMISES_RE.test(fullText)) {
+    const rentMonths = detectRentMonthsCount(fullText);
+    const isMultiMonthRent = rentMonths >= 2 || subtotalAmt >= 70_000_000;
+    if (isMultiMonthRent) {
+      const monthsSuggested = rentMonths >= 2 ? rentMonths : 3;
+      return {
+        ...base,
+        posting_mode: 'ASSET_OR_TOOL',
+        asset_kind: 'TOOL',
+        useful_months: monthsSuggested,
+        debit_account: '242',
+        credit_account: '331',
+        confidence: 'REVIEW',
+        selected: false,
+        needsAi: false,
+        sourceRule: 'PREPAID_RENT_242',
+        reason: `Thuê cây xăng / mặt bằng trả trước nhiều kỳ (${monthsSuggested} tháng) → TK 242 phân bổ đều theo tháng.`,
+      };
+    }
+    return {
+      ...base,
+      posting_mode: 'SERVICE_EXPENSE',
+      debit_account: '6417',
+      credit_account: '331',
+      confidence: 'REVIEW',
+      selected: false,
+      needsAi: false,
+      sourceRule: 'STATION_RENT_6417',
+      reason: 'Chi phí thuê mặt bằng / cửa hàng 1 tháng → TK 6417 (kiểm tra đúng trạm CH22 hoặc CH18).',
+    };
+  }
+
   // 5a. Phần mềm / Bản quyền >= 30 triệu -> TSCĐ vô hình 213 (REVIEW, bỏ tick sẵn để Kế toán duyệt số tháng)
   if (subtotalAmt >= 30_000_000 && SOFTWARE_LICENSE_RE.test(fullText)) {
     return {
@@ -349,8 +429,36 @@ export function classifyInboundInvoiceLocal(invoice, context = {}) {
     };
   }
 
-  // 7. Tài sản cố định >= 30 triệu (không phải xăng dầu) -> 211 REVIEW
+  // 7. Tài sản cố định >= 30 triệu (không phải xăng dầu) -> chỉ gợi ý 211 khi ĐƠN GIÁ 1 đơn vị >= 30 triệu (chuẩn TT45/TT99); mua nhiều cái nhỏ (VD bình chữa cháy) -> 242 CCDC
   if (subtotalAmt >= 30_000_000) {
+    const parsedPrices = items
+      .map((it) => {
+        const up = Number(it?.unit_price || 0);
+        const qty = Number(it?.quantity || 0);
+        const lineAmt = Number(it?.pre_tax_amount ?? it?.amount ?? 0);
+        if (up > 0) return up;
+        if (qty > 0 && lineAmt > 0) return lineAmt / qty;
+        return 0;
+      })
+      .filter((v) => v > 0);
+    const maxSingleUnitPrice = parsedPrices.length > 0 ? Math.max(...parsedPrices) : subtotalAmt;
+
+    if (maxSingleUnitPrice < 30_000_000) {
+      return {
+        ...base,
+        posting_mode: 'ASSET_OR_TOOL',
+        asset_kind: 'TOOL',
+        useful_months: 12,
+        debit_account: '242',
+        credit_account: '331',
+        confidence: 'REVIEW',
+        selected: false,
+        needsAi: false,
+        sourceRule: 'MULTI_UNIT_TOOL_242',
+        reason: 'Tổng HĐ ≥ 30 triệu nhưng từng đơn vị < 30 triệu → CCDC phân bổ TK 242 (chuẩn TT 45 & TT 99).',
+      };
+    }
+
     return {
       ...base,
       posting_mode: 'ASSET_OR_TOOL',
@@ -362,7 +470,7 @@ export function classifyInboundInvoiceLocal(invoice, context = {}) {
       selected: false,
       needsAi: true,
       sourceRule: 'ASSET_211',
-      reason: 'Giá trị ≥ 30 triệu (không phải xăng dầu) — kiểm tra ghi nhận TSCĐ 211 hoặc dịch vụ.',
+      reason: 'Đơn giá tài sản ≥ 30 triệu (không phải xăng dầu) — kiểm tra ghi nhận TSCĐ 211 hoặc dịch vụ.',
     };
   }
 
