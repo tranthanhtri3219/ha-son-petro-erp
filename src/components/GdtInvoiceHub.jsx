@@ -97,7 +97,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const [includePosSco, setIncludePosSco] = useState(false);
   const [syncFromDate, setSyncFromDate] = useState(`${activeMonth}-01`);
   const [syncToDate, setSyncToDate] = useState(getTodayVN());
-  const [chunkDays, setChunkDays] = useState(5);
+  const [chunkDays, setChunkDays] = useState(15);
   const [gdtUsername, setGdtUsername] = useState('');
   const [gdtPassword, setGdtPassword] = useState('');
   const [ckey, setCkey] = useState('');
@@ -404,7 +404,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         gdtToken: tokenForHydrate,
         gdtCookies: cookiesForHydrate,
         invoices: candidates,
-        maxInvoices: 30,
+        maxInvoices: 60,
         abortSignal: ctrl.signal,
         onCookiesChange: (nextCookies) => setGdtCookiesRam(nextCookies),
         onProgress: (p) =>
@@ -418,6 +418,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
             fetchedCount: p.xmlSaved + p.detailOnly,
             inserted: p.xmlSaved,
             updated: p.detailOnly,
+            statusMessage: p.statusMessage || '',
           }),
       });
     };
@@ -1628,16 +1629,17 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                       className="w-full px-2.5 py-2 rounded-lg border border-[var(--line)] bg-white"
                     >
                       <option value={1}>1 ngày / lượt (trạm rất lớn)</option>
-                      <option value={2}>2 ngày / lượt</option>
                       <option value={3}>3 ngày / lượt</option>
-                      <option value={5}>5 ngày / lượt (khuyến nghị — nhanh &amp; an toàn)</option>
-                      <option value={7}>7 ngày / lượt (ít hóa đơn)</option>
+                      <option value={5}>5 ngày / lượt (HĐ Bán ra nhiều)</option>
+                      <option value={7}>7 ngày / lượt</option>
+                      <option value={15}>15 ngày / lượt (khuyến nghị — HĐ Mua vào mượt)</option>
+                      <option value={30}>30 ngày / lượt (1 tháng/lượt — ít dính 429)</option>
                     </select>
                   </div>
                 ) : (
                   <div className="flex items-end">
                     <div className="w-full px-2.5 py-2 rounded-lg bg-sky-50 border border-sky-200 text-sky-900 text-[11px]">
-                      Tải XML gốc + mặt hàng (tối đa 30 tờ/lượt) cho các hóa đơn đang thiếu.
+                      Tải XML gốc + mặt hàng (tối đa 60 tờ/lượt, tự động nghỉ khi gặp 429) cho các hóa đơn đang thiếu.
                     </div>
                   </div>
                 )}
@@ -1652,7 +1654,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                       onChange={(e) => setAutoDownloadDetails(e.target.checked)}
                       disabled={syncRunning}
                     />
-                    <span>Tự động tải luôn Chi tiết mặt hàng + XML gốc (tối đa 30 tờ/lượt)</span>
+                    <span>Tự động tải luôn Chi tiết mặt hàng + XML gốc (tối đa 60 tờ/lượt, tự nghỉ khi gặp 429)</span>
                   </label>
                   <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
                     <input
@@ -1803,6 +1805,11 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                     Đã kéo: <strong>{syncProgress.fetchedCount || 0}</strong> • Mới: <strong>{syncProgress.inserted || 0}</strong> • Cập nhật:{' '}
                     <strong>{syncProgress.updated || 0}</strong>
                   </div>
+                  {syncProgress.statusMessage && (
+                    <div className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+                      {syncProgress.statusMessage}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

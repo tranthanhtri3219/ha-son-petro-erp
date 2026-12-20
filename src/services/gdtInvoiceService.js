@@ -28,8 +28,17 @@ const GDT_CACHE_PREFIX = 'gdt_invoices:';
 const MAX_PAGES_PER_CHUNK = 200;
 const REGULAR_PROCESS_STATUSES = ['5', '6', '7'];
 // Relay server.mjs đã tự giãn cách tối thiểu 1000ms/request lên CQT, nên phía client chỉ đệm nhẹ để tránh chờ trùng lặp
-const DEFAULT_PAGE_DELAY_MS = 300;
-const DEFAULT_INTER_CHUNK_DELAY_MS = 1000;
+const DEFAULT_PAGE_DELAY_MS = 600;
+const DEFAULT_INTER_CHUNK_DELAY_MS = 1500;
+const DEFAULT_HYDRATE_DELAY_MS = 1100;
+const RATE_LIMIT_BACKOFF_MS = [5000, 8000, 12000, 16000, 20000];
+
+function isRateLimit429(res) {
+  if (!res || res.ok) return false;
+  if (Number(res.status) === 429) return true;
+  if (String(res.errorCode || '').toUpperCase() === 'GDT_RATE_LIMIT') return true;
+  return /HTTP\s*429|giới hạn tần suất|too many requests/i.test(String(res.error || ''));
+}
 
 function sleepAbortable(ms, abortSignal) {
   if (!ms || ms <= 0) return Promise.resolve();
@@ -192,7 +201,7 @@ export function splitDateRangeIntoChunks(fromDate, toDate, chunkDays = 2) {
     throw new Error('Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.');
   }
 
-  const stepDays = Math.min(7, Math.max(1, Math.floor(Number(chunkDays) || 5)));
+  const stepDays = Math.min(31, Math.max(1, Math.floor(Number(chunkDays) || 15)));
   const dayMs = 24 * 60 * 60 * 1000;
   const chunks = [];
 
@@ -582,27 +591,56 @@ export async function syncGdtInvoicesByDateChunks({
         pageInChunk: pageInPlan + 1,
       });
 
-      const capForReq = isSco ? captchaLeft : null;
-      const pageRes = await gdtFetchInvoicePage({
-        gdtToken,
-        gdtCookies: activeCookies,
-        direction,
-        queryMode: plan.queryMode,
-        processStatus: plan.processStatus,
-        fromDate: plan.fromDate,
-        toDate: plan.toDate,
-        size: pageSize,
-        allowLargeSize: isSco,
-        state,
-        ckey: capForReq?.ckey ?? null,
-        cvalue: capForReq?.cvalue ?? null,
-      });
+      let capForReq = isSco ? captchaLeft : null;
+      let pageRes = null;
+      let rateLimitRetries = 0;
 
-      if (pageRes?.gdtCookies) {
-        updateCookies(pageRes.gdtCookies);
+      while (true) {
+        pageRes = await gdtFetchInvoicePage({
+          gdtToken,
+          gdtCookies: activeCookies,
+          direction,
+          queryMode: plan.queryMode,
+          processStatus: plan.processStatus,
+          fromDate: plan.fromDate,
+          toDate: plan.toDate,
+          size: pageSize,
+          allowLargeSize: isSco,
+          state,
+          ckey: capForReq?.ckey ?? null,
+          cvalue: capForReq?.cvalue ?? null,
+        });
+
+        if (pageRes?.gdtCookies) {
+          updateCookies(pageRes.gdtCookies);
+        }
+        if (capForReq) {
+          captchaLeft = null;
+          capForReq = null;
+        }
+
+        if (isRateLimit429(pageRes) && rateLimitRetries < RATE_LIMIT_BACKOFF_MS.length && !abortSignal?.aborted) {
+          const waitMs = RATE_LIMIT_BACKOFF_MS[rateLimitRetries];
+          rateLimitRetries += 1;
+          emitProgress({
+            phase: 'RATE_LIMIT_WAIT',
+            queryMode: plan.queryMode,
+            processStatus: plan.processStatus,
+            completedChunks: pIdx,
+            chunkFrom: plan.fromDate,
+            chunkTo: plan.toDate,
+            pageInChunk: pageInPlan + 1,
+            statusMessage: `Cổng Thuế tạm giới hạn tốc độ (429) — tự động nghỉ ${Math.round(waitMs / 1000)} giây rồi kéo tiếp (lần ${rateLimitRetries}/${RATE_LIMIT_BACKOFF_MS.length})...`,
+          });
+          await sleepAbortable(waitMs, abortSignal);
+          if (abortSignal?.aborted) break;
+          continue;
+        }
+        break;
       }
-      if (capForReq) {
-        captchaLeft = null;
+
+      if (abortSignal?.aborted) {
+        continue;
       }
 
       if (!pageRes?.ok) {
@@ -731,8 +769,8 @@ export async function hydrateGdtInvoiceDetailsBatch({
   gdtToken,
   gdtCookies = {},
   invoices = [],
-  maxInvoices = 30,
-  delayMs = DEFAULT_PAGE_DELAY_MS,
+  maxInvoices = 60,
+  delayMs = DEFAULT_HYDRATE_DELAY_MS,
   onProgress = null,
   onCookiesChange = null,
   abortSignal = null,
@@ -818,20 +856,53 @@ export async function hydrateGdtInvoiceDetailsBatch({
       await sleepAbortable(delayMs, abortSignal);
     }
 
-    const dl = await gdtDownloadXml({
-      gdtToken,
-      gdtCookies: activeCookies,
-      nbmst: inv.seller_tax_code,
-      khmshdon: inv.invoice_form || '1',
-      khhdon: inv.invoice_series,
-      shdon: inv.invoice_no,
-      direction: inv.direction || 'INBOUND',
-      invoiceDate: inv.invoice_date,
-      isPosSco: Boolean(inv.is_pos_sco),
-    });
+    let dl = null;
+    let dlRateRetries = 0;
+    while (true) {
+      dl = await gdtDownloadXml({
+        gdtToken,
+        gdtCookies: activeCookies,
+        nbmst: inv.seller_tax_code,
+        khmshdon: inv.invoice_form || '1',
+        khhdon: inv.invoice_series,
+        shdon: inv.invoice_no,
+        direction: inv.direction || 'INBOUND',
+        invoiceDate: inv.invoice_date,
+        isPosSco: Boolean(inv.is_pos_sco),
+      });
 
-    if (dl?.gdtCookies) {
-      updateCookies(dl.gdtCookies);
+      if (dl?.gdtCookies) {
+        updateCookies(dl.gdtCookies);
+      }
+
+      if (isRateLimit429(dl) && dlRateRetries < 4 && !abortSignal?.aborted) {
+        const waitMs = RATE_LIMIT_BACKOFF_MS[dlRateRetries] || 12000;
+        dlRateRetries += 1;
+        if (typeof onProgress === 'function') {
+          try {
+            onProgress({
+              phase: 'RATE_LIMIT_WAIT',
+              completed: i,
+              total: targets.length,
+              currentLabel: label,
+              xmlSaved,
+              detailOnly,
+              failed,
+              statusMessage: `Cổng Thuế tạm giới hạn tốc độ (429) khi tải XML ${label} — tự động nghỉ ${Math.round(waitMs / 1000)}s rồi tải tiếp (${dlRateRetries}/4)...`,
+            });
+          } catch {
+            // ignore
+          }
+        }
+        await sleepAbortable(waitMs, abortSignal);
+        if (abortSignal?.aborted) break;
+        continue;
+      }
+      break;
+    }
+
+    if (abortSignal?.aborted) {
+      continue;
     }
 
     if (dl?.tokenExpired || dl?.errorCode === 'GDT_TOKEN_EXPIRED') {
