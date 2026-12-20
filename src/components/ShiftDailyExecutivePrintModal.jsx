@@ -443,100 +443,98 @@ export default function ShiftDailyExecutivePrintModal({
         />
 
         <div className="text-center pt-1">
-          <h2 className="text-base font-bold uppercase tracking-tight text-slate-900">
+          <h2 className="text-[14.5pt] font-bold uppercase text-black leading-tight">
             BÁO CÁO CHỐT CA BÁN HÀNG &amp; DÒNG TIỀN HẰNG NGÀY
           </h2>
-          <p className="text-xs text-slate-700 mt-1">
-            Cửa hàng: <b>{shift.station_code} — {shift.station_name}</b> • Ngày:{' '}
-            <b>{formatDateVN(reportData.shiftDate)}</b> • {shift.shift_time_label || 'Giờ chốt ca: 15h00'} • Người giao ca:{' '}
+          <p className="text-[10.5pt] text-black mt-1">
+            Cửa hàng: <b>{shift.station_code} — {shift.station_name}</b> | Ngày:{' '}
+            <b>{formatDateVN(reportData.shiftDate)}</b> | {shift.shift_time_label || 'Giờ chốt ca: 15h00'} | Người giao ca:{' '}
             <b>{shift.seller_name || shift.manager_name || '—'}</b>
           </p>
         </div>
 
-        {/* 4 ô tóm tắt nhanh đầu trang */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 print:grid-cols-4 break-inside-avoid">
-          <div className="rounded-lg border border-slate-300 bg-slate-50/70 p-2.5">
-            <div className="text-[10px] uppercase text-slate-500 font-semibold">Tổng sản lượng bán</div>
-            <div className="text-sm font-bold tabular-nums text-slate-900 mt-0.5">
-              {fmtLiters(reportData.commercialLiters)} Lít
-            </div>
-            {reportData.internalLiters > 0 && (
-              <div className="text-[10px] text-slate-500">Nội bộ: {fmtLiters(reportData.internalLiters)} L</div>
-            )}
-          </div>
-          <div className="rounded-lg border border-slate-300 bg-slate-50/70 p-2.5">
-            <div className="text-[10px] uppercase text-slate-500 font-semibold">Tổng doanh thu ca</div>
-            <div className="text-sm font-bold tabular-nums text-slate-900 mt-0.5">
-              {fmtVnd(reportData.totalGrossRevenue)}
-            </div>
-            <div className="text-[10px] text-slate-500">
-              Thực thu TM+CK: {fmtVnd(reportData.actualCollectedTotal)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-emerald-300 bg-emerald-50/60 p-2.5">
-            <div className="text-[10px] uppercase text-emerald-800 font-semibold">Đã nộp Cty &amp; Khách CK</div>
-            <div className="text-sm font-bold text-emerald-800 tabular-nums mt-0.5">
-              {fmtVnd(reportData.depositedToCompany + reportData.qrCollected + reportData.posCollected)}
-            </div>
-            <div className="text-[10px] text-emerald-700">
-              Nộp TM: {fmtVnd(reportData.depositedToCompany)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-amber-300 bg-amber-50/60 p-2.5">
-            <div className="text-[10px] uppercase text-amber-900 font-bold">Tiền còn giữ tại két</div>
-            <div className="text-sm font-bold text-amber-950 tabular-nums mt-0.5">
-              {fmtVnd(reportData.cashRetainedAtStation)}
-            </div>
-            <div className="text-[10px] text-amber-800">Công nợ mới: {fmtVnd(reportData.creditSales)}</div>
-          </div>
-        </div>
+        {/* Bảng tóm tắt 4 chỉ tiêu chính (giấy trắng mực đen chuẩn văn bản hành chính) */}
+        <table className="legal-table border border-black text-[10.5pt] break-inside-avoid">
+          <thead>
+            <tr>
+              <th className="border border-black px-2 py-1.5 text-center w-1/4">Tổng sản lượng bán</th>
+              <th className="border border-black px-2 py-1.5 text-center w-1/4">Tổng doanh thu ca</th>
+              <th className="border border-black px-2 py-1.5 text-center w-1/4">Đã nộp Cty &amp; Khách CK</th>
+              <th className="border border-black px-2 py-1.5 text-center w-1/4">Tiền còn giữ tại két</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td className="border border-black px-2 py-1.5 text-center">
+                <div className="font-bold text-[11.5pt] tabular-nums">{fmtLiters(reportData.commercialLiters)} Lít</div>
+                {reportData.internalLiters > 0 && (
+                  <div className="text-[9.5pt] italic">Nội bộ: {fmtLiters(reportData.internalLiters)} L</div>
+                )}
+              </td>
+              <td className="border border-black px-2 py-1.5 text-center">
+                <div className="font-bold text-[11.5pt] tabular-nums">{fmtVnd(reportData.totalGrossRevenue)}</div>
+                <div className="text-[9.5pt] italic">Thực thu TM+CK: {fmtVnd(reportData.actualCollectedTotal)}</div>
+              </td>
+              <td className="border border-black px-2 py-1.5 text-center">
+                <div className="font-bold text-[11.5pt] tabular-nums">
+                  {fmtVnd(reportData.depositedToCompany + reportData.qrCollected + reportData.posCollected)}
+                </div>
+                <div className="text-[9.5pt] italic">Nộp TM: {fmtVnd(reportData.depositedToCompany)}</div>
+              </td>
+              <td className="border border-black px-2 py-1.5 text-center">
+                <div className="font-bold text-[11.5pt] tabular-nums">{fmtVnd(reportData.cashRetainedAtStation)}</div>
+                <div className="text-[9.5pt] italic">Công nợ mới: {fmtVnd(reportData.creditSales)}</div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
 
         {/* I. SẢN LƯỢNG & DOANH THU TỪNG VÒI BƠM */}
         <div className="space-y-1.5 break-inside-avoid">
-          <h3 className="text-xs font-bold uppercase text-slate-800 border-b border-slate-300 pb-1">
+          <h3 className="text-[11pt] font-bold uppercase text-black border-b border-black pb-0.5">
             I. Chi Tiết Sản Lượng Vòi Bơm &amp; Doanh Thu Bán Hàng
           </h3>
-          <table className="w-full text-[11px] border-collapse">
+          <table className="legal-table border border-black text-[10.5pt]">
             <thead>
-              <tr className="bg-slate-100 border-b border-slate-300 text-slate-700">
-                <th className="py-1.5 px-2 text-left">Trụ / Vòi</th>
-                <th className="py-1.5 px-2 text-left">Mặt hàng</th>
-                <th className="py-1.5 px-2 text-right">Số ĐT đầu → cuối</th>
-                <th className="py-1.5 px-2 text-right">Sản lượng (L)</th>
-                <th className="py-1.5 px-2 text-right">Đơn giá</th>
-                <th className="py-1.5 px-2 text-right">Thành tiền</th>
+              <tr>
+                <th className="border border-black py-1.5 px-2 text-center">Trụ / Vòi</th>
+                <th className="border border-black py-1.5 px-2 text-left">Mặt hàng</th>
+                <th className="border border-black py-1.5 px-2 text-right">Số ĐT đầu → cuối</th>
+                <th className="border border-black py-1.5 px-2 text-right">Sản lượng (L)</th>
+                <th className="border border-black py-1.5 px-2 text-right">Đơn giá</th>
+                <th className="border border-black py-1.5 px-2 text-right">Thành tiền</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200">
+            <tbody>
               {reportData.nozzles.map((n, idx) => (
                 <tr key={idx}>
-                  <td className="py-1.5 px-2 font-mono font-semibold">T{n.pump_no}–V{n.nozzle_no}</td>
-                  <td className="py-1.5 px-2">{n.fuel_label || n.fuel_type}{n.is_internal ? ' (Nội bộ)' : ''}</td>
-                  <td className="py-1.5 px-2 text-right tabular-nums text-slate-600">
+                  <td className="border border-black py-1 px-2 text-center font-bold">T{n.pump_no}–V{n.nozzle_no}</td>
+                  <td className="border border-black py-1 px-2">{n.fuel_label || n.fuel_type}{n.is_internal ? ' (Nội bộ)' : ''}</td>
+                  <td className="border border-black py-1 px-2 legal-num">
                     {fmtLiters(n.elec_open)} → {fmtLiters(n.elec_close)}
                   </td>
-                  <td className="py-1.5 px-2 text-right tabular-nums font-semibold">{fmtLiters(n.sold_liters)}</td>
-                  <td className="py-1.5 px-2 text-right tabular-nums">{fmtVnd(n.unit_price)}</td>
-                  <td className="py-1.5 px-2 text-right tabular-nums font-bold">{fmtVnd(n.revenue)}</td>
+                  <td className="border border-black py-1 px-2 legal-num font-bold">{fmtLiters(n.sold_liters)}</td>
+                  <td className="border border-black py-1 px-2 legal-num">{fmtVnd(n.unit_price)}</td>
+                  <td className="border border-black py-1 px-2 legal-num font-bold">{fmtVnd(n.revenue)}</td>
                 </tr>
               ))}
               {reportData.lubes.map((l, idx) => (
                 <tr key={`lube-${idx}`}>
-                  <td className="py-1.5 px-2 font-mono font-semibold">NHỚT</td>
-                  <td className="py-1.5 px-2">{l.lube_name}</td>
-                  <td className="py-1.5 px-2 text-right text-slate-400">—</td>
-                  <td className="py-1.5 px-2 text-right tabular-nums font-semibold">{l.quantity}</td>
-                  <td className="py-1.5 px-2 text-right tabular-nums">{fmtVnd(l.unit_price)}</td>
-                  <td className="py-1.5 px-2 text-right tabular-nums font-bold">
+                  <td className="border border-black py-1 px-2 text-center font-bold">NHỚT</td>
+                  <td className="border border-black py-1 px-2">{l.lube_name}</td>
+                  <td className="border border-black py-1 px-2 text-center">—</td>
+                  <td className="border border-black py-1 px-2 legal-num font-bold">{l.quantity}</td>
+                  <td className="border border-black py-1 px-2 legal-num">{fmtVnd(l.unit_price)}</td>
+                  <td className="border border-black py-1 px-2 legal-num font-bold">
                     {fmtVnd(l.revenue || Number(l.quantity || 0) * Number(l.unit_price || 0))}
                   </td>
                 </tr>
               ))}
-              <tr className="border-t-2 border-slate-400 bg-slate-50 font-bold">
-                <td colSpan={3} className="py-1.5 px-2">TỔNG CỘNG BÁN HÀNG TRONG CA</td>
-                <td className="py-1.5 px-2 text-right tabular-nums">{fmtLiters(reportData.commercialLiters)} L</td>
-                <td></td>
-                <td className="py-1.5 px-2 text-right tabular-nums">{fmtVnd(reportData.totalGrossRevenue)}</td>
+              <tr className="font-bold">
+                <td colSpan={3} className="border border-black py-1.5 px-2 uppercase">TỔNG CỘNG BÁN HÀNG TRONG CA</td>
+                <td className="border border-black py-1.5 px-2 legal-num">{fmtLiters(reportData.commercialLiters)} L</td>
+                <td className="border border-black py-1.5 px-2"></td>
+                <td className="border border-black py-1.5 px-2 legal-num">{fmtVnd(reportData.totalGrossRevenue)}</td>
               </tr>
             </tbody>
           </table>
@@ -545,70 +543,76 @@ export default function ShiftDailyExecutivePrintModal({
         {/* II. QUYẾT TOÁN DÒNG TIỀN & III, IV: CÔNG NỢ + NHẬP HÀNG */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 print:grid-cols-2 break-inside-avoid">
           <div className="space-y-1.5">
-            <h3 className="text-xs font-bold uppercase text-slate-800 border-b border-slate-300 pb-1">
+            <h3 className="text-[11pt] font-bold uppercase text-black border-b border-black pb-0.5">
               II. Quyết Toán Dòng Tiền &amp; Két Trạm
             </h3>
-            <div className="divide-y divide-slate-200 text-[11px]">
-              {[
-                ['1. Tổng doanh thu hàng bán trong ca', reportData.totalGrossRevenue, 'font-bold'],
-                ['2. Trừ: Bán chịu công nợ B2B ký sổ', -reportData.creditSales, ''],
-                ['3. Trừ: Khách chuyển khoản QR về Công ty', -reportData.qrCollected, ''],
-                ['4. Trừ: Khách quẹt thẻ POS', -reportData.posCollected, ''],
-                ['5. Tiền mặt bán hàng thực thu trong ca', reportData.cashActualSales, 'font-bold text-emerald-800'],
-                ['6. Cộng: Tồn quỹ tiền mặt đầu ca', reportData.openingCash, ''],
-                ['7. Cộng: Thu nợ khách cũ bằng tiền mặt', reportData.debtCollectedCash, ''],
-                ['8. Trừ: Chi phí tại trạm / Xả kiểm định', -(reportData.shiftExpenseAmt + reportData.calibrationAmt), ''],
-                ['9. Trừ: Tiền mặt đã nộp về Công ty / NH', -reportData.depositedToCompany, 'font-semibold'],
-                ['10. TIỀN MẶT CÒN GIỮ LẠI TẠI KÉT TRẠM', reportData.cashRetainedAtStation, 'font-bold text-xs bg-amber-50/70 px-1.5 rounded'],
-              ].map(([label, val, cls]) => (
-                <div key={label} className={`py-1 flex items-center justify-between gap-2 ${cls}`}>
-                  <span>{label}</span>
-                  <span className="tabular-nums">{fmtVnd(val)}</span>
-                </div>
-              ))}
-            </div>
+            <table className="legal-table border border-black text-[10pt]">
+              <tbody>
+                {[
+                  ['1. Tổng doanh thu hàng bán trong ca', reportData.totalGrossRevenue, true],
+                  ['2. Trừ: Bán chịu công nợ B2B ký sổ', -reportData.creditSales, false],
+                  ['3. Trừ: Khách chuyển khoản QR về Công ty', -reportData.qrCollected, false],
+                  ['4. Trừ: Khách quẹt thẻ POS', -reportData.posCollected, false],
+                  ['5. Tiền mặt bán hàng thực thu trong ca', reportData.cashActualSales, true],
+                  ['6. Cộng: Tồn quỹ tiền mặt đầu ca', reportData.openingCash, false],
+                  ['7. Cộng: Thu nợ khách cũ bằng tiền mặt', reportData.debtCollectedCash, false],
+                  ['8. Trừ: Chi phí tại trạm / Xả kiểm định', -(reportData.shiftExpenseAmt + reportData.calibrationAmt), false],
+                  ['9. Trừ: Tiền mặt đã nộp về Công ty / NH', -reportData.depositedToCompany, true],
+                  ['10. TIỀN MẶT CÒN GIỮ LẠI TẠI KÉT TRẠM', reportData.cashRetainedAtStation, true],
+                ].map(([label, val, isBold]) => (
+                  <tr key={label} className={isBold ? 'font-bold' : ''}>
+                    <td className="border border-black py-1 px-2">{label}</td>
+                    <td className="border border-black py-1 px-2 legal-num">{fmtVnd(val)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
 
           <div className="space-y-3">
             <div className="space-y-1">
-              <h3 className="text-xs font-bold uppercase text-slate-800 border-b border-slate-300 pb-1">
+              <h3 className="text-[11pt] font-bold uppercase text-black border-b border-black pb-0.5">
                 III. Công Nợ B2B Phát Sinh Trong Ca ({reportData.creditItems.length})
               </h3>
               {reportData.creditItems.length === 0 ? (
-                <p className="text-[11px] text-slate-500 italic py-1">Không phát sinh bán chịu công nợ B2B trong ca.</p>
+                <p className="text-[10pt] text-black italic py-1">Không phát sinh bán chịu công nợ B2B trong ca.</p>
               ) : (
-                <div className="divide-y divide-slate-200 text-[11px]">
-                  {reportData.creditItems.map((c, idx) => (
-                    <div key={idx} className="py-1 flex items-center justify-between gap-2">
-                      <span className="truncate">
-                        {c.company_name || 'KH B2B'} {c.vehicle_plate ? `(${c.vehicle_plate})` : ''} • {fmtLiters(c.volume_liters)}L
-                      </span>
-                      <span className="font-semibold tabular-nums shrink-0">{fmtVnd(c.amount)}</span>
-                    </div>
-                  ))}
-                </div>
+                <table className="legal-table border border-black text-[10pt]">
+                  <tbody>
+                    {reportData.creditItems.map((c, idx) => (
+                      <tr key={idx}>
+                        <td className="border border-black py-1 px-2">
+                          {c.company_name || 'KH B2B'} {c.vehicle_plate ? `(${c.vehicle_plate})` : ''} — {fmtLiters(c.volume_liters)}L
+                        </td>
+                        <td className="border border-black py-1 px-2 legal-num font-bold">{fmtVnd(c.amount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               )}
             </div>
 
             <div className="space-y-1">
-              <h3 className="text-xs font-bold uppercase text-slate-800 border-b border-slate-300 pb-1">
+              <h3 className="text-[11pt] font-bold uppercase text-black border-b border-black pb-0.5">
                 IV. Nhập Hàng Xe Bồn Trong Ngày ({reportData.dayImports.length})
               </h3>
               {reportData.dayImports.length === 0 ? (
-                <p className="text-[11px] text-slate-500 italic py-1">Không phát sinh nhập xe bồn trong ngày.</p>
+                <p className="text-[10pt] text-black italic py-1">Không phát sinh nhập xe bồn trong ngày.</p>
               ) : (
-                <div className="divide-y divide-slate-200 text-[11px]">
-                  {reportData.dayImports.map((im, idx) => (
-                    <div key={idx} className="py-1 flex items-center justify-between gap-2">
-                      <span className="truncate">
-                        {im.fuel_name} ({im.ref})
-                      </span>
-                      <span className="font-semibold tabular-nums shrink-0">
-                        +{fmtLiters(im.liters)} L ({fmtVnd(im.amount)})
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                <table className="legal-table border border-black text-[10pt]">
+                  <tbody>
+                    {reportData.dayImports.map((im, idx) => (
+                      <tr key={idx}>
+                        <td className="border border-black py-1 px-2">
+                          {im.fuel_name} ({im.ref})
+                        </td>
+                        <td className="border border-black py-1 px-2 legal-num font-bold">
+                          +{fmtLiters(im.liters)} L ({fmtVnd(im.amount)})
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               )}
             </div>
           </div>
@@ -616,31 +620,27 @@ export default function ShiftDailyExecutivePrintModal({
 
         {/* V. BẢNG NHẬP - XUẤT - TỒN THỰC TẾ TẠI TRẠM ĐẾN CUỐI CA */}
         <div className="space-y-1.5 break-inside-avoid">
-          <h3 className="text-xs font-bold uppercase text-slate-800 border-b border-slate-300 pb-1">
+          <h3 className="text-[11pt] font-bold uppercase text-black border-b border-black pb-0.5">
             V. Tổng Hợp Nhập – Xuất – Tồn Thực Tế Tại Trạm (Theo Đồng Hồ M16)
           </h3>
-          <table className="w-full text-[11px] border-collapse">
+          <table className="legal-table border border-black text-[10.5pt]">
             <thead>
-              <tr className="bg-slate-100 border-b border-slate-300 text-slate-700">
-                <th className="py-1.5 px-2 text-left">Mặt hàng xăng dầu</th>
-                <th className="py-1.5 px-2 text-right">Tồn đầu ngày (L)</th>
-                <th className="py-1.5 px-2 text-right">Nhập trong ngày (L)</th>
-                <th className="py-1.5 px-2 text-right">Xuất bán ca M16 (L)</th>
-                <th className="py-1.5 px-2 text-right">Tồn cuối ca thực tế (L)</th>
+              <tr>
+                <th className="border border-black py-1.5 px-2 text-left">Mặt hàng xăng dầu</th>
+                <th className="border border-black py-1.5 px-2 text-right">Tồn đầu ngày (L)</th>
+                <th className="border border-black py-1.5 px-2 text-right">Nhập trong ngày (L)</th>
+                <th className="border border-black py-1.5 px-2 text-right">Xuất bán ca M16 (L)</th>
+                <th className="border border-black py-1.5 px-2 text-right">Tồn cuối ca thực tế (L)</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200">
+            <tbody>
               {reportData.nxtRows.map((r) => (
                 <tr key={r.code}>
-                  <td className="py-1.5 px-2 font-medium">{r.name}</td>
-                  <td className="py-1.5 px-2 text-right tabular-nums">{fmtLiters(r.startOfDayQty)}</td>
-                  <td className="py-1.5 px-2 text-right tabular-nums text-emerald-700">
-                    +{fmtLiters(r.inTodayQty)}
-                  </td>
-                  <td className="py-1.5 px-2 text-right tabular-nums text-rose-700">
-                    -{fmtLiters(r.outShiftQty)}
-                  </td>
-                  <td className="py-1.5 px-2 text-right tabular-nums font-bold">{fmtLiters(r.endOfShiftQty)}</td>
+                  <td className="border border-black py-1 px-2">{r.name}</td>
+                  <td className="border border-black py-1 px-2 legal-num">{fmtLiters(r.startOfDayQty)}</td>
+                  <td className="border border-black py-1 px-2 legal-num">+{fmtLiters(r.inTodayQty)}</td>
+                  <td className="border border-black py-1 px-2 legal-num">-{fmtLiters(r.outShiftQty)}</td>
+                  <td className="border border-black py-1 px-2 legal-num font-bold">{fmtLiters(r.endOfShiftQty)}</td>
                 </tr>
               ))}
             </tbody>
@@ -648,25 +648,25 @@ export default function ShiftDailyExecutivePrintModal({
         </div>
 
         {shift.note && (
-          <div className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+          <div className="text-[10.5pt] text-black border border-black px-3 py-1.5">
             <b>Ghi chú ca trực:</b> {shift.note}
           </div>
         )}
 
         {/* Khối chữ ký 3 bên */}
-        <div className="grid grid-cols-3 gap-4 pt-5 text-center text-xs break-inside-avoid">
+        <div className="grid grid-cols-3 gap-4 pt-5 text-center text-[11pt] text-black break-inside-avoid">
           <div>
             <p className="font-bold uppercase">Cửa hàng trưởng</p>
-            <p className="italic text-[10px] text-slate-500">(Ký, ghi rõ họ tên)</p>
-            <p className="mt-12 font-semibold">{shift.seller_name || shift.manager_name || ''}</p>
+            <p className="italic text-[9.5pt]">(Ký, ghi rõ họ tên)</p>
+            <p className="mt-14 font-bold">{shift.seller_name || shift.manager_name || ''}</p>
           </div>
           <div>
             <p className="font-bold uppercase">Kế toán kiểm tra</p>
-            <p className="italic text-[10px] text-slate-500">(Ký, ghi rõ họ tên)</p>
+            <p className="italic text-[9.5pt]">(Ký, ghi rõ họ tên)</p>
           </div>
           <div>
             <p className="font-bold uppercase">Ban Giám đốc duyệt</p>
-            <p className="italic text-[10px] text-slate-500">(Ký, ghi rõ họ tên)</p>
+            <p className="italic text-[9.5pt]">(Ký, ghi rõ họ tên, đóng dấu)</p>
           </div>
         </div>
       </div>

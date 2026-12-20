@@ -1,4 +1,5 @@
 import React from 'react';
+import BrandLogo from './BrandLogo';
 import { numberToVietnameseWords } from '../utils/numberToVietnameseWords';
 import { getTodayVN } from '../utils/vnDate';
 import { validatePrintDocumentReadiness } from '../utils/appSafetyGuards';
@@ -201,9 +202,10 @@ export default function UnifiedPrintTemplate({
         </div>
       )}
 
-      {/* HEADER CHUẨN THÔNG TƯ 99/2025/TT-BTC */}
+      {/* HEADER CHUẨN THÔNG TƯ 99/2025/TT-BTC — GIẤY TRẮNG MỰC ĐEN + LOGO CÔNG TY */}
       <div className="flex justify-between items-start gap-4 pb-3 border-b border-black break-inside-avoid">
-        <div className="flex-1 min-w-0 pr-2 text-left">
+        <div className="flex-1 min-w-0 pr-2 text-left flex flex-col items-start">
+          <BrandLogo size="sm" hideIfEmpty className="mb-1 h-7 print:h-7 w-auto object-contain" />
           <p className="font-bold uppercase text-[11pt] leading-[1.3]">
             {companyName || 'CHƯA CẤU HÌNH PHÁP NHÂN CÔNG TY'}
           </p>

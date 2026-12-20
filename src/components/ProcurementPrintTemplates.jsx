@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { toPng } from 'html-to-image';
+import BrandLogo from './BrandLogo';
 import { numberToVietnameseWords } from '../utils/numberToVietnameseWords';
 import { getDirectorSealSignedUrl, DEFAULT_FRANCHISE_SUPPLIER } from '../services/fuelProcurementService';
 import { Button } from './ui/IndustrialUI';
@@ -66,14 +67,15 @@ export function PurchaseOrderPrintSheet({ order, companyLegal, showDirectorSeal 
 
   return (
     <div className="legal-a4-doc bg-white text-black mx-auto" style={A4_SHEET_STYLE}>
-      {/* QUỐC HIỆU & TÊN ĐƠN VỊ CHUẨN NGHỊ ĐỊNH 30/2020/NĐ-CP */}
+      {/* QUỐC HIỆU & TÊN ĐƠN VỊ CHUẨN NGHỊ ĐỊNH 30/2020/NĐ-CP — GIẤY TRẮNG MỰC ĐEN + LOGO */}
       <div className="flex justify-between items-start gap-4 break-inside-avoid">
-        <div className="flex-1 min-w-0 text-center pr-2">
+        <div className="flex-1 min-w-0 text-center pr-2 flex flex-col items-center">
+          <BrandLogo size="sm" hideIfEmpty className="mb-1 h-7 print:h-7 w-auto object-contain" />
           <div className="font-bold uppercase text-[11pt] leading-[1.3]">{shortCompanyName}</div>
           <div className="w-36 border-b border-black mx-auto mt-1 mb-2" />
           <div className="text-[11pt] text-center">
             Số:{' '}
-            <span className="font-bold legal-keep-red text-[#991B1B]">
+            <span className="font-bold text-black">
               {order?.order_no || `01-${orderDate.dd}.${orderDate.mm}/${orderDate.yyyy}/ĐĐH`}
             </span>
           </div>
@@ -83,8 +85,8 @@ export function PurchaseOrderPrintSheet({ order, companyLegal, showDirectorSeal 
           <div className="legal-motto-sub text-[11.5pt] mt-0.5">Độc lập - Tự do - Hạnh phúc</div>
           <div className="italic text-[11pt] mt-2 whitespace-nowrap">
             TP. Hồ Chí Minh, ngày{' '}
-            <span className="legal-keep-red text-[#991B1B] font-bold not-italic">{orderDate.dd}</span> tháng{' '}
-            <span className="legal-keep-red text-[#991B1B] font-bold not-italic">{orderDate.mm}</span> năm{' '}
+            <span className="font-bold not-italic text-black">{orderDate.dd}</span> tháng{' '}
+            <span className="font-bold not-italic text-black">{orderDate.mm}</span> năm{' '}
             {orderDate.yyyy}
           </div>
         </div>
@@ -111,7 +113,7 @@ export function PurchaseOrderPrintSheet({ order, companyLegal, showDirectorSeal 
             <tr>
               <td className="w-7 py-0.5 align-top">1.</td>
               <td className="w-52 py-0.5 align-top whitespace-nowrap">Kho nhận:</td>
-              <td className="py-0.5 align-top font-bold legal-keep-red text-[#991B1B]">
+              <td className="py-0.5 align-top font-bold text-black">
                 {order?.depot_name || 'Kho Petrolimex NB'}
               </td>
             </tr>
@@ -128,7 +130,7 @@ export function PurchaseOrderPrintSheet({ order, companyLegal, showDirectorSeal 
             <tr>
               <td className="py-0.5 align-top">4.</td>
               <td className="py-0.5 align-top whitespace-nowrap">Thời gian nhận hàng:</td>
-              <td className="py-0.5 align-top font-bold legal-keep-red text-[#991B1B]">
+              <td className="py-0.5 align-top font-bold text-black">
                 Ngày {deliveryDate.dd}/{deliveryDate.mm}/{deliveryDate.yyyy}
               </td>
             </tr>
@@ -254,7 +256,8 @@ export function PurchaseRequisitionPrintSheet({ requisition, companyLegal, stati
     <div className="legal-a4-doc bg-white text-black mx-auto" style={A4_SHEET_STYLE}>
       {/* HEADER 2 CỘT CHUẨN NĐ 30/2020/NĐ-CP */}
       <div className="flex justify-between items-start gap-4 border-b border-black pb-3 break-inside-avoid">
-        <div className="flex-1 min-w-0 text-left pr-2">
+        <div className="flex-1 min-w-0 text-left pr-2 flex flex-col items-start">
+          <BrandLogo size="sm" hideIfEmpty className="mb-1 h-7 print:h-7 w-auto object-contain" />
           <div className="font-bold uppercase text-[11pt] leading-[1.3]">
             {companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
           </div>
@@ -434,7 +437,8 @@ export function PaymentRequestPrintSheet({ request, companyLegal }) {
     <div className="legal-a4-doc bg-white text-black mx-auto" style={A4_SHEET_STYLE}>
       {/* HEADER 2 CỘT CHUẨN NGHỊ ĐỊNH 30/2020 & MẪU SỐ 05-TT (TT 99/2025/TT-BTC) */}
       <div className="flex justify-between items-start gap-4 border-b border-black pb-3 break-inside-avoid">
-        <div className="flex-1 min-w-0 text-left pr-2">
+        <div className="flex-1 min-w-0 text-left pr-2 flex flex-col items-start">
+          <BrandLogo size="sm" hideIfEmpty className="mb-1 h-7 print:h-7 w-auto object-contain" />
           <div className="font-bold uppercase text-[11pt] leading-[1.3]">
             {companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
           </div>
@@ -511,7 +515,7 @@ export function PaymentRequestPrintSheet({ request, companyLegal }) {
       </table>
 
       {/* KHỐI THÔNG TIN ĐƠN VỊ THỤ HƯỞNG */}
-      <div className="border border-black px-3.5 py-2.5 mb-4 break-inside-avoid bg-[#FAFAFA]">
+      <div className="border border-black px-3.5 py-2.5 mb-4 break-inside-avoid bg-white">
         <div className="font-bold uppercase text-[10.5pt] border-b border-black pb-1 mb-1.5">
           Thông tin đơn vị thụ hưởng
         </div>

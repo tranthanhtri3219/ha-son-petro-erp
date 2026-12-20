@@ -168,12 +168,50 @@ export default function LedgersAndTax() {
     };
   }, [taxPeriod, activeSubTab]);
 
-  // State Tờ khai thuế 01/GTGT (HTKK - NOTE 4)
+  // State Tờ khai thuế 01/GTGT & TNCN/TNDN (Tự động chọn TT 80/2021 cho kỳ <= 06/2026 và TT 89/2026 từ 01/07/2026)
   const [vatPeriodType, setVatPeriodType] = useState('MONTH'); // 'MONTH' | 'QUARTER'
   const [vatQuarter, setVatQuarter] = useState('Q1-2026');
   const [vatBox22Override, setVatBox22Override] = useState(null);
   const [isEditingBox22, setIsEditingBox22] = useState(false);
   const [showVatA4Modal, setShowVatA4Modal] = useState(false);
+  const [showPitCitA4Modal, setShowPitCitA4Modal] = useState(false);
+
+  const resolveTaxCircularForPeriod = useCallback((periodType, quarterCode, monthCode) => {
+    let isTT89 = false;
+    if (periodType === 'QUARTER') {
+      const [qStr = 'Q4', yStr = '2026'] = String(quarterCode || 'Q4-2026').split('-');
+      const yr = Number(yStr) || 2026;
+      const qNum = Number(String(qStr).replace(/\D/g, '')) || 4;
+      isTT89 = yr > 2026 || (yr === 2026 && qNum >= 3);
+    } else {
+      const ym = String(monthCode || '2026-01').slice(0, 7);
+      isTT89 = ym >= '2026-07';
+    }
+    if (isTT89) {
+      return {
+        code: 'TT89',
+        shortLabel: 'Thông tư 89/2026/TT-BTC',
+        fullCitation: 'Thông tư số 89/2026/TT-BTC ngày 30/6/2026 của Bộ trưởng Bộ Tài chính',
+        effectiveNote: 'Hiệu lực từ 01/07/2026 — thay thế Thông tư 80/2021/TT-BTC (bổ sung [32b], [34a]; TNCN kê khai theo Quý)',
+      };
+    }
+    return {
+      code: 'TT80',
+      shortLabel: 'Thông tư 80/2021/TT-BTC',
+      fullCitation: 'Thông tư số 80/2021/TT-BTC ngày 29/9/2021 của Bộ trưởng Bộ Tài chính',
+      effectiveNote: 'Áp dụng cho kỳ tính thuế trước ngày 01/07/2026 (Q1–Q2/2026 & T01–T06/2026)',
+    };
+  }, []);
+
+  const vatCircularMeta = useMemo(
+    () => resolveTaxCircularForPeriod(vatPeriodType, vatQuarter, taxPeriod),
+    [resolveTaxCircularForPeriod, vatPeriodType, vatQuarter, taxPeriod]
+  );
+
+  const pitCitCircularMeta = useMemo(
+    () => resolveTaxCircularForPeriod('MONTH', vatQuarter, taxPeriod),
+    [resolveTaxCircularForPeriod, vatQuarter, taxPeriod]
+  );
 
   // State Drill-Down 1 chạm xem chứng từ gốc
   const [previewVoucherNo, setPreviewVoucherNo] = useState(null);
@@ -1805,8 +1843,12 @@ export default function LedgersAndTax() {
     const shiftsRevenue = monthShifts.reduce((s, sh) => s + Number(sh.egas_revenue || 0), 0);
     const salesRevenueKkknt = box32a > 0 ? box32a : shiftsRevenue;
 
+    // Chỉ tiêu bổ sung theo Thông tư 89/2026/TT-BTC (hiệu lực 01/07/2026)
+    const box32b = 0; // HHDV không tính vào giá tính thuế GTGT
+    const box34a = 0; // HHDV không thuộc phạm vi điều chỉnh của pháp luật thuế GTGT
+
     // [34] Tổng doanh thu hàng hóa, dịch vụ bán ra
-    const box34 = box26 + box27 + box28 + box30 + box32 + (box32a || 0);
+    const box34 = box26 + box27 + box28 + box30 + box32 + (box32a || 0) + box32b;
 
     // [35] Tổng thuế GTGT của hàng hóa, dịch vụ bán ra
     const box35 = box29 + box31 + box33;
@@ -1857,6 +1899,8 @@ export default function LedgersAndTax() {
       box32,
       box33,
       box32a,
+      box32b,
+      box34a,
       box34,
       box35,
       box36,
@@ -1897,26 +1941,36 @@ export default function LedgersAndTax() {
     const legalName = systemConfig?.companyLegal?.companyName || 'CHƯA CẤU HÌNH TÊN DOANH NGHIỆP';
     const legalTax = systemConfig?.companyLegal?.taxCode || 'CHƯA CẤU HÌNH MST';
     const vatRows = [
-      ['BẢNG TỔNG HỢP TỜ KHAI THUẾ GTGT (MẪU 01/GTGT - NẠP HTKK)'],
+      [`BẢNG TỔNG HỢP TỜ KHAI THUẾ GTGT (MẪU 01/GTGT — ${vatCircularMeta.shortLabel.toUpperCase()})`],
       ['Kỳ kê khai:', periodLabel, 'Đơn vị nộp:', legalName],
-      ['Mã số thuế:', legalTax, 'Ngày lập:', new Date().toLocaleDateString('vi-VN')],
+      ['Mã số thuế:', legalTax, 'Căn cứ pháp lý:', vatCircularMeta.fullCitation],
       [],
       ['Chỉ Tiêu Tờ Khai 01/GTGT', 'Mã Chỉ Tiêu', 'Giá Trị HHDV (VNĐ)', 'Thuế GTGT (VNĐ)', 'Căn Cứ Hạch Toán / Ghi Chú'],
       ['Không phát sinh hoạt động mua, bán trong kỳ', '[21]', '', '', 'Không'],
       ['Thuế GTGT còn được khấu trừ kỳ trước chuyển sang', '[22]', '', vatReturnSummary.box22, 'Dư Nợ đầu kỳ TK 1331'],
-      ['Giá trị của HHDV mua vào trong kỳ', '[23]', vatReturnSummary.box23, '', 'Hóa đơn mua vào & XML'],
+      ['Giá trị của HHDV mua vào trong kỳ', '[23]', vatReturnSummary.box23, '', 'Hóa đơn mua vào & XML (đã loại Nhóm 5)'],
       ['Thuế GTGT của HHDV mua vào trong kỳ', '[24]', '', vatReturnSummary.box24, 'Tổng thuế GTGT hóa đơn mua'],
       ['Tổng số thuế GTGT được khấu trừ kỳ này', '[25]', '', vatReturnSummary.box25, 'Hóa đơn đủ điều kiện khấu trừ'],
       ['Hàng hóa, dịch vụ bán ra không chịu thuế (KCT)', '[26]', vatReturnSummary.box26, '', 'HHDV không chịu thuế'],
       ['Hàng hóa, dịch vụ bán ra chịu thuế suất 0%', '[27]', vatReturnSummary.box27, '', 'HHDV xuất khẩu thuế 0%'],
       ['Hàng hóa, dịch vụ bán ra chịu thuế suất 5%', '[28]', vatReturnSummary.box28, '', 'Doanh thu 5%'],
       ['Thuế GTGT của HHDV bán ra chịu thuế suất 5%', '[29]', '', vatReturnSummary.box29, 'Thuế GTGT 5%'],
-      ['Hàng hóa, dịch vụ bán ra chịu thuế suất 8%', '[30]', vatReturnSummary.box30, '', 'Doanh thu 8% (NQ 43)'],
+      ['Hàng hóa, dịch vụ bán ra chịu thuế suất 8%', '[30]', vatReturnSummary.box30, '', 'Doanh thu 8% (NQ giảm thuế)'],
       ['Thuế GTGT của HHDV bán ra chịu thuế suất 8%', '[31]', '', vatReturnSummary.box31, 'Thuế GTGT 8%'],
       ['Hàng hóa, dịch vụ bán ra chịu thuế suất 10%', '[32]', vatReturnSummary.box32, '', 'Doanh thu 10% (Xăng dầu)'],
       ['Thuế GTGT của HHDV bán ra chịu thuế suất 10%', '[33]', '', vatReturnSummary.box33, 'Thuế GTGT 10%'],
-      ['Hàng hóa, dịch vụ bán ra không tính thuế (KKKNT)', '[32a]', vatReturnSummary.box32a, '', 'HHDV không phải tính nộp thuế'],
-      ['Tổng doanh thu hàng hóa, dịch vụ bán ra', '[34]', vatReturnSummary.box34, '', '[26]+[27]+[28]+[30]+[32]+[32a]'],
+      ['Hàng hóa, dịch vụ bán ra không phải kê khai, tính nộp thuế GTGT', '[32a]', vatReturnSummary.box32a, '', 'KKKNT'],
+      ...(vatCircularMeta.code === 'TT89'
+        ? [
+            ['Hàng hóa, dịch vụ không tính vào giá tính thuế GTGT (TT89)', '[32b]', vatReturnSummary.box32b || 0, '', 'Chỉ tiêu mới theo TT 89/2026/TT-BTC'],
+          ]
+        : []),
+      ['Tổng doanh thu hàng hóa, dịch vụ bán ra', '[34]', vatReturnSummary.box34, '', vatCircularMeta.code === 'TT89' ? '[26]+[27]+[28]+[30]+[32]+[32a]+[32b]' : '[26]+[27]+[28]+[30]+[32]+[32a]'],
+      ...(vatCircularMeta.code === 'TT89'
+        ? [
+            ['Hàng hóa, dịch vụ không thuộc phạm vi điều chỉnh của pháp luật thuế GTGT (TT89)', '[34a]', vatReturnSummary.box34a || 0, '', 'Chỉ tiêu mới theo TT 89/2026/TT-BTC'],
+          ]
+        : []),
       ['Tổng thuế GTGT của hàng hóa, dịch vụ bán ra', '[35]', '', vatReturnSummary.box35, '[29]+[31]+[33]'],
       ['Thuế GTGT phát sinh trong kỳ', '[36]', '', vatReturnSummary.box36, '[35] - [25]'],
       ['Thuế GTGT còn phải nộp trong kỳ', '[40]', '', vatReturnSummary.box40, 'Số thuế phải nộp vào NSNN'],
@@ -1983,8 +2037,10 @@ export default function LedgersAndTax() {
       `"Thue GTGT cua HHDV 8%",[31],,${vatReturnSummary.box31}`,
       `"HHDV ban ra chiu thue suat 10%",[32],${vatReturnSummary.box32},`,
       `"Thue GTGT cua HHDV 10%",[33],,${vatReturnSummary.box33}`,
-      `"HHDV ban ra khong tinh thue (KKKNT)",[32a],${vatReturnSummary.box32a},`,
+      `"HHDV ban ra khong phai ke khai tinh nop thue (KKKNT)",[32a],${vatReturnSummary.box32a},`,
+      ...(vatCircularMeta.code === 'TT89' ? [`"HHDV khong tinh vao gia tinh thue GTGT (TT89)",[32b],${vatReturnSummary.box32b || 0},`] : []),
       `"Tong doanh thu HHDV ban ra",[34],${vatReturnSummary.box34},`,
+      ...(vatCircularMeta.code === 'TT89' ? [`"HHDV khong thuoc pham vi dieu chinh thue GTGT (TT89)",[34a],${vatReturnSummary.box34a || 0},`] : []),
       `"Tong thue GTGT cua HHDV ban ra",[35],,${vatReturnSummary.box35}`,
       `"Thue GTGT phat sinh trong ky",[36],,${vatReturnSummary.box36}`,
       `"Thue GTGT con phai nop trong ky",[40],,${vatReturnSummary.box40}`,
@@ -4341,7 +4397,9 @@ export default function LedgersAndTax() {
                 )}
               </h2>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Kỳ tính thuế: <b>{vatPeriodType === 'QUARTER' ? vatQuarter : taxPeriod}</b> • Áp dụng Thông tư 80/2021/TT-BTC & TT 99/2025/TT-BTC
+                Kỳ tính thuế: <b>{vatPeriodType === 'QUARTER' ? vatQuarter : taxPeriod}</b> • Áp dụng{' '}
+                <b className="text-slate-800">{vatCircularMeta.shortLabel}</b> &amp; TT 99/2025/TT-BTC{' '}
+                <span className="text-slate-400">({vatCircularMeta.effectiveNote})</span>
               </p>
             </div>
 
@@ -4592,14 +4650,25 @@ export default function LedgersAndTax() {
                   <td className="p-2.5 text-slate-600 text-[11px]">Doanh thu mặt hàng xăng dầu chính</td>
                 </tr>
                 <tr className="hover:bg-slate-50/50">
-                  <td className="p-2.5 pl-6 border-r border-gray-200">Hàng hóa, dịch vụ bán ra không phải tính nộp thuế (KKKNT)</td>
+                  <td className="p-2.5 pl-6 border-r border-gray-200">Hàng hóa, dịch vụ bán ra không phải kê khai, tính nộp thuế GTGT (KKKNT)</td>
                   <td className="p-2.5 text-center font-mono font-bold text-slate-600 border-r border-gray-200">[32a]</td>
                   <td className="p-2.5 text-right font-mono text-slate-700 tabular-nums border-r border-gray-200">
                     {formatVND(vatReturnSummary.box32a)} ₫
                   </td>
                   <td className="p-2.5 text-right font-mono text-slate-400 border-r border-gray-200">-</td>
-                  <td className="p-2.5 text-slate-500 text-[11px]">Bán hàng đại lý / Không kê khai nộp thuế</td>
+                  <td className="p-2.5 text-slate-500 text-[11px]">Bán hàng đại lý / Không kê khai tính nộp thuế</td>
                 </tr>
+                {vatCircularMeta.code === 'TT89' && (
+                  <tr className="hover:bg-slate-50/50">
+                    <td className="p-2.5 pl-6 border-r border-gray-200">Hàng hóa, dịch vụ không tính vào giá tính thuế GTGT</td>
+                    <td className="p-2.5 text-center font-mono font-bold text-slate-600 border-r border-gray-200">[32b]</td>
+                    <td className="p-2.5 text-right font-mono text-slate-700 tabular-nums border-r border-gray-200">
+                      {formatVND(vatReturnSummary.box32b || 0)} ₫
+                    </td>
+                    <td className="p-2.5 text-right font-mono text-slate-400 border-r border-gray-200">-</td>
+                    <td className="p-2.5 text-slate-500 text-[11px]">Chỉ tiêu bổ sung theo Thông tư 89/2026/TT-BTC</td>
+                  </tr>
+                )}
                 <tr className="bg-slate-100/70 font-bold text-slate-900 border-t border-gray-300">
                   <td className="p-2.5 border-r border-gray-200 ">Tổng Doanh Thu & Thuế GTGT Bán Ra</td>
                   <td className="p-2.5 text-center font-mono border-r border-gray-200">[34]/[35]</td>
@@ -4610,9 +4679,22 @@ export default function LedgersAndTax() {
                     {formatVND(vatReturnSummary.box35)} ₫
                   </td>
                   <td className="p-2.5 text-slate-600 text-[11px] font-normal">
-                    [34] = [26]+[27]+[28]+[30]+[32]+[32a] • [35] = [29]+[31]+[33]
+                    {vatCircularMeta.code === 'TT89'
+                      ? '[34] = [26]+[27]+[28]+[30]+[32]+[32a]+[32b] • [35] = [29]+[31]+[33]'
+                      : '[34] = [26]+[27]+[28]+[30]+[32]+[32a] • [35] = [29]+[31]+[33]'}
                   </td>
                 </tr>
+                {vatCircularMeta.code === 'TT89' && (
+                  <tr className="hover:bg-slate-50/50">
+                    <td className="p-2.5 pl-6 border-r border-gray-200">Hàng hóa, dịch vụ không thuộc phạm vi điều chỉnh của pháp luật thuế GTGT</td>
+                    <td className="p-2.5 text-center font-mono font-bold text-slate-600 border-r border-gray-200">[34a]</td>
+                    <td className="p-2.5 text-right font-mono text-slate-700 tabular-nums border-r border-gray-200">
+                      {formatVND(vatReturnSummary.box34a || 0)} ₫
+                    </td>
+                    <td className="p-2.5 text-right font-mono text-slate-400 border-r border-gray-200">-</td>
+                    <td className="p-2.5 text-slate-500 text-[11px]">Chỉ tiêu bổ sung theo Thông tư 89/2026/TT-BTC</td>
+                  </tr>
+                )}
 
                 {/* XÁC ĐỊNH NGHĨA VỤ THUẾ */}
                 <tr className="bg-slate-50/70 font-semibold text-slate-800">
@@ -4844,14 +4926,47 @@ export default function LedgersAndTax() {
       )}
 
       {/* =====================================================================
-          TAB 7: TỜ KHAI THUẾ TNCN (05/KK-TNCN) & TẠM TÍNH THUẾ TNDN (20%)
+          TAB 7: TỜ KHAI THUẾ TNCN (05/KK-TNCN) & TẠM TÍNH THUẾ TNDN (03/TNDN)
+          (Tự động áp dụng TT 80/2021 cho kỳ <= 06/2026 và TT 89/2026 từ 01/07/2026)
          ===================================================================== */}
       {activeSubTab === 'TAX_PIT_CIT' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-gray-200 rounded-[var(--radius-md)] px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-bold text-slate-900">
+                Hồ Sơ Kê Khai Thuế TNCN (05/KK-TNCN) &amp; Thuế TNDN (03/TNDN) — Kỳ {taxPeriod}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Căn cứ pháp lý áp dụng: <b className="text-slate-800">{pitCitCircularMeta.shortLabel}</b>
+                {pitCitCircularMeta.code === 'TT89'
+                  ? ' — Lưu ý: Từ 01/07/2026 bãi bỏ khai thuế TNCN theo tháng, doanh nghiệp thực hiện kê khai 05/KK-TNCN theo Quý.'
+                  : ' — Áp dụng cho kỳ tính thuế trước 01/07/2026.'}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="month"
+                value={taxPeriod}
+                onChange={(e) => setTaxPeriod(e.target.value)}
+                className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white font-semibold"
+              />
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                icon="ph-printer"
+                onClick={() => setShowPitCitA4Modal(true)}
+              >
+                In A4 (05/KK-TNCN &amp; 03/TNDN)
+              </Button>
+            </div>
+          </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
           {/* Tờ khai Thuế TNCN 05/KK-TNCN */}
           <div className="bg-white border border-gray-100 rounded-[var(--radius-md)] p-6 space-y-4">
             <h3 className="text-base font-bold text-gray-900">
-              1. Tờ Khai Khấu Trừ Thuế TNCN (Mẫu 05/KK-TNCN - Kỳ {taxPeriod})
+              1. Tờ Khai Khấu Trừ Thuế TNCN (Mẫu 05/KK-TNCN — {pitCitCircularMeta.shortLabel})
             </h3>
             <table className="w-full border-collapse border border-gray-200">
               <tbody>
@@ -4935,6 +5050,7 @@ export default function LedgersAndTax() {
               </div>
             )}
           </div>
+        </div>
         </div>
       )}
 
@@ -6362,10 +6478,13 @@ export default function LedgersAndTax() {
         </div>
       )}
 
-      {/* MODAL IN TỜ KHAI THUẾ 01/GTGT KHỔ A4 (PORTAL CÔ LẬP 100%, CHUẨN TT 80/2021 & TT 99/2025) */}
+      {/* MODAL IN TỜ KHAI THUẾ 01/GTGT KHỔ A4 (GIẤY TRẮNG MỰC ĐEN — TỰ ĐỘNG TT 80/2021 HOẶC TT 89/2026) */}
       {showVatA4Modal && typeof document !== 'undefined' && createPortal(
         <div
           id="vat01-print-portal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowVatA4Modal(false);
+          }}
           className="fixed inset-0 z-[200] overflow-y-auto bg-slate-900/60 p-4 sm:p-6 flex flex-col items-center justify-start print:static print:inset-auto print:bg-white print:p-0 print:block"
         >
           <style>{`
@@ -6389,11 +6508,11 @@ export default function LedgersAndTax() {
               }
             }
           `}</style>
-          <div className="w-full max-w-[210mm] bg-white rounded-[var(--radius-md)] border border-slate-200 px-4 py-2.5 mb-3 flex items-center justify-between gap-2 print:hidden">
+          <div className="shrink-0 sticky top-0 z-20 w-full max-w-[210mm] bg-white rounded-[var(--radius-md)] border border-slate-200 shadow-md px-4 py-2.5 mb-3 flex items-center justify-between gap-2 print:hidden">
             <div className="flex items-center gap-2 min-w-0">
               <i className="ph ph-printer text-[var(--teal)] text-lg"></i>
               <h3 className="font-bold text-slate-900 text-sm truncate">
-                Xem Trước Bản In Tờ Khai Thuế GTGT (Mẫu 01/GTGT — Khổ A4)
+                Xem Trước Bản In Tờ Khai Thuế GTGT (Mẫu 01/GTGT — {vatCircularMeta.shortLabel})
               </h3>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -6408,7 +6527,7 @@ export default function LedgersAndTax() {
 
           <div
             id="vat01-print-root"
-            className="legal-a4-doc bg-white text-black border border-slate-300 shadow-sm print:border-none print:shadow-none"
+            className="legal-a4-doc shrink-0 bg-white text-black border border-slate-300 shadow-sm print:border-none print:shadow-none"
             style={{
               width: '210mm',
               minHeight: '296mm',
@@ -6419,16 +6538,16 @@ export default function LedgersAndTax() {
               lineHeight: '1.4',
             }}
           >
-            {/* Quốc hiệu - Tiêu ngữ + Mẫu số 01/GTGT chuẩn TT 80/2021/TT-BTC */}
+            {/* Quốc hiệu - Tiêu ngữ + Mẫu số 01/GTGT chuẩn TT 80/2021 hoặc TT 89/2026 */}
             <div className="flex justify-between items-start gap-4 border-b border-black pb-3 mb-4 break-inside-avoid">
               <div className="flex-1 min-w-0 text-center">
                 <div className="legal-motto-title text-[10.5pt]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
                 <div className="legal-motto-sub text-[11.5pt] mt-0.5">Độc lập - Tự do - Hạnh phúc</div>
               </div>
-              <div className="shrink-0 text-center border border-black px-3 py-1.5" style={{ width: '62mm' }}>
+              <div className="shrink-0 text-center border border-black px-3 py-1.5" style={{ width: '64mm' }}>
                 <div className="font-bold text-[10.5pt]">Mẫu số: 01/GTGT</div>
                 <div className="italic text-[8.5pt] leading-tight mt-0.5">
-                  (Ban hành kèm theo Thông tư số 80/2021/TT-BTC ngày 29/9/2021 của Bộ trưởng Bộ Tài chính)
+                  (Ban hành kèm theo {vatCircularMeta.fullCitation})
                 </div>
               </div>
             </div>
@@ -6467,7 +6586,7 @@ export default function LedgersAndTax() {
               </tbody>
             </table>
 
-            {/* Bảng kê chỉ tiêu */}
+            {/* Bảng kê chỉ tiêu — 100% giấy trắng mực đen chuẩn văn bản nhà nước */}
             <table className="legal-table border border-black text-[10.5pt] mb-6">
               <thead>
                 <tr>
@@ -6486,143 +6605,374 @@ export default function LedgersAndTax() {
                   <td className="p-1.5 text-right border border-black">—</td>
                   <td className="p-1.5 text-right border border-black">—</td>
                 </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black">2</td>
+                  <td className="p-1.5 border border-black">Thuế GTGT còn được khấu trừ kỳ trước chuyển sang</td>
+                  <td className="p-1.5 text-center font-bold border border-black">[22]</td>
+                  <td className="p-1.5 text-right border border-black">—</td>
+                  <td className="p-1.5 border border-black legal-num font-bold">{formatVND(vatReturnSummary.box22)}</td>
+                </tr>
+                <tr className="font-bold">
+                  <td className="p-1.5 text-center border border-black">3</td>
+                  <td className="p-1.5 border border-black uppercase" colSpan={4}>
+                    A. HÀNG HÓA, DỊCH VỤ MUA VÀO TRONG KỲ
+                  </td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black"></td>
+                  <td className="p-1.5 pl-4 border border-black">Giá trị của hàng hóa, dịch vụ mua vào</td>
+                  <td className="p-1.5 text-center font-bold border border-black">[23]</td>
+                  <td className="p-1.5 border border-black legal-num font-bold">{formatVND(vatReturnSummary.box23)}</td>
+                  <td className="p-1.5 text-right border border-black">—</td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black"></td>
+                  <td className="p-1.5 pl-4 border border-black">Thuế GTGT của hàng hóa, dịch vụ mua vào</td>
+                  <td className="p-1.5 text-center font-bold border border-black">[24]</td>
+                  <td className="p-1.5 text-right border border-black">—</td>
+                  <td className="p-1.5 border border-black legal-num font-bold">{formatVND(vatReturnSummary.box24)}</td>
+                </tr>
+                <tr className="font-bold">
+                  <td className="p-1.5 text-center border border-black"></td>
+                  <td className="p-1.5 pl-4 border border-black">Tổng số thuế GTGT được khấu trừ kỳ này</td>
+                  <td className="p-1.5 text-center border border-black">[25]</td>
+                  <td className="p-1.5 text-right border border-black">—</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(vatReturnSummary.box25)}</td>
+                </tr>
+                <tr className="font-bold">
+                  <td className="p-1.5 text-center border border-black">4</td>
+                  <td className="p-1.5 border border-black uppercase" colSpan={4}>
+                    B. HÀNG HÓA, DỊCH VỤ BÁN RA TRONG KỲ
+                  </td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black"></td>
+                  <td className="p-1.5 pl-4 border border-black">Hàng hóa, dịch vụ bán ra không chịu thuế (KCT)</td>
+                  <td className="p-1.5 text-center font-bold border border-black">[26]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(vatReturnSummary.box26)}</td>
+                  <td className="p-1.5 text-right border border-black">—</td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black"></td>
+                  <td className="p-1.5 pl-4 border border-black">Hàng hóa, dịch vụ bán ra chịu thuế suất 0%</td>
+                  <td className="p-1.5 text-center font-bold border border-black">[27]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(vatReturnSummary.box27)}</td>
+                  <td className="p-1.5 text-right border border-black">—</td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black"></td>
+                  <td className="p-1.5 pl-4 border border-black">Hàng hóa, dịch vụ bán ra chịu thuế suất 5%</td>
+                  <td className="p-1.5 text-center font-bold border border-black">[28]/[29]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(vatReturnSummary.box28)}</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(vatReturnSummary.box29)}</td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black"></td>
+                  <td className="p-1.5 pl-4 border border-black">Hàng hóa, dịch vụ bán ra chịu thuế suất 8%</td>
+                  <td className="p-1.5 text-center font-bold border border-black">[30]/[31]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(vatReturnSummary.box30)}</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(vatReturnSummary.box31)}</td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black"></td>
+                  <td className="p-1.5 pl-4 border border-black font-bold">Hàng hóa, dịch vụ bán ra chịu thuế suất 10% (Xăng dầu)</td>
+                  <td className="p-1.5 text-center font-bold border border-black">[32]/[33]</td>
+                  <td className="p-1.5 border border-black legal-num font-bold">{formatVND(vatReturnSummary.box32)}</td>
+                  <td className="p-1.5 border border-black legal-num font-bold">{formatVND(vatReturnSummary.box33)}</td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black"></td>
+                  <td className="p-1.5 pl-4 border border-black">Hàng hóa, dịch vụ bán ra không phải kê khai, tính nộp thuế GTGT</td>
+                  <td className="p-1.5 text-center font-bold border border-black">[32a]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(vatReturnSummary.box32a)}</td>
+                  <td className="p-1.5 text-right border border-black">—</td>
+                </tr>
+                {vatCircularMeta.code === 'TT89' && (
                   <tr>
-                    <td className="p-1.5 text-center border-r border-black">2</td>
-                    <td className="p-1.5 border-r border-black">Thuế GTGT còn được khấu trừ kỳ trước chuyển sang</td>
-                    <td className="p-1.5 text-center font-bold border-r border-black">[22]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono">-</td>
-                    <td className="p-1.5 text-right font-mono font-bold">{formatVND(vatReturnSummary.box22)}</td>
+                    <td className="p-1.5 text-center border border-black"></td>
+                    <td className="p-1.5 pl-4 border border-black">Hàng hóa, dịch vụ không tính vào giá tính thuế GTGT</td>
+                    <td className="p-1.5 text-center font-bold border border-black">[32b]</td>
+                    <td className="p-1.5 border border-black legal-num">{formatVND(vatReturnSummary.box32b || 0)}</td>
+                    <td className="p-1.5 text-right border border-black">—</td>
                   </tr>
-                  <tr className="bg-slate-50 font-bold">
-                    <td className="p-1.5 text-center border-r border-black">3</td>
-                    <td className="p-1.5 border-r border-black uppercase" colSpan={4}>
-                      A. HÀNG HÓA, DỊCH VỤ MUA VÀO TRONG KỲ
-                    </td>
-                  </tr>
+                )}
+                <tr className="font-bold">
+                  <td className="p-1.5 text-center border border-black"></td>
+                  <td className="p-1.5 border border-black uppercase">Tổng doanh thu và thuế GTGT hàng hóa, dịch vụ bán ra</td>
+                  <td className="p-1.5 text-center border border-black">[34]/[35]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(vatReturnSummary.box34)}</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(vatReturnSummary.box35)}</td>
+                </tr>
+                {vatCircularMeta.code === 'TT89' && (
                   <tr>
-                    <td className="p-1.5 text-center border-r border-black"></td>
-                    <td className="p-1.5 pl-4 border-r border-black">Giá trị của hàng hóa, dịch vụ mua vào</td>
-                    <td className="p-1.5 text-center font-bold border-r border-black">[23]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono font-bold">{formatVND(vatReturnSummary.box23)}</td>
-                    <td className="p-1.5 text-right font-mono">-</td>
+                    <td className="p-1.5 text-center border border-black"></td>
+                    <td className="p-1.5 pl-4 border border-black">Hàng hóa, dịch vụ không thuộc phạm vi điều chỉnh của pháp luật thuế GTGT</td>
+                    <td className="p-1.5 text-center font-bold border border-black">[34a]</td>
+                    <td className="p-1.5 border border-black legal-num">{formatVND(vatReturnSummary.box34a || 0)}</td>
+                    <td className="p-1.5 text-right border border-black">—</td>
                   </tr>
-                  <tr>
-                    <td className="p-1.5 text-center border-r border-black"></td>
-                    <td className="p-1.5 pl-4 border-r border-black">Thuế GTGT của hàng hóa, dịch vụ mua vào</td>
-                    <td className="p-1.5 text-center font-bold border-r border-black">[24]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono">-</td>
-                    <td className="p-1.5 text-right font-mono font-bold">{formatVND(vatReturnSummary.box24)}</td>
-                  </tr>
-                  <tr className="font-bold">
-                    <td className="p-1.5 text-center border-r border-black"></td>
-                    <td className="p-1.5 pl-4 border-r border-black">Tổng số thuế GTGT được khấu trừ kỳ này</td>
-                    <td className="p-1.5 text-center border-r border-black">[25]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono">-</td>
-                    <td className="p-1.5 text-right font-mono">{formatVND(vatReturnSummary.box25)}</td>
-                  </tr>
-                  <tr className="bg-slate-50 font-bold">
-                    <td className="p-1.5 text-center border-r border-black">4</td>
-                    <td className="p-1.5 border-r border-black uppercase" colSpan={4}>
-                      B. HÀNG HÓA, DỊCH VỤ BÁN RA TRONG KỲ
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="p-1.5 text-center border-r border-black"></td>
-                    <td className="p-1.5 pl-4 border-r border-black">Hàng hóa, dịch vụ bán ra không chịu thuế (KCT)</td>
-                    <td className="p-1.5 text-center font-bold border-r border-black">[26]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono">{formatVND(vatReturnSummary.box26)}</td>
-                    <td className="p-1.5 text-right font-mono">-</td>
-                  </tr>
-                  <tr>
-                    <td className="p-1.5 text-center border-r border-black"></td>
-                    <td className="p-1.5 pl-4 border-r border-black">Hàng hóa, dịch vụ bán ra chịu thuế suất 0%</td>
-                    <td className="p-1.5 text-center font-bold border-r border-black">[27]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono">{formatVND(vatReturnSummary.box27)}</td>
-                    <td className="p-1.5 text-right font-mono">-</td>
-                  </tr>
-                  <tr>
-                    <td className="p-1.5 text-center border-r border-black"></td>
-                    <td className="p-1.5 pl-4 border-r border-black">Hàng hóa, dịch vụ bán ra chịu thuế suất 5%</td>
-                    <td className="p-1.5 text-center font-bold border-r border-black">[28]/[29]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono">{formatVND(vatReturnSummary.box28)}</td>
-                    <td className="p-1.5 text-right font-mono">{formatVND(vatReturnSummary.box29)}</td>
-                  </tr>
-                  <tr>
-                    <td className="p-1.5 text-center border-r border-black"></td>
-                    <td className="p-1.5 pl-4 border-r border-black">Hàng hóa, dịch vụ bán ra chịu thuế suất 8% (NQ 43)</td>
-                    <td className="p-1.5 text-center font-bold border-r border-black">[30]/[31]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono">{formatVND(vatReturnSummary.box30)}</td>
-                    <td className="p-1.5 text-right font-mono">{formatVND(vatReturnSummary.box31)}</td>
-                  </tr>
-                  <tr>
-                    <td className="p-1.5 text-center border-r border-black"></td>
-                    <td className="p-1.5 pl-4 border-r border-black font-semibold">Hàng hóa, dịch vụ bán ra chịu thuế suất 10% (Xăng dầu)</td>
-                    <td className="p-1.5 text-center font-bold border-r border-black">[32]/[33]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono font-bold">{formatVND(vatReturnSummary.box32)}</td>
-                    <td className="p-1.5 text-right font-mono font-bold">{formatVND(vatReturnSummary.box33)}</td>
-                  </tr>
-                  <tr>
-                    <td className="p-1.5 text-center border-r border-black"></td>
-                    <td className="p-1.5 pl-4 border-r border-black">Hàng hóa, dịch vụ bán ra không tính thuế (KKKNT)</td>
-                    <td className="p-1.5 text-center font-bold border-r border-black">[32a]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono">{formatVND(vatReturnSummary.box32a)}</td>
-                    <td className="p-1.5 text-right font-mono">-</td>
-                  </tr>
-                  <tr className="bg-slate-100 font-bold">
-                    <td className="p-1.5 text-center border-r border-black"></td>
-                    <td className="p-1.5 border-r border-black uppercase">Tổng Doanh Thu & Thuế Bán Ra</td>
-                    <td className="p-1.5 text-center border-r border-black">[34]/[35]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono">{formatVND(vatReturnSummary.box34)}</td>
-                    <td className="p-1.5 text-right font-mono">{formatVND(vatReturnSummary.box35)}</td>
-                  </tr>
-                  <tr className="bg-slate-50 font-bold">
-                    <td className="p-1.5 text-center border-r border-black">5</td>
-                    <td className="p-1.5 border-r border-black uppercase" colSpan={4}>
-                      C. NGHĨA VỤ THUẾ GIÁ TRỊ GIA TĂNG PHÁT SINH
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="p-1.5 text-center border-r border-black"></td>
-                    <td className="p-1.5 pl-4 border-r border-black">Thuế GTGT phát sinh trong kỳ ([35] - [25])</td>
-                    <td className="p-1.5 text-center font-bold border-r border-black">[36]</td>
-                    <td className="p-1.5 text-right border-r border-black font-mono">-</td>
-                    <td className="p-1.5 text-right font-mono font-bold">{formatVND(vatReturnSummary.box36)}</td>
-                  </tr>
-                  <tr className="font-bold border-t border-black bg-slate-100">
-                    <td className="p-2 text-center border-r border-black">6</td>
-                    <td className="p-2 border-r border-black">Thuế GTGT còn phải nộp trong kỳ ([36] - [22])</td>
-                    <td className="p-2 text-center font-bold border-r border-black">[40]</td>
-                    <td className="p-2 text-right border-r border-black font-mono">-</td>
-                    <td className="p-2 text-right font-mono text-[10.5pt]">{formatVND(vatReturnSummary.box40)}</td>
-                  </tr>
-                  <tr className="font-bold border-t border-black bg-slate-100">
-                    <td className="p-2 text-center border-r border-black">7</td>
-                    <td className="p-2 border-r border-black">Thuế GTGT còn được khấu trừ chuyển kỳ sau ([22] - [36])</td>
-                    <td className="p-2 text-center font-bold border-r border-black">[43]</td>
-                    <td className="p-2 text-right border-r border-black font-mono">-</td>
-                    <td className="p-2 text-right font-mono text-[10.5pt]">{formatVND(vatReturnSummary.box43)}</td>
-                  </tr>
-                </tbody>
-              </table>
+                )}
+                <tr className="font-bold">
+                  <td className="p-1.5 text-center border border-black">5</td>
+                  <td className="p-1.5 border border-black uppercase" colSpan={4}>
+                    C. NGHĨA VỤ THUẾ GIÁ TRỊ GIA TĂNG PHÁT SINH
+                  </td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black"></td>
+                  <td className="p-1.5 pl-4 border border-black">Thuế GTGT phát sinh trong kỳ ([35] − [25])</td>
+                  <td className="p-1.5 text-center font-bold border border-black">[36]</td>
+                  <td className="p-1.5 text-right border border-black">—</td>
+                  <td className="p-1.5 border border-black legal-num font-bold">{formatVND(vatReturnSummary.box36)}</td>
+                </tr>
+                <tr className="font-bold">
+                  <td className="p-2 text-center border border-black">6</td>
+                  <td className="p-2 border border-black">Thuế GTGT còn phải nộp trong kỳ ([36] − [22])</td>
+                  <td className="p-2 text-center border border-black">[40]</td>
+                  <td className="p-2 text-right border border-black">—</td>
+                  <td className="p-2 border border-black legal-num">{formatVND(vatReturnSummary.box40)}</td>
+                </tr>
+                <tr className="font-bold">
+                  <td className="p-2 text-center border border-black">7</td>
+                  <td className="p-2 border border-black">Thuế GTGT còn được khấu trừ chuyển kỳ sau ([22] − [36])</td>
+                  <td className="p-2 text-center border border-black">[43]</td>
+                  <td className="p-2 text-right border border-black">—</td>
+                  <td className="p-2 border border-black legal-num">{formatVND(vatReturnSummary.box43)}</td>
+                </tr>
+              </tbody>
+            </table>
 
-              {/* Chữ ký 3 bên */}
-              <div className="signature-block grid grid-cols-3 gap-6 text-center mt-8 pt-2">
-                <div className="space-y-0.5">
-                  <p className="font-bold uppercase text-[10.5pt]">NGƯỜI LẬP BIỂU</p>
-                  <p className="text-[9.5pt] italic">(Ký, ghi rõ họ tên)</p>
-                  <div className="h-24" />
-                </div>
-                <div className="space-y-0.5">
-                  <p className="font-bold uppercase text-[10.5pt]">KẾ TOÁN TRƯỞNG</p>
-                  <p className="text-[9.5pt] italic">(Ký, ghi rõ họ tên)</p>
-                  <div className="h-24" />
-                </div>
-                <div className="space-y-0.5">
-                  <p className="font-bold uppercase text-[10.5pt]">NGƯỜI ĐẠI DIỆN PHÁP LUẬT</p>
-                  <p className="text-[9.5pt] italic">(Ký, ghi rõ họ tên và đóng dấu)</p>
-                  <div className="h-24" />
+            {/* Chữ ký 3 bên */}
+            <div className="signature-block grid grid-cols-3 gap-6 text-center mt-8 pt-2">
+              <div className="space-y-0.5">
+                <p className="font-bold uppercase text-[10.5pt]">NGƯỜI LẬP BIỂU</p>
+                <p className="text-[9.5pt] italic">(Ký, ghi rõ họ tên)</p>
+                <div className="h-24" />
+              </div>
+              <div className="space-y-0.5">
+                <p className="font-bold uppercase text-[10.5pt]">KẾ TOÁN TRƯỞNG</p>
+                <p className="text-[9.5pt] italic">(Ký, ghi rõ họ tên)</p>
+                <div className="h-24" />
+              </div>
+              <div className="space-y-0.5">
+                <p className="font-bold uppercase text-[10.5pt]">NGƯỜI ĐẠI DIỆN PHÁP LUẬT</p>
+                <p className="text-[9.5pt] italic">(Ký, ghi rõ họ tên và đóng dấu)</p>
+                <div className="h-24" />
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* MODAL IN TỜ KHAI THUẾ TNCN (05/KK-TNCN) & TẠM TÍNH TNDN (03/TNDN) — GIẤY TRẮNG MỰC ĐEN */}
+      {showPitCitA4Modal && typeof document !== 'undefined' && createPortal(
+        <div
+          id="pitcit-print-portal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowPitCitA4Modal(false);
+          }}
+          className="fixed inset-0 z-[200] overflow-y-auto bg-slate-900/60 p-4 sm:p-6 flex flex-col items-center justify-start print:static print:inset-auto print:bg-white print:p-0 print:block"
+        >
+          <style>{`
+            @media print {
+              @page { size: A4 portrait; margin: 0; }
+              body > *:not(#pitcit-print-portal) { display: none !important; }
+              #pitcit-print-portal, #pitcit-print-portal * { visibility: visible !important; }
+              #pitcit-print-portal {
+                position: static !important;
+                display: block !important;
+                background: #ffffff !important;
+                padding: 0 !important;
+                margin: 0 !important;
+                overflow: visible !important;
+              }
+              #pitcit-print-root {
+                width: 210mm !important;
+                margin: 0 !important;
+                box-shadow: none !important;
+                border: none !important;
+              }
+            }
+          `}</style>
+          <div className="shrink-0 sticky top-0 z-20 w-full max-w-[210mm] bg-white rounded-[var(--radius-md)] border border-slate-200 shadow-md px-4 py-2.5 mb-3 flex items-center justify-between gap-2 print:hidden">
+            <div className="flex items-center gap-2 min-w-0">
+              <i className="ph ph-printer text-[var(--teal)] text-lg"></i>
+              <h3 className="font-bold text-slate-900 text-sm truncate">
+                Xem Trước Bản In Tờ Khai Thuế TNCN (05/KK-TNCN) &amp; TNDN (03/TNDN) — {pitCitCircularMeta.shortLabel}
+              </h3>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button type="button" variant="primary" size="sm" icon="ph-printer" onClick={() => window.print()}>
+                In Tờ Khai (A4)
+              </Button>
+              <Button type="button" variant="secondary" size="sm" onClick={() => setShowPitCitA4Modal(false)}>
+                Đóng
+              </Button>
+            </div>
+          </div>
+
+          <div
+            id="pitcit-print-root"
+            className="legal-a4-doc shrink-0 bg-white text-black border border-slate-300 shadow-sm print:border-none print:shadow-none"
+            style={{
+              width: '210mm',
+              minHeight: '296mm',
+              padding: '15mm 15mm 15mm 20mm',
+              boxSizing: 'border-box',
+              fontFamily: "'Times New Roman', Times, 'Liberation Serif', serif",
+              fontSize: '11.5pt',
+              lineHeight: '1.42',
+            }}
+          >
+            <div className="flex justify-between items-start gap-4 border-b border-black pb-3 mb-4 break-inside-avoid">
+              <div className="flex-1 min-w-0 text-center">
+                <div className="legal-motto-title text-[10.5pt]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
+                <div className="legal-motto-sub text-[11.5pt] mt-0.5">Độc lập - Tự do - Hạnh phúc</div>
+              </div>
+              <div className="shrink-0 text-center border border-black px-3 py-1.5" style={{ width: '66mm' }}>
+                <div className="font-bold text-[10pt]">Mẫu: 05/KK-TNCN &amp; 03/TNDN</div>
+                <div className="italic text-[8.5pt] leading-tight mt-0.5">
+                  (Ban hành kèm theo {pitCitCircularMeta.fullCitation})
                 </div>
               </div>
+            </div>
+
+            <div className="text-center space-y-1 mb-4">
+              <h2 className="text-[14.5pt] font-bold uppercase text-black leading-tight">
+                BẢNG TỔNG HỢP KÊ KHAI THUẾ TNCN &amp; TẠM TÍNH THUẾ TNDN
+              </h2>
+              <p className="text-[11pt] font-bold text-black">
+                Kỳ tính thuế: Tháng {taxPeriod.split('-')[1]} năm {taxPeriod.split('-')[0]}
+              </p>
+            </div>
+
+            <table className="w-full border-collapse text-[11pt] mb-4">
+              <tbody>
+                <tr>
+                  <td className="w-[28%] py-0.5 font-bold whitespace-nowrap">Tên người nộp thuế:</td>
+                  <td className="py-0.5 font-bold uppercase">{companyLegalName}</td>
+                </tr>
+                <tr>
+                  <td className="py-0.5 font-bold whitespace-nowrap">Mã số thuế:</td>
+                  <td className="py-0.5 font-bold">{companyTaxCode}</td>
+                </tr>
+                <tr>
+                  <td className="py-0.5 font-bold whitespace-nowrap">Địa chỉ:</td>
+                  <td className="py-0.5">{companyAddress}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <p className="font-bold uppercase text-[11pt] mb-1.5">
+              I. TỜ KHAI KHẤU TRỪ THUẾ THU NHẬP CÁ NHÂN (MẪU SỐ 05/KK-TNCN)
+            </p>
+            <table className="legal-table border border-black text-[10.5pt] mb-5">
+              <thead>
+                <tr>
+                  <th className="p-2 border border-black text-center w-[8%]">STT</th>
+                  <th className="p-2 border border-black text-left">Chỉ tiêu</th>
+                  <th className="p-2 border border-black text-center w-[12%]">Mã</th>
+                  <th className="p-2 border border-black text-right w-[28%]">Giá trị</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="p-1.5 text-center border border-black">1</td>
+                  <td className="p-1.5 border border-black">Tổng số người lao động hưởng lương</td>
+                  <td className="p-1.5 text-center border border-black">[21]</td>
+                  <td className="p-1.5 border border-black legal-num font-bold">{payrollRecords.length} người</td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black">2</td>
+                  <td className="p-1.5 border border-black">Tổng thu nhập chịu thuế trả cho cá nhân</td>
+                  <td className="p-1.5 text-center border border-black">[22]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(pitAndCitSummary.totalGrossPaid)}</td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black">3</td>
+                  <td className="p-1.5 border border-black">Tổng thu nhập tính thuế sau giảm trừ gia cảnh</td>
+                  <td className="p-1.5 text-center border border-black">[27]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(pitAndCitSummary.totalTaxableIncome)}</td>
+                </tr>
+                <tr className="font-bold">
+                  <td className="p-1.5 text-center border border-black">4</td>
+                  <td className="p-1.5 border border-black">Tổng số thuế TNCN đã khấu trừ phải nộp (TK 3335)</td>
+                  <td className="p-1.5 text-center border border-black">[32]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(pitAndCitSummary.totalPitWithheld)}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <p className="font-bold uppercase text-[11pt] mb-1.5">
+              II. BẢNG TẠM TÍNH THUẾ THU NHẬP DOANH NGHIỆP (MẪU SỐ 03/TNDN — THUẾ SUẤT 20%)
+            </p>
+            <table className="legal-table border border-black text-[10.5pt] mb-6">
+              <thead>
+                <tr>
+                  <th className="p-2 border border-black text-center w-[8%]">STT</th>
+                  <th className="p-2 border border-black text-left">Chỉ tiêu</th>
+                  <th className="p-2 border border-black text-center w-[12%]">Mã</th>
+                  <th className="p-2 border border-black text-right w-[28%]">Số tiền (VNĐ)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="p-1.5 text-center border border-black">1</td>
+                  <td className="p-1.5 border border-black">Tổng doanh thu bán hàng và hoạt động tài chính</td>
+                  <td className="p-1.5 text-center border border-black">[A1-DT]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(pitAndCitSummary.rev)}</td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black">2</td>
+                  <td className="p-1.5 border border-black">Tổng chi phí kế toán phát sinh trong kỳ</td>
+                  <td className="p-1.5 text-center border border-black">[A1-CP]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(pitAndCitSummary.exp)}</td>
+                </tr>
+                <tr className="font-bold">
+                  <td className="p-1.5 text-center border border-black">3</td>
+                  <td className="p-1.5 border border-black">Lợi nhuận kế toán trước thuế TNDN</td>
+                  <td className="p-1.5 text-center border border-black">[A1]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(pitAndCitSummary.profitBeforeTax)}</td>
+                </tr>
+                <tr>
+                  <td className="p-1.5 text-center border border-black">4</td>
+                  <td className="p-1.5 border border-black">Các khoản chi không được trừ khi xác định thu nhập chịu thuế</td>
+                  <td className="p-1.5 text-center border border-black">[B4]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(pitAndCitSummary.nonDeductibleExpenseB4)}</td>
+                </tr>
+                <tr className="font-bold">
+                  <td className="p-1.5 text-center border border-black">5</td>
+                  <td className="p-1.5 border border-black">Thu nhập chịu thuế TNDN tạm tính ([A1] + [B4])</td>
+                  <td className="p-1.5 text-center border border-black">[B14]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(pitAndCitSummary.taxableProfit)}</td>
+                </tr>
+                <tr className="font-bold">
+                  <td className="p-1.5 text-center border border-black">6</td>
+                  <td className="p-1.5 border border-black">Thuế TNDN tạm nộp (20%)</td>
+                  <td className="p-1.5 text-center border border-black">[C4]</td>
+                  <td className="p-1.5 border border-black legal-num">{formatVND(pitAndCitSummary.estimatedCit20Pct)}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div className="signature-block grid grid-cols-3 gap-6 text-center mt-8 pt-2">
+              <div className="space-y-0.5">
+                <p className="font-bold uppercase text-[10.5pt]">NGƯỜI LẬP BIỂU</p>
+                <p className="text-[9.5pt] italic">(Ký, ghi rõ họ tên)</p>
+                <div className="h-24" />
+              </div>
+              <div className="space-y-0.5">
+                <p className="font-bold uppercase text-[10.5pt]">KẾ TOÁN TRƯỞNG</p>
+                <p className="text-[9.5pt] italic">(Ký, ghi rõ họ tên)</p>
+                <div className="h-24" />
+              </div>
+              <div className="space-y-0.5">
+                <p className="font-bold uppercase text-[10.5pt]">NGƯỜI ĐẠI DIỆN PHÁP LUẬT</p>
+                <p className="text-[9.5pt] italic">(Ký, ghi rõ họ tên và đóng dấu)</p>
+                <div className="h-24" />
+              </div>
+            </div>
           </div>
         </div>,
         document.body

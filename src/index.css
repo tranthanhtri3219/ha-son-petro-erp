@@ -445,10 +445,21 @@
 }
 
 .legal-a4-doc .legal-table th {
-  background-color: #f2f2f2;
+  background-color: #ffffff !important;
   font-weight: 700;
-  color: #000000;
+  color: #000000 !important;
   vertical-align: middle;
+}
+
+.legal-a4-doc {
+  background-color: #ffffff !important;
+  color: #000000 !important;
+}
+
+.legal-a4-doc .legal-table tr,
+.legal-a4-doc .legal-table td {
+  background-color: #ffffff !important;
+  color: #000000 !important;
 }
 
 .legal-a4-doc .legal-num {
