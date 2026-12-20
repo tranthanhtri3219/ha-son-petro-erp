@@ -698,6 +698,9 @@ export default function ProcurementPrintModal({
   const modalContent = (
     <div
       id="procurement-a4-print-portal"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose?.();
+      }}
       className="fixed inset-0 z-[200] bg-slate-900/60 flex flex-col items-center justify-start overflow-y-auto p-4 print:static print:inset-auto print:bg-white print:p-0 print:block"
     >
       <style>{`
@@ -721,8 +724,8 @@ export default function ProcurementPrintModal({
         }
       `}</style>
 
-      {/* Thanh công cụ in (ẩn khi print) */}
-      <div className="w-full max-w-[210mm] bg-white rounded-[var(--radius-md)] border border-slate-200 px-4 py-2.5 mb-3 flex flex-wrap items-center justify-between gap-2 print:hidden">
+      {/* Thanh công cụ in (ẩn khi print — luôn shrink-0 + sticky) */}
+      <div className="shrink-0 sticky top-0 z-20 w-full max-w-[210mm] bg-white rounded-[var(--radius-md)] border border-slate-200 shadow-md px-4 py-2.5 mb-3 flex flex-wrap items-center justify-between gap-2 print:hidden">
         <div className="text-xs font-bold text-slate-900 truncate">{titleLabel}</div>
         <div className="flex flex-wrap items-center gap-2">
           {docType === 'ORDER' && (
@@ -766,7 +769,7 @@ export default function ProcurementPrintModal({
       <div
         id="procurement-a4-print-root"
         ref={sheetRef}
-        className="border border-slate-300 shadow-sm print:border-none print:shadow-none"
+        className="shrink-0 border border-slate-300 shadow-sm print:border-none print:shadow-none"
       >
         {docType === 'ORDER' && (
           <PurchaseOrderPrintSheet

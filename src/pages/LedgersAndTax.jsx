@@ -1658,14 +1658,17 @@ export default function LedgersAndTax() {
 
     const unifiedInboundInvoices = Array.from(deduplicatedInvoicesMap.values());
 
-    // [23] Giá trị của HHDV mua vào
-    const box23 = unifiedInboundInvoices.reduce((s, inv) => s + Number(inv.pre_tax_amount || 0), 0);
+    // Loại trừ Nhóm 5 (HĐ bán hàng trực tiếp HKD Mẫu 2 / không kê khai 01/GTGT) khỏi chỉ tiêu [23] & [24]
+    const declarableInboundInvoices = unifiedInboundInvoices.filter((inv) => Number(inv.vat_group || 1) !== 5);
+
+    // [23] Giá trị của HHDV mua vào (chỉ tính các HĐ kê khai 01/GTGT)
+    const box23 = declarableInboundInvoices.reduce((s, inv) => s + Number(inv.pre_tax_amount || 0), 0);
 
     // [24] Thuế GTGT của HHDV mua vào
-    const box24 = unifiedInboundInvoices.reduce((s, inv) => s + Number(inv.vat_amount || 0), 0);
+    const box24 = declarableInboundInvoices.reduce((s, inv) => s + Number(inv.vat_amount || 0), 0);
 
-    // [25] Tổng số thuế GTGT được khấu trừ kỳ này (loại trừ các HĐ vat_deductible === false)
-    const box25 = unifiedInboundInvoices
+    // [25] Tổng số thuế GTGT được khấu trừ kỳ này (loại trừ các HĐ vat_deductible === false, tức Nhóm 2 & 5)
+    const box25 = declarableInboundInvoices
       .filter((inv) => inv.vat_deductible !== false)
       .reduce((s, inv) => s + Number(inv.vat_amount || 0), 0);
 

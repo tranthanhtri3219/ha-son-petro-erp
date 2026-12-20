@@ -85,6 +85,63 @@ export function buildInvoiceItemsSummary(items) {
     .join('; ');
 }
 
+/**
+ * Tạo diễn giải chứng từ rõ ràng, đọc vào biết ngay mua/bán hàng hóa dịch vụ gì.
+ * VD: "Mua Xăng E10 RON 95-III (16.000 Lít) — HĐ K26TVP/34255 — PETROLIMEX SÀI GÒN"
+ */
+export function buildDescriptiveVoucherNarration(invoice, direction = 'INBOUND', opts = {}) {
+  const dir = String(direction || invoice?.direction || 'INBOUND').toUpperCase();
+  const series = String(invoice?.invoice_series || invoice?.invoice_serial || '').trim();
+  const no = String(invoice?.invoice_no || invoice?.invoice_number || '').trim();
+  const refTag = [series, no].filter(Boolean).join('/');
+  const partnerName = String(
+    dir === 'INBOUND' ? invoice?.seller_name || '' : invoice?.buyer_name || 'Khách lẻ tại trạm'
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const items = Array.isArray(invoice?.items) ? invoice.items : [];
+  const meaningful = items
+    .map((it) => {
+      const rawName = String(it?.name || it?.description || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const qty = Number(it?.quantity || 0);
+      const unit = String(it?.unit || '').trim();
+      if (!rawName) return '';
+      const shortName = rawName.length > 52 ? `${rawName.slice(0, 50).trim()}…` : rawName;
+      if (qty > 0 && unit) {
+        const qtyStr = Number.isInteger(qty)
+          ? qty.toLocaleString('vi-VN')
+          : qty.toLocaleString('vi-VN', { maximumFractionDigits: 2 });
+        return `${shortName} (${qtyStr} ${unit})`;
+      }
+      return shortName;
+    })
+    .filter(Boolean);
+
+  let contentSnippet = '';
+  if (meaningful.length === 1) {
+    contentSnippet = meaningful[0];
+  } else if (meaningful.length === 2) {
+    contentSnippet = `${meaningful[0]}; ${meaningful[1]}`;
+  } else if (meaningful.length > 2) {
+    contentSnippet = `${meaningful[0]}; ${meaningful[1]} (+${meaningful.length - 2} dòng)`;
+  }
+
+  if (contentSnippet.length > 105) {
+    contentSnippet = `${contentSnippet.slice(0, 102).trim()}…`;
+  }
+
+  const prefix = opts.prefix || (dir === 'INBOUND' ? 'Mua' : 'Bán');
+  if (contentSnippet) {
+    return `${prefix} ${contentSnippet} — HĐ ${refTag}${partnerName ? ` — ${partnerName}` : ''}`;
+  }
+  return dir === 'INBOUND'
+    ? `Hạch toán HĐ mua vào ${refTag}${partnerName ? ` — ${partnerName}` : ''}`
+    : `Hạch toán HĐ bán ra ${refTag}${partnerName ? ` — ${partnerName}` : ''}`;
+}
+
 function normalizeTankFuelType(tank) {
   const raw = String(
     tank?.fuel_type ||
@@ -215,7 +272,7 @@ export function classifyInboundInvoiceLocal(invoice, context = {}) {
     is_cit_deductible: invoice?.is_cit_deductible !== false,
     tax_exclusion_reason: invoice?.tax_exclusion_reason || '',
     tank_allocations: [],
-    description: `Hạch toán HĐ mua vào ${invoice.invoice_series}/${invoice.invoice_no} — ${sellerName}`,
+    description: buildDescriptiveVoucherNarration(invoice, 'INBOUND'),
     confidence: 'MEDIUM',
     selected: !blocked,
     needsAi: false,
@@ -782,7 +839,9 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
       serial_unmapped: serialUnmapped,
       debit_account: '131',
       credit_account: '5111',
-      description: `HĐ bán ra vãng lai ${invoice.invoice_series}/${invoice.invoice_no} — ${buyerName} (MST ${buyerTax})`,
+      description: buildDescriptiveVoucherNarration(invoice, 'OUTBOUND', {
+        prefix: 'Bán vãng lai',
+      }),
       confidence: tctStatus === 'ADJUSTED' || serialUnmapped ? 'REVIEW' : 'HIGH',
       selected: tctStatus !== 'ADJUSTED' && !serialUnmapped,
       needsAi: false,
@@ -810,7 +869,9 @@ export function classifyOutboundInvoiceLocal(invoice, context = {}) {
     serial_unmapped: serialUnmapped,
     debit_account: '131',
     credit_account: '5111',
-    description: `Hạch toán HĐ bán ra B2B ${invoice.invoice_series}/${invoice.invoice_no} — ${buyerName}`,
+    description: buildDescriptiveVoucherNarration(invoice, 'OUTBOUND', {
+      prefix: 'Bán B2B',
+    }),
     confidence: tctStatus === 'ADJUSTED' || serialUnmapped ? 'REVIEW' : 'HIGH',
     selected: tctStatus !== 'ADJUSTED' && !serialUnmapped,
     needsAi: false,

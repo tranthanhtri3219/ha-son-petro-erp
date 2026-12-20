@@ -15,7 +15,7 @@ import {
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import { getEffectiveChartOfAccounts } from '../utils/tt99CustomAccounts';
 import { matchFuelItem } from '../utils/fuelMatcher';
-import { findContractB2BCustomer } from '../utils/gdtAutoClassifyEngine';
+import { buildDescriptiveVoucherNarration, findContractB2BCustomer } from '../utils/gdtAutoClassifyEngine';
 
 const VAT_GROUPS = [
   {
@@ -238,11 +238,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
       return false;
     });
     setPartnerId(defaultPool ? retailPartner?.id || '' : matched?.id || '');
-    setDescription(
-      isInbound
-        ? `Hạch toán HĐ mua vào ${invoice.invoice_series}/${invoice.invoice_no} — ${invoice.seller_name || ''}`
-        : `Hạch toán HĐ bán ra ${invoice.invoice_series}/${invoice.invoice_no} — ${invoice.buyer_name || 'Khách lẻ tại trạm'}`
-    );
+    setDescription(buildDescriptiveVoucherNarration(invoice, isInbound ? 'INBOUND' : 'OUTBOUND'));
   }, [invoice, partners, isInbound, isRetailOutbound, isWalkinInvoiceOutbound]);
 
   // Đồng bộ TK mặc định khi đổi chế độ hạch toán mua vào (ưu tiên giữ 635 cho hóa đơn lãi vay NH)

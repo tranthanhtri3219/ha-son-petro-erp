@@ -358,7 +358,7 @@ export default function ShiftDailyExecutivePrintModal({
 
       {/* Thanh công cụ phía trên tờ A4 (ẩn hoàn toàn khi in) */}
       <div
-        className="w-full max-w-[210mm] bg-white rounded-2xl shadow-lg border border-slate-200 px-4 py-3 mb-3 flex flex-wrap items-center justify-between gap-2 print:hidden"
+        className="shrink-0 sticky top-0 z-20 w-full max-w-[210mm] bg-white rounded-2xl shadow-lg border border-slate-200 px-4 py-3 mb-3 flex flex-wrap items-center justify-between gap-2 print:hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="min-w-0">
@@ -427,7 +427,7 @@ export default function ShiftDailyExecutivePrintModal({
         ref={sheetRef}
         id="shift-executive-a4-sheet"
         onClick={(e) => e.stopPropagation()}
-        className="legal-a4-doc w-full max-w-[210mm] bg-white rounded-none shadow-2xl border border-slate-300 p-6 sm:p-8 space-y-4 text-black"
+        className="legal-a4-doc shrink-0 w-full max-w-[210mm] bg-white rounded-none shadow-2xl border border-slate-300 p-6 sm:p-8 space-y-4 text-black"
         style={{
           fontFamily: "'Times New Roman', Times, 'Liberation Serif', serif",
           fontSize: '11pt',

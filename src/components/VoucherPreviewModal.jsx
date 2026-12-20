@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { toPng } from 'html-to-image';
 import UnifiedPrintTemplate from './UnifiedPrintTemplate';
@@ -128,6 +128,15 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
     return st?.station_name || st?.name || activeVoucher?.station_id || companyLegalName;
   }, [stations, activeVoucher, companyLegalName]);
 
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen || typeof document === 'undefined') return null;
 
   const vTypeUpper = String(activeVoucher?.voucher_type || '').toUpperCase();
@@ -198,6 +207,9 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
   const modalNode = (
     <div
       id="voucher-preview-print-portal"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose?.();
+      }}
       className="fixed inset-0 z-[200] flex flex-col items-center justify-start p-3 sm:p-5 bg-[#12232B]/55 overflow-y-auto print:static print:inset-auto print:p-0 print:bg-white print:block"
     >
       <style>{`
@@ -221,8 +233,8 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
         }
       `}</style>
 
-      {/* Thanh công cụ in (Ẩn khi In) */}
-      <div className="w-full max-w-[210mm] bg-[var(--surface)] rounded-[var(--radius-md)] border border-[var(--line)] mb-3 overflow-hidden print:hidden">
+      {/* Thanh công cụ in (Ẩn khi In — luôn cố định shrink-0 + sticky để không bị ẩn nút Đóng) */}
+      <div className="shrink-0 sticky top-0 z-20 w-full max-w-[210mm] bg-[var(--surface)] rounded-[var(--radius-md)] border border-[var(--line)] shadow-md mb-3 print:hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[var(--surface-muted)]">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--teal-soft)] text-[var(--teal)] flex items-center justify-center shrink-0">
@@ -274,7 +286,7 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
       <div
         id="voucher-preview-print-root"
         ref={sheetRef}
-        className="border border-slate-300 shadow-sm print:border-none print:shadow-none bg-white"
+        className="shrink-0 border border-slate-300 shadow-sm print:border-none print:shadow-none bg-white"
       >
         {vTypeUpper === 'QDDG' ? (
           <div
