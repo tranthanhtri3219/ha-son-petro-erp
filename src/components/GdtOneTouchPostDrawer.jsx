@@ -463,6 +463,15 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
           }
         }
 
+        const rawSubtotal = Number(invoice.total_before_tax || 0);
+        const rawEnvTax = Number(invoice.env_tax_amount || 0);
+        const rawVat = Number(invoice.total_tax || 0);
+        const rawTotal = Number(invoice.total_amount || 0);
+        const effectiveSubtotal =
+          rawSubtotal > 0
+            ? rawSubtotal
+            : Math.max(0, Math.round((rawTotal - rawEnvTax - rawVat) * 100) / 100);
+
         result = await postPurchaseFromGdt({
           gdt_invoice_id: invoice.id,
           station_id: splitAcrossStations && canSplitStations ? null : stationId || null,
@@ -470,6 +479,10 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
           posting_mode: postingMode,
           debit_account: debitAccount,
           credit_account: creditAccount,
+          subtotal_amount: effectiveSubtotal,
+          env_tax_amount: rawEnvTax,
+          vat_amount: rawVat,
+          total_amount: rawTotal,
           vat_group: vatGroup,
           is_cit_deductible: isCitDeductible,
           tax_exclusion_reason: taxExclusionReason.trim() || null,

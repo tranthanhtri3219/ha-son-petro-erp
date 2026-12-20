@@ -382,6 +382,15 @@ export default function GdtBatchAutoPostModal({
               : [];
           if (cleanAllocs.length > 0) touchedTank = true;
 
+          const rawSubtotal = Number(inv.total_before_tax || 0);
+          const rawEnvTax = Number(inv.env_tax_amount || 0);
+          const rawVat = Number(inv.total_tax || 0);
+          const rawTotal = Number(inv.total_amount || 0);
+          const effectiveSubtotal =
+            rawSubtotal > 0
+              ? rawSubtotal
+              : Math.max(0, Math.round((rawTotal - rawEnvTax - rawVat) * 100) / 100);
+
           const res = await postPurchaseFromGdt({
             gdt_invoice_id: inv.id,
             station_id: p.station_id || null,
@@ -389,6 +398,10 @@ export default function GdtBatchAutoPostModal({
             posting_mode: p.posting_mode,
             debit_account: p.debit_account,
             credit_account: p.credit_account,
+            subtotal_amount: effectiveSubtotal,
+            env_tax_amount: rawEnvTax,
+            vat_amount: rawVat,
+            total_amount: rawTotal,
             vat_group: Number(p.vat_group || 1),
             is_cit_deductible: p.is_cit_deductible !== false,
             tax_exclusion_reason: p.is_cit_deductible === false ? p.tax_exclusion_reason || 'Loại trừ chi phí B4' : null,
