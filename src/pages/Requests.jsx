@@ -1059,7 +1059,7 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
 
               <div>
                 <label className="block text-xs font-medium text-gray-700 mb-1">
-                  Đính kèm Hóa đơn / Chứng từ gốc (Lưu trên bucket `hsp-documents`)
+                  Đính kèm Hóa đơn / Chứng từ gốc (Lưu bảo mật trên Private Bucket)
                 </label>
                 <label className="flex items-center justify-center gap-2 px-4 py-3 border-2 border-dashed border-gray-200 rounded-lg cursor-pointer hover:border-brand-500 hover:bg-[var(--teal-soft)]/30 transition-colors">
                   <i className="ph ph-upload-simple text-lg text-[var(--teal)]"></i>

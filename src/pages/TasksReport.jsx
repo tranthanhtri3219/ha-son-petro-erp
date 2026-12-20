@@ -529,7 +529,7 @@ export default function TasksReport({ searchQuery = '' }) {
 
               <div>
                 <label className="block text-xs font-medium text-gray-700 mb-1">
-                  Đính kèm Ảnh chụp nghiệm thu / Biên bản hoàn thành (`hsp-documents`)
+                  Đính kèm Ảnh chụp nghiệm thu / Biên bản hoàn thành (Lưu bảo mật Private Bucket)
                 </label>
                 <label className="flex items-center justify-center gap-2 px-4 py-3 border-2 border-dashed border-gray-200 rounded-lg cursor-pointer hover:border-brand-500">
                   <i className="ph ph-camera text-[var(--teal)] text-lg"></i>

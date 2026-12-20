@@ -1,13 +1,8 @@
 // Supabase Edge Function: market-intel-sync
 // Bàn Điều hành Nhập hàng Real-time: Đồng bộ giá dầu thế giới, Tỷ giá VCB, Dự báo ΔP 15h Thứ Năm
+// Bảo mật: JWT + user_profiles ACTIVE + RBAC (DIRECTOR/ACCOUNTANT) + CORS whitelist ALLOWED_ORIGINS
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { enforceEdgeSecurity } from "../_shared/security.ts";
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
-};
+import { buildWhitelistCorsHeaders, enforceEdgeSecurity } from "../_shared/security.ts";
 
 // In-memory cache 15 phút bảo vệ Egress (supabase-egress-guard)
 interface CachedIntel {
@@ -21,8 +16,27 @@ const CACHE_TTL_MS = 15 * 60 * 1000; // 15 phút
 const DEFAULT_VCB_SELL = 25485;
 
 serve(async (req) => {
+  const { headers: baseCorsHeaders, originAllowed } = buildWhitelistCorsHeaders(req);
+  const corsHeaders = {
+    ...baseCorsHeaders,
+    "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
+  };
+
   if (req.method === "OPTIONS") {
+    if (!originAllowed) {
+      return new Response(JSON.stringify({ ok: false, error: "CORS_ORIGIN_DENIED" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     return new Response("ok", { headers: corsHeaders });
+  }
+
+  if (!originAllowed) {
+    return new Response(JSON.stringify({ ok: false, error: "CORS_ORIGIN_DENIED" }), {
+      status: 403,
+      headers: { "Content-Type": "application/json" },
+    });
   }
 
   const security = await enforceEdgeSecurity(req, corsHeaders, {

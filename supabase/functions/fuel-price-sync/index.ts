@@ -1,17 +1,27 @@
 // Supabase Edge Function: fuel-price-sync
 // Cung cấp 2 Action: OCR_PARSE (Bóc tách ảnh/PDF thông báo giá bằng Gemini API) & FETCH_ONLINE (Kéo giá trực tuyến)
+// Bảo mật: JWT + user_profiles ACTIVE + RBAC (DIRECTOR/ACCOUNTANT) + CORS whitelist ALLOWED_ORIGINS
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { enforceEdgeSecurity } from "../_shared/security.ts";
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+import { buildWhitelistCorsHeaders, enforceEdgeSecurity } from "../_shared/security.ts";
 
 serve(async (req) => {
+  const { headers: corsHeaders, originAllowed } = buildWhitelistCorsHeaders(req);
+
   if (req.method === "OPTIONS") {
+    if (!originAllowed) {
+      return new Response(JSON.stringify({ ok: false, error: "CORS_ORIGIN_DENIED" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     return new Response("ok", { headers: corsHeaders });
+  }
+
+  if (!originAllowed) {
+    return new Response(JSON.stringify({ ok: false, error: "CORS_ORIGIN_DENIED" }), {
+      status: 403,
+      headers: { "Content-Type": "application/json" },
+    });
   }
 
   const security = await enforceEdgeSecurity(req, corsHeaders, {
