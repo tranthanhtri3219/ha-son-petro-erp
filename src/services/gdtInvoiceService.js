@@ -1559,6 +1559,135 @@ export async function fetchGdtInvoices({
   }
 }
 
+/**
+ * Tổng hợp đối chiếu toàn kỳ trên Kho HĐĐT (chỉ select 7 cột số/trạng thái, không kéo JSONB items).
+ * Tính chuẩn tổng tiền trước thuế, BVMT, VAT, tổng thanh toán và số tờ Chưa hạch toán hợp lệ.
+ */
+export async function fetchGdtInvoicesSummary({
+  companyId,
+  direction = null,
+  periodFrom = null,
+  periodTo = null,
+  accountingStatus = null,
+  tctStatus = null,
+  onlyAlerts = false,
+  onlyMissingOriginal = false,
+  search = '',
+} = {}) {
+  const empty = {
+    totalRows: 0,
+    validCount: 0,
+    excludedCount: 0,
+    postedCount: 0,
+    unpostedValidCount: 0,
+    missingOriginalCount: 0,
+    preTaxTotal: 0,
+    envTaxTotal: 0,
+    vatTotal: 0,
+    grandTotal: 0,
+    error: null,
+  };
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return empty;
+  }
+
+  try {
+    const cleanSearch = String(search || '').trim().replace(/[,%()]/g, '');
+    const chunkSize = 1000;
+    const maxChunks = 10;
+    const allRows = [];
+
+    for (let i = 0; i < maxChunks; i += 1) {
+      let query = supabase
+        .from('gdt_invoices')
+        .select('total_before_tax, env_tax_amount, total_tax, total_amount, tct_status, accounting_status, xml_storage_path')
+        .order('invoice_date', { ascending: false })
+        .range(i * chunkSize, (i + 1) * chunkSize - 1);
+
+      if (companyId) query = query.eq('company_id', companyId);
+      if (direction && direction !== 'ALL') query = query.eq('direction', direction);
+      if (periodFrom) query = query.gte('invoice_date', periodFrom);
+      if (periodTo) query = query.lte('invoice_date', periodTo);
+      if (onlyAlerts) query = query.eq('tct_alert_flag', true);
+      if (cleanSearch) {
+        query = query.or(
+          `invoice_no.ilike.%${cleanSearch}%,invoice_series.ilike.%${cleanSearch}%,seller_tax_code.ilike.%${cleanSearch}%,seller_name.ilike.%${cleanSearch}%,buyer_tax_code.ilike.%${cleanSearch}%,buyer_name.ilike.%${cleanSearch}%`
+        );
+      }
+
+      const { data, error } = await query;
+      if (error) {
+        return { ...empty, error: error.message || 'Không tải được tổng hợp Kho HĐĐT.' };
+      }
+      const batch = Array.isArray(data) ? data : [];
+      allRows.push(...batch);
+      if (batch.length < chunkSize) break;
+    }
+
+    const explicitAcct = accountingStatus && accountingStatus !== 'ALL' ? String(accountingStatus).toUpperCase() : null;
+    const explicitTct = tctStatus && tctStatus !== 'ALL' ? String(tctStatus).toUpperCase() : null;
+
+    let validCount = 0;
+    let excludedCount = 0;
+    let postedCount = 0;
+    let unpostedValidCount = 0;
+    let missingOriginalCount = 0;
+    let preTaxTotal = 0;
+    let envTaxTotal = 0;
+    let vatTotal = 0;
+    let grandTotal = 0;
+
+    for (const r of allRows) {
+      const tct = String(r.tct_status || 'ORIGINAL').toUpperCase();
+      const acct = String(r.accounting_status || 'UNPOSTED').toUpperCase();
+      const isBlocked = tct === 'CANCELLED' || tct === 'REPLACED';
+
+      if (!r.xml_storage_path) missingOriginalCount += 1;
+      if (!isBlocked && acct === 'UNPOSTED') unpostedValidCount += 1;
+      if (!isBlocked && (acct === 'POSTED' || acct === 'MATCHED_M16')) postedCount += 1;
+
+      if (explicitAcct && acct !== explicitAcct) continue;
+      if (explicitTct && tct !== explicitTct) continue;
+      if (onlyMissingOriginal && r.xml_storage_path) continue;
+
+      // Khi xem Tất cả: loại trừ hóa đơn Đã hủy / Bị thay thế / Đã bỏ qua khỏi tổng tiền đối chiếu thuế
+      const excludeByDefault = !explicitAcct && !explicitTct && (isBlocked || acct === 'IGNORED');
+      if (excludeByDefault) {
+        excludedCount += 1;
+        continue;
+      }
+
+      const rawTotal = Number(r.total_amount || 0);
+      const rawVat = Number(r.total_tax || 0);
+      const rawEnv = Number(r.env_tax_amount || 0);
+      const rawPre = Number(r.total_before_tax || 0);
+      const effPre = rawPre !== 0 ? rawPre : rawTotal - rawEnv - rawVat;
+
+      validCount += 1;
+      preTaxTotal += effPre;
+      envTaxTotal += rawEnv;
+      vatTotal += rawVat;
+      grandTotal += rawTotal;
+    }
+
+    return {
+      totalRows: allRows.length,
+      validCount,
+      excludedCount,
+      postedCount,
+      unpostedValidCount,
+      missingOriginalCount,
+      preTaxTotal: Math.round(preTaxTotal),
+      envTaxTotal: Math.round(envTaxTotal),
+      vatTotal: Math.round(vatTotal),
+      grandTotal: Math.round(grandTotal),
+      error: null,
+    };
+  } catch (err) {
+    return { ...empty, error: err?.message || 'Lỗi tính tổng hợp Kho HĐĐT.' };
+  }
+}
+
 export async function postPurchaseFromGdt(payload) {
   assertSupabaseReady();
   const { data, error } = await supabase.rpc('post_purchase_from_gdt_rpc', {

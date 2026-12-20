@@ -5,6 +5,7 @@ import { isSupabaseMode } from '../utils/dataMode';
 import { getTodayVN, getCurrentMonthVN, getLastDayOfMonth } from '../utils/vnDate';
 import {
   fetchGdtInvoices,
+  fetchGdtInvoicesSummary,
   gdtCheckConnection,
   gdtGetCaptcha,
   gdtAuthenticate,
@@ -73,6 +74,18 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const [rows, setRows] = useState([]);
   const [totalCount, setTotalCount] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
+  const [periodSummary, setPeriodSummary] = useState({
+    totalRows: 0,
+    validCount: 0,
+    excludedCount: 0,
+    postedCount: 0,
+    unpostedValidCount: 0,
+    missingOriginalCount: 0,
+    preTaxTotal: 0,
+    envTaxTotal: 0,
+    vatTotal: 0,
+    grandTotal: 0,
+  });
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState({ type: '', text: '' });
 
@@ -146,11 +159,26 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
       setRows(filtered);
       setTotalCount(filtered.length);
       setTotalPages(1);
+      const valid = filtered.filter(
+        (r) => !isTctStatusBlocked(r.tct_status) && String(r.accounting_status || '').toUpperCase() !== 'IGNORED'
+      );
+      setPeriodSummary({
+        totalRows: filtered.length,
+        validCount: valid.length,
+        excludedCount: filtered.length - valid.length,
+        postedCount: valid.filter((r) => ['POSTED', 'MATCHED_M16'].includes(String(r.accounting_status || '').toUpperCase())).length,
+        unpostedValidCount: valid.filter((r) => String(r.accounting_status || 'UNPOSTED').toUpperCase() === 'UNPOSTED').length,
+        missingOriginalCount: filtered.filter((r) => !r.xml_storage_path && !r.pdf_storage_path).length,
+        preTaxTotal: Math.round(valid.reduce((s, r) => s + Number(r.total_before_tax || 0), 0)),
+        envTaxTotal: Math.round(valid.reduce((s, r) => s + Number(r.env_tax_amount || 0), 0)),
+        vatTotal: Math.round(valid.reduce((s, r) => s + Number(r.total_tax || 0), 0)),
+        grandTotal: Math.round(valid.reduce((s, r) => s + Number(r.total_amount || 0), 0)),
+      });
       return;
     }
     setLoading(true);
     try {
-      const res = await fetchGdtInvoices({
+      const commonParams = {
         companyId: userProfile?.company_id,
         direction,
         periodFrom,
@@ -160,15 +188,20 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         onlyAlerts,
         onlyMissingOriginal,
         search,
-        page,
-        pageSize,
-      });
+      };
+      const [res, summaryRes] = await Promise.all([
+        fetchGdtInvoices({ ...commonParams, page, pageSize }),
+        fetchGdtInvoicesSummary(commonParams),
+      ]);
       if (!res.error) {
         setRows(res.data || []);
         setTotalCount(res.totalCount || 0);
         setTotalPages(res.totalPages || 1);
       } else {
         setBanner({ type: 'error', text: res.error });
+      }
+      if (!summaryRes?.error) {
+        setPeriodSummary(summaryRes);
       }
     } finally {
       setLoading(false);
@@ -851,6 +884,63 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
     }
   };
 
+  // Bộ chọn kỳ nhanh theo Tháng / Quý / Năm
+  const activeYear = Number(String(periodFrom || getTodayVN()).slice(0, 4)) || new Date().getFullYear();
+  const yearOptions = Array.from(new Set([activeYear - 1, activeYear, activeYear + 1, 2025, 2026])).sort();
+
+  const activeQuickPreset = (() => {
+    const y = String(activeYear);
+    if (periodFrom === `${y}-01-01` && periodTo === `${y}-12-31`) return 'YEAR';
+    if (periodFrom === `${y}-01-01` && periodTo === `${y}-03-31`) return 'Q1';
+    if (periodFrom === `${y}-04-01` && periodTo === `${y}-06-30`) return 'Q2';
+    if (periodFrom === `${y}-07-01` && periodTo === `${y}-09-30`) return 'Q3';
+    if (periodFrom === `${y}-10-01` && periodTo === `${y}-12-31`) return 'Q4';
+    const mMatch = String(periodFrom || '').match(/^(\d{4})-(\d{2})-01$/);
+    if (mMatch && periodTo === getLastDayOfMonth(`${mMatch[1]}-${mMatch[2]}`)) {
+      return `M${Number(mMatch[2])}`;
+    }
+    return 'CUSTOM';
+  })();
+
+  const applyQuickYear = (yr) => {
+    const y = Number(yr) || activeYear;
+    setPeriodFrom(`${y}-01-01`);
+    setPeriodTo(`${y}-12-31`);
+    setPage(1);
+  };
+
+  const applyQuickQuarter = (q, yr = activeYear) => {
+    const ranges = {
+      1: [`${yr}-01-01`, `${yr}-03-31`],
+      2: [`${yr}-04-01`, `${yr}-06-30`],
+      3: [`${yr}-07-01`, `${yr}-09-30`],
+      4: [`${yr}-10-01`, `${yr}-12-31`],
+    };
+    const [from, to] = ranges[q] || ranges[1];
+    setPeriodFrom(from);
+    setPeriodTo(to);
+    setPage(1);
+  };
+
+  const applyQuickMonth = (m, yr = activeYear) => {
+    const mm = String(m).padStart(2, '0');
+    setPeriodFrom(`${yr}-${mm}-01`);
+    setPeriodTo(getLastDayOfMonth(`${yr}-${mm}`));
+    setPage(1);
+  };
+
+  const toggleUnpostedQuickFilter = () => {
+    if (acctStatusFilter === 'UNPOSTED') {
+      setAcctStatusFilter('ALL');
+    } else {
+      setAcctStatusFilter('UNPOSTED');
+      if (tctStatusFilter === 'CANCELLED' || tctStatusFilter === 'REPLACED') {
+        setTctStatusFilter('ALL');
+      }
+    }
+    setPage(1);
+  };
+
   return (
     <div className="space-y-4">
       {/* Header Industrial Flat */}
@@ -1078,8 +1168,85 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         </div>
       )}
 
-      {/* Bộ lọc server */}
-      <div className="bg-white rounded-xl border border-[var(--line)] p-3.5 flex flex-wrap items-end gap-2.5">
+      {/* Bộ lọc server + Chọn kỳ nhanh Tháng / Quý / Năm */}
+      <div className="bg-white rounded-xl border border-[var(--line)] p-3.5 space-y-3">
+        {/* Hàng 1: Chọn kỳ nhanh (Năm / Cả năm / Quý / Tháng) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-semibold text-slate-500 mr-1">Kỳ nhanh:</span>
+            <select
+              aria-label="Chọn năm đối chiếu"
+              value={activeYear}
+              onChange={(e) => applyQuickYear(Number(e.target.value))}
+              className="px-2 py-1 text-xs font-semibold rounded-lg border border-[var(--line)] bg-slate-50 text-slate-800"
+            >
+              {yearOptions.map((y) => (
+                <option key={y} value={y}>
+                  Năm {y}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => applyQuickYear(activeYear)}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                activeQuickPreset === 'YEAR'
+                  ? 'bg-teal-600 text-white border-teal-600'
+                  : 'bg-white text-slate-700 border-[var(--line)] hover:bg-slate-50'
+              }`}
+            >
+              Cả năm
+            </button>
+
+            {[1, 2, 3, 4].map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => applyQuickQuarter(q)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                  activeQuickPreset === `Q${q}`
+                    ? 'bg-teal-600 text-white border-teal-600'
+                    : 'bg-white text-slate-700 border-[var(--line)] hover:bg-slate-50'
+                }`}
+              >
+                Quý {q}
+              </button>
+            ))}
+
+            <select
+              aria-label="Chọn nhanh theo tháng"
+              value={activeQuickPreset.startsWith('M') ? activeQuickPreset.slice(1) : ''}
+              onChange={(e) => {
+                if (e.target.value) applyQuickMonth(Number(e.target.value));
+              }}
+              className={`px-2 py-1 text-xs font-semibold rounded-lg border cursor-pointer ${
+                activeQuickPreset.startsWith('M')
+                  ? 'bg-teal-600 text-white border-teal-600'
+                  : 'bg-white text-slate-700 border-[var(--line)]'
+              }`}
+            >
+              <option value="" className="text-slate-700 bg-white">
+                Chọn tháng...
+              </option>
+              {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
+                <option key={m} value={String(m)} className="text-slate-800 bg-white">
+                  Tháng {String(m).padStart(2, '0')}/{activeYear}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="text-[11px] text-slate-500">
+            Đang xem:{' '}
+            <span className="font-mono font-semibold text-slate-800">
+              {periodFrom} → {periodTo}
+            </span>
+          </div>
+        </div>
+
+        {/* Hàng 2: Bộ lọc chi tiết */}
+        <div className="flex flex-wrap items-end gap-2.5">
         <div className="flex rounded-lg border border-[var(--line)] overflow-hidden">
           {[
             { id: 'INBOUND', label: 'HĐ Mua vào' },
@@ -1193,7 +1360,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         >
           {onlyMissingOriginal
             ? 'Đang lọc: Thiếu XML/PDF gốc'
-            : `Thiếu file gốc (${missingOriginalOnPage})`}
+            : `Thiếu file gốc (${periodSummary.missingOriginalCount})`}
         </button>
 
         {selectedPostedInvoices.length > 0 && (
@@ -1218,6 +1385,113 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
             {batchReversing ? 'Đang ghi đảo bán lẻ...' : 'Đảo HĐ bán lẻ trong kỳ (chuyển 131)'}
           </button>
         )}
+        </div>
+      </div>
+
+      {/* Dải Tổng hợp Đối chiếu toàn kỳ (Doanh thu / Tiền hàng, Thuế GTGT, Tổng thanh toán & Cảnh báo Chưa hạch toán) */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
+        <div className="bg-white rounded-xl border border-[var(--line)] px-3.5 py-2.5">
+          <div className="text-[11px] font-semibold text-slate-500">
+            {direction === 'INBOUND' ? 'HĐ Mua vào hợp lệ' : 'HĐ Bán ra hợp lệ'}
+          </div>
+          <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+            {periodSummary.validCount.toLocaleString('vi-VN')} tờ
+          </div>
+          <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+            Đã HT: <strong className="text-emerald-700">{periodSummary.postedCount}</strong>
+            {periodSummary.excludedCount > 0 && (
+              <span> • Loại hủy/bỏ qua: {periodSummary.excludedCount}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl border border-[var(--line)] px-3.5 py-2.5">
+          <div className="text-[11px] font-semibold text-slate-500">
+            {direction === 'INBOUND' ? 'Tiền hàng chưa thuế' : 'Doanh thu chưa thuế'}
+          </div>
+          <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+            {fmtVnd(periodSummary.preTaxTotal)}
+          </div>
+          <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+            {periodSummary.envTaxTotal > 0
+              ? `Thuế BVMT: ${fmtVnd(periodSummary.envTaxTotal)}`
+              : 'Khớp trước thuế GTGT'}
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl border border-[var(--line)] px-3.5 py-2.5">
+          <div className="text-[11px] font-semibold text-slate-500">
+            {direction === 'INBOUND' ? 'Thuế GTGT đầu vào' : 'Thuế GTGT đầu ra'}
+          </div>
+          <div className="text-base font-bold font-mono text-teal-700 mt-0.5">
+            {fmtVnd(periodSummary.vatTotal)}
+          </div>
+          <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+            Tổng thuế VAT toàn kỳ lọc
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl border border-[var(--line)] px-3.5 py-2.5">
+          <div className="text-[11px] font-semibold text-slate-500">Tổng tiền thanh toán</div>
+          <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
+            {fmtVnd(periodSummary.grandTotal)}
+          </div>
+          <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+            {acctStatusFilter === 'ALL' && tctStatusFilter === 'ALL'
+              ? 'Đã trừ HĐ hủy / thay thế / bỏ qua'
+              : 'Theo bộ lọc đang chọn'}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={toggleUnpostedQuickFilter}
+          title="Bấm để lọc nhanh toàn bộ hóa đơn hợp lệ chưa hạch toán trong kỳ"
+          className={`col-span-2 lg:col-span-1 text-left rounded-xl border px-3.5 py-2.5 transition-colors cursor-pointer ${
+            acctStatusFilter === 'UNPOSTED'
+              ? 'bg-amber-600 text-white border-amber-700 shadow-sm'
+              : periodSummary.unpostedValidCount > 0
+                ? 'bg-amber-50/90 border-amber-300 text-amber-950 hover:bg-amber-100/80'
+                : 'bg-emerald-50/70 border-emerald-200 text-emerald-900 hover:bg-emerald-100/60'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1">
+            <span
+              className={`text-[11px] font-semibold ${
+                acctStatusFilter === 'UNPOSTED'
+                  ? 'text-amber-100'
+                  : periodSummary.unpostedValidCount > 0
+                    ? 'text-amber-800'
+                    : 'text-emerald-700'
+              }`}
+            >
+              Chưa hạch toán
+            </span>
+            <i
+              className={`ph ${
+                periodSummary.unpostedValidCount > 0 ? 'ph-warning-circle' : 'ph-check-circle'
+              } text-sm`}
+            />
+          </div>
+          <div className="text-base font-bold font-mono mt-0.5">
+            {periodSummary.unpostedValidCount.toLocaleString('vi-VN')} tờ
+          </div>
+          <div
+            className={`text-[10px] mt-0.5 truncate ${
+              acctStatusFilter === 'UNPOSTED'
+                ? 'text-amber-100'
+                : periodSummary.unpostedValidCount > 0
+                  ? 'text-amber-800 font-medium'
+                  : 'text-emerald-700'
+            }`}
+          >
+            {acctStatusFilter === 'UNPOSTED'
+              ? 'Đang lọc chưa HT • Bấm để xem tất cả'
+              : periodSummary.unpostedValidCount > 0
+                ? 'Bấm để lọc ngay kẻo sót'
+                : 'Đã hạch toán đủ kỳ này'}
+          </div>
+        </button>
       </div>
 
       {/* Thanh tác vụ Ghép / Hủy ghép M16 riêng cho chiều OUTBOUND */}
