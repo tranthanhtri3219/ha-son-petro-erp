@@ -2727,7 +2727,7 @@ export default function ExecutiveReports({ setActiveTab }) {
                         </tr>
                         <tr>
                           <td className="border border-slate-300 p-2 font-semibold">
-                            3. Chi phí nội bộ không hóa đơn (TK 6428) & Tiền phạt vi phạm (TK 8118)
+                            3. Chi phí đánh dấu loại trừ B4 (không đủ chứng từ) &amp; Tiền phạt vi phạm (TK 8118)
                           </td>
                           <td className="border border-slate-300 p-2 text-center font-mono text-[11px]">Luật Thuế TNDN</td>
                           <td className="border border-slate-300 p-2 text-right font-mono font-bold text-slate-700 tabular-nums">0 ₫</td>

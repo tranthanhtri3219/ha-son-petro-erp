@@ -714,7 +714,7 @@ export default function GeneralAccounting({ setActiveTab }) {
 
   const totalB4Amount = useMemo(() => {
     return (allJournalEntries || [])
-      .filter((e) => e.tax_non_deductible || e.debit_account === '8118' || e.debit_account === '6428' || e.is_tax_valid === false)
+      .filter((e) => e.tax_non_deductible || e.tax_non_deductible_b4 || e.debit_account === '8118' || e.debit_account === '6358' || e.is_tax_valid === false)
       .reduce((s, e) => s + Number(e.amount || 0), 0);
   }, [allJournalEntries]);
 
@@ -2684,7 +2684,7 @@ export default function GeneralAccounting({ setActiveTab }) {
                           <td className="px-4 py-3 font-medium text-slate-800">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span>{je.description}</span>
-                              {(je.tax_non_deductible || je.debit_account === '8118' || je.debit_account === '6428' || je.is_tax_valid === false) && (
+                              {(je.tax_non_deductible || je.tax_non_deductible_b4 || je.debit_account === '8118' || je.debit_account === '6358' || je.is_tax_valid === false) && (
                                 <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold inline-flex items-center gap-1">
                                   <i className="ph ph-shield-warning text-[11px]"></i>
                                   B4 - Không trừ TNDN

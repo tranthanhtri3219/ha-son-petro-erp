@@ -1104,25 +1104,24 @@ export default function LedgersAndTax() {
       .filter((e) => e.credit_account === '5111' || e.credit_account === '515')
       .reduce((s, e) => s + Number(e.amount || 0), 0);
 
-    // Tập hợp danh mục tài khoản không được trừ theo TT99_CHART_OF_ACCOUNTS (is_tax_deductible === false: 6358, 6428, 8118)
+    // Tập hợp danh mục tài khoản không được trừ theo TT99_CHART_OF_ACCOUNTS (chỉ 6358, 8118 — KHÔNG tự loại TK 6428 có hóa đơn hợp lệ!)
     const nonDeductibleCodes = new Set(
       TT99_CHART_OF_ACCOUNTS.filter((acc) => acc.is_tax_deductible === false).map((acc) => acc.code)
     );
-    ['6358', '6428', '8118'].forEach((c) => nonDeductibleCodes.add(c));
+    ['6358', '8118'].forEach((c) => nonDeductibleCodes.add(c));
 
-    // Bảng kê Chỉ tiêu B4: Tự động gom toàn bộ phát sinh của các tài khoản có is_tax_deductible === false hoặc bút toán is_tax_valid === false hoặc cờ tax_non_deductible
-    const b4Entries = periodEntries.filter(
-      (e) => nonDeductibleCodes.has(e.debit_account) || e.is_tax_valid === false || e.tax_non_deductible === true
-    );
+    // Bảng kê Chỉ tiêu B4: Tự động gom phát sinh của TK không được trừ (6358, 8118) hoặc bút toán đánh cờ B4 / is_tax_valid === false
+    const isB4Entry = (e) =>
+      nonDeductibleCodes.has(e.debit_account) ||
+      e.is_tax_valid === false ||
+      e.tax_non_deductible === true ||
+      e.tax_non_deductible_b4 === true;
+
+    const b4Entries = periodEntries.filter(isB4Entry);
     const nonDeductibleExpenseB4 = b4Entries.reduce((s, e) => s + Number(e.amount || 0), 0);
 
     const deductibleExp = periodEntries
-      .filter(
-        (e) =>
-          ['632', '641', '642', '6351'].includes(e.debit_account) &&
-          !nonDeductibleCodes.has(e.debit_account) &&
-          e.is_tax_valid !== false
-      )
+      .filter((e) => /^(632|635|641|642|811)/.test(String(e.debit_account || '')) && !isB4Entry(e))
       .reduce((s, e) => s + Number(e.amount || 0), 0);
 
     const totalAccountingExp = deductibleExp + nonDeductibleExpenseB4;
@@ -3548,7 +3547,7 @@ export default function LedgersAndTax() {
                           <td className="px-4 py-2.5 text-slate-800 font-medium">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span>{row.description}</span>
-                              {(row.tax_non_deductible || row.debit_account === '8118' || row.debit_account === '6428' || row.is_tax_valid === false) && (
+                              {(row.tax_non_deductible || row.tax_non_deductible_b4 || row.debit_account === '8118' || row.debit_account === '6358' || row.is_tax_valid === false) && (
                                 <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold inline-flex items-center gap-1">
                                   <i className="ph ph-shield-warning text-[11px]"></i>
                                   B4 - Không trừ TNDN
@@ -4904,7 +4903,7 @@ export default function LedgersAndTax() {
                   <td className="border border-gray-200 p-3">
                     <div className="font-bold">Chỉ tiêu [B4] - Các khoản chi không được trừ khi xác định TNCT:</div>
                     <div className="text-xs text-amber-700 mt-0.5">
-                      (Tự động gom từ TK 6358 lãi vay không trừ, TK 6428 CP không hóa đơn, TK 8118 phạt VPHC)
+                      (Tự động gom từ TK 6358 lãi vay vượt trần, TK 8118 phạt VPHC và các bút toán đánh cờ loại trừ B4)
                     </div>
                   </td>
                   <td className="border border-gray-200 p-3 text-right font-bold text-amber-900">
