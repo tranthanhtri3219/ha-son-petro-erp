@@ -8,6 +8,9 @@
  */
 
 import * as XLSX from 'xlsx';
+import { matchFuelItem, STANDARD_FUELS } from './fuelMatcher.js';
+
+const GENERIC_EXCEL_ITEM_NAME_RE = /^(hàng hóa,?\s*dịch vụ|hang hoa,?\s*dich vu|hàng hóa|hang hoa|hhdv|dịch vụ|dich vu)$/i;
 
 function stripDiacritics(str = '') {
   return String(str || '')
@@ -217,12 +220,10 @@ const COLUMN_MATCHERS = {
     'ten hang hoa dich vu',
     'ten hang hoa',
     'ten mat hang',
-    'hang hoa, dich vu',
-    'hang hoa dich vu',
     'ten hh',
-    'hang hoa',
-    'san pham',
+    'ten san pham',
     'item name',
+    'product name',
   ],
   unit: ['don vi tinh', 'dvt', 'unit'],
   quantity: ['so luong', 'san luong', 'quantity', 'qty'],
@@ -233,6 +234,17 @@ const COLUMN_MATCHERS = {
 function matchHeaderColumn(cellText, direction = 'INBOUND') {
   const norm = stripDiacritics(cellText);
   if (!norm) return null;
+
+  // Bỏ qua cột "Tính chất" / "Loại hàng hóa, dịch vụ" (chứa giá trị chung "Hàng hóa, dịch vụ", không phải tên mặt hàng)
+  if (
+    norm === 'tinh chat' ||
+    norm.startsWith('tinh chat ') ||
+    norm === 'loai hang hoa' ||
+    norm.startsWith('loai hang hoa') ||
+    norm === 'loai hhdv'
+  ) {
+    return null;
+  }
 
   for (const [field, keywords] of Object.entries(COLUMN_MATCHERS)) {
     if (keywords.some((kw) => norm === kw || norm.includes(kw))) {
@@ -373,27 +385,44 @@ export function groupOutboundRetailByDay(records = []) {
     bucket.total_tax += Number(rec.total_tax || 0);
     bucket.total_amount += Number(rec.total_amount || 0);
 
-    // Gộp sản lượng & doanh thu theo từng mặt hàng xăng dầu/nhớt trong ngày (giữ đủ mọi mã hàng)
+    // Gộp sản lượng & doanh thu theo từng mặt hàng xăng dầu/nhớt trong ngày (tách chuẩn theo MÃ HÀNG / MẶT HÀNG, cấm trộn Xăng + Dầu!)
     if (Array.isArray(rec.items) && rec.items.length > 0) {
       for (const it of rec.items) {
-        const displayName = String(it?.name || '').trim();
-        if (!displayName) continue;
-        const unitStr = String(it?.unit || '').trim();
-        const normKey = `${stripDiacritics(displayName)}|${stripDiacritics(unitStr)}`;
+        const rawCode = String(it?.code || '').trim();
+        const rawName = String(it?.name || '').trim();
+        if (!rawCode && !rawName) continue;
+        const unitStr = String(it?.unit || '').trim() || 'Lít';
+
+        const byCode = rawCode ? matchFuelItem(rawCode) : null;
+        const byName = rawName && !GENERIC_EXCEL_ITEM_NAME_RE.test(rawName) ? matchFuelItem(rawName) : null;
+        const matchedFuel = byCode?.is_fuel ? byCode : byName?.is_fuel ? byName : null;
+
+        const displayName =
+          (!rawName || GENERIC_EXCEL_ITEM_NAME_RE.test(rawName)) && matchedFuel?.is_fuel
+            ? matchedFuel.fuel_name || STANDARD_FUELS[matchedFuel.fuel_type]?.fuel_name || rawCode
+            : rawName || matchedFuel?.fuel_name || rawCode;
+
+        const keyIdentity = matchedFuel?.is_fuel
+          ? `FUEL:${matchedFuel.fuel_type}`
+          : rawCode
+            ? `CODE:${stripDiacritics(rawCode)}`
+            : `NAME:${stripDiacritics(displayName)}`;
+        const normKey = `${keyIdentity}|${stripDiacritics(unitStr)}`;
+
         let agg = bucket.itemsMap.get(normKey);
         if (!agg) {
           agg = {
-            code: String(it?.code || '').trim(),
+            code: matchedFuel?.is_fuel ? matchedFuel.item_code || rawCode : rawCode,
             name: displayName,
-            unit: unitStr || 'Lít',
+            unit: unitStr,
             quantity: 0,
             pre_tax_amount: 0,
             vat_amount: 0,
             vat_rate: String(it?.vat_rate || '').trim(),
           };
           bucket.itemsMap.set(normKey, agg);
-        } else if (!agg.code && it?.code) {
-          agg.code = String(it.code).trim();
+        } else if (!agg.code && rawCode) {
+          agg.code = rawCode;
         }
         agg.quantity += Number(it?.quantity || 0);
         agg.pre_tax_amount += Number(it?.pre_tax_amount || 0);

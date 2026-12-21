@@ -7,6 +7,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { numberToVietnameseWords } from '../utils/numberToVietnameseWords';
 import { getTodayVN } from '../utils/vnDate';
 import { validatePrintDocumentReadiness } from '../utils/appSafetyGuards';
+import { normalizeInvoiceLineItems } from '../utils/invoiceItemNormalizer';
 import { Button } from './ui/IndustrialUI';
 
 const VOUCHER_TYPE_NAMES = {
@@ -38,21 +39,58 @@ const VOUCHER_TYPE_NAMES = {
 };
 
 export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, voucherData }) {
-  const { voucherVault = [], allJournalEntries = [], systemConfig, stations = [] } = useData() || {};
+  const {
+    voucherVault = [],
+    allJournalEntries = [],
+    salesInvoices = [],
+    purchaseInvoices = [],
+    itemsCatalog = [],
+    systemConfig,
+    stations = [],
+  } = useData() || {};
   const { userProfile } = useAuth() || {};
   const [printBlockedMsg, setPrintBlockedMsg] = useState('');
   const [exportingPng, setExportingPng] = useState(false);
   const sheetRef = useRef(null);
 
   const activeVoucher = useMemo(() => {
-    if (voucherData) return voucherData;
+    const attachInvoiceItems = (v) => {
+      if (!v) return null;
+      if (Array.isArray(v.items) && v.items.length > 0) return v;
+      const vType = String(v.voucher_type || '').toUpperCase();
+      if (vType !== 'HDB' && vType !== 'HDM') return v;
+      const vId = String(v.id || '');
+      const vNo = String(v.voucher_no || voucherNo || '').trim().toUpperCase();
+      const list = vType === 'HDB' ? salesInvoices : purchaseInvoices;
+      const linkedInv = (Array.isArray(list) ? list : []).find(
+        (inv) =>
+          (vId && String(inv.voucher_id || '') === vId) ||
+          (vNo && String(inv.voucher_no || '').trim().toUpperCase() === vNo)
+      );
+      if (!linkedInv) return v;
+      const normItems = normalizeInvoiceLineItems(linkedInv, { itemsCatalog });
+      if (normItems.length === 0) return v;
+      return {
+        ...v,
+        items: normItems.map((it) => ({
+          item_code: it.item_code || '',
+          item_name: it.item_name,
+          unit: it.unit || 'Lít',
+          quantity: it.raw_qty,
+          unit_price: it.exact_unit_price,
+          amount: it.amount,
+        })),
+      };
+    };
+
+    if (voucherData) return attachInvoiceItems(voucherData);
     if (!voucherNo) return null;
 
     const fromVault = voucherVault.find(
       (v) =>
         (v.voucher_no || '').trim().toUpperCase() === voucherNo.trim().toUpperCase() || v.id === voucherNo
     );
-    if (fromVault) return fromVault;
+    if (fromVault) return attachInvoiceItems(fromVault);
 
     const matchedEntries = allJournalEntries.filter(
       (e) => (e.voucher_no || '').trim().toUpperCase() === voucherNo.trim().toUpperCase()
@@ -81,8 +119,8 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
       else if (noUpper.startsWith('BBDCCN')) detectedType = 'BBDCCN';
       else if (noUpper.startsWith('QDDG') || noUpper.startsWith('QĐDG')) detectedType = 'QDDG';
 
-      return {
-        id: first.id,
+      return attachInvoiceItems({
+        id: first.voucher_id || first.id,
         voucher_no: first.voucher_no || voucherNo,
         voucher_type: detectedType,
         voucher_date: first.entry_date || getTodayVN(),
@@ -108,11 +146,11 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
         doc_status: 'POSTED',
         source_ref_id: first.id,
         created_by: first.created_by || 'Kế toán tổng hợp',
-      };
+      });
     }
 
     return null;
-  }, [voucherData, voucherNo, voucherVault, allJournalEntries]);
+  }, [voucherData, voucherNo, voucherVault, allJournalEntries, salesInvoices, purchaseInvoices, itemsCatalog]);
 
   const legalInfo = systemConfig?.companyLegal || {};
   const companyLegalName = legalInfo.companyName || legalInfo.shortName || '';

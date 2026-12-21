@@ -556,6 +556,49 @@ export default function UnifiedPrintTemplate({
               </tr>
             </tbody>
           </table>
+
+          {(vType === 'HDB' || vType === 'HDM') && Array.isArray(voucher.items) && voucher.items.length > 0 && (
+            <div className="pt-1 break-inside-avoid">
+              <p className="font-bold text-[10.5pt] uppercase mb-1">
+                Bảng kê chi tiết mặt hàng / sản lượng kèm theo:
+              </p>
+              <table className="legal-table border border-black text-[10pt]">
+                <thead>
+                  <tr>
+                    <th className="border border-black px-1.5 py-1.5 text-center w-[7%]">STT</th>
+                    <th className="border border-black px-2 py-1.5 text-left">Tên hàng hóa / dịch vụ</th>
+                    <th className="border border-black px-1.5 py-1.5 text-center w-[9%]">ĐVT</th>
+                    <th className="border border-black px-2 py-1.5 text-right w-[15%]">Số lượng</th>
+                    <th className="border border-black px-2 py-1.5 text-right w-[16%]">Đơn giá</th>
+                    <th className="border border-black px-2 py-1.5 text-right w-[19%]">Thành tiền (VNĐ)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {voucher.items.map((it, idx) => (
+                    <tr key={idx}>
+                      <td className="border border-black px-1.5 py-1 text-center">{idx + 1}</td>
+                      <td className="border border-black px-2 py-1 text-left">
+                        {it.item_name || it.name || 'Hàng hóa, dịch vụ'}
+                      </td>
+                      <td className="border border-black px-1.5 py-1 text-center">{it.unit || 'Lít'}</td>
+                      <td className="border border-black px-2 py-1 legal-num">
+                        {Number(it.quantity || 0).toLocaleString('vi-VN', { maximumFractionDigits: 2 })}
+                      </td>
+                      <td className="border border-black px-2 py-1 legal-num">
+                        {Number(it.unit_price || 0) > 0
+                          ? Math.round(Number(it.unit_price)).toLocaleString('vi-VN')
+                          : '—'}
+                      </td>
+                      <td className="border border-black px-2 py-1 legal-num font-bold">
+                        {Math.round(Number(it.amount || it.pre_tax_amount || 0)).toLocaleString('vi-VN')}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           <p>
             <i>Tổng số tiền viết bằng chữ:</i> <b className="italic">{amountWords}</b>
           </p>
