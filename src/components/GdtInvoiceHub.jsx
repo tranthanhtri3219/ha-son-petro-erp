@@ -106,7 +106,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const handleReparseStoredXml = async (row) => {
     if (!row?.id || !row?.xml_storage_path) return;
     setReparsingId(row.id);
-    setBanner(null);
+    setBanner({ type: '', text: '' });
     try {
       const res = await reparseStoredGdtXmlItems(row);
       if (!res?.ok) {
@@ -1195,17 +1195,17 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         </div>
       )}
 
-      {banner.text && (
+      {banner?.text && (
         <div
           className={`p-3 rounded-lg border text-xs font-medium flex items-center justify-between ${
-            banner.type === 'error'
+            banner?.type === 'error'
               ? 'bg-rose-50 border-rose-200 text-rose-700'
-              : banner.type === 'warn'
+              : banner?.type === 'warn'
                 ? 'bg-amber-50 border-amber-200 text-amber-800'
                 : 'bg-emerald-50 border-emerald-200 text-emerald-800'
           }`}
         >
-          <span>{banner.text}</span>
+          <span>{banner?.text}</span>
           <button type="button" onClick={() => setBanner({ type: '', text: '' })} className="ml-3 cursor-pointer">
             <i className="ph ph-x" />
           </button>
