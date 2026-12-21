@@ -20,6 +20,7 @@ import { resolveEffectiveCitRate } from '../utils/tt99ComplianceEngine.js';
 import { computePeriodClosingPlan, validatePurchaseInvoiceForPosting } from '../utils/periodClosingEngine.js';
 import {
   buildServiceResponse,
+  fetchAllPages,
   uploadPrivateAttachment,
   rollbackUploadedAttachments,
   invalidateCachePrefix,
@@ -448,13 +449,25 @@ export const fetchAccountingPeriodBundle = async ({
     gdtRes,
     lockRes,
   ] = await Promise.all([
-    fetchPurchaseInvoicesByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page: 1, pageSize: 500, stationsById }),
-    fetchSalesInvoicesByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page: 1, pageSize: 500, stationsById }),
+    fetchAllPages((page, pageSize) =>
+      fetchPurchaseInvoicesByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page, pageSize, stationsById })
+    ),
+    fetchAllPages((page, pageSize) =>
+      fetchSalesInvoicesByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page, pageSize, stationsById })
+    ),
     fetchDailyReconciliationsByPeriod({ companyId, periodFrom, periodTo, stationsById }),
-    fetchVoucherVaultByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page: 1, pageSize: 500 }),
-    fetchJournalEntriesByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page: 1, pageSize: 500, stationsById }),
+    fetchAllPages(
+      (page, pageSize) =>
+        fetchVoucherVaultByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page, pageSize }),
+      { dedupeKey: 'voucher_no' }
+    ),
+    fetchAllPages((page, pageSize) =>
+      fetchJournalEntriesByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page, pageSize, stationsById })
+    ),
     fetchBankLoans({ companyId }),
-    fetchCreditTransactionsByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page: 1, pageSize: 500, stationsById }),
+    fetchAllPages((page, pageSize) =>
+      fetchCreditTransactionsByPeriod({ companyId, periodFrom: ytdFrom, periodTo: ytdTo, page, pageSize, stationsById })
+    ),
     fetchB2bCustomers({ companyId }),
     fetchFixedAssets({ companyId, stationsById }),
     fetchPrepaidTools({ companyId, stationsById }),

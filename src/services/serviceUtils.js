@@ -116,6 +116,67 @@ export const getPaginationRange = (page = 1, pageSize = 50) => {
   return { page: safePage, pageSize: safeSize, from, to };
 };
 
+/**
+ * Tải đủ toàn bộ các trang dữ liệu trong kỳ kế toán (vượt giới hạn 1.000 dòng/request của PostgREST)
+ * bằng 1 request trang đầu tiên; chỉ gọi song song các trang còn lại nếu totalCount > pageSize.
+ */
+export const fetchAllPages = async (
+  fetchPageFn,
+  { pageSize = 1000, maxPages = 20, dedupeKey = 'id' } = {}
+) => {
+  const safeSize = Math.min(1000, Math.max(50, Number(pageSize) || 1000));
+  const firstRes = await fetchPageFn(1, safeSize);
+  if (!firstRes || firstRes.error) return firstRes;
+
+  const firstRows = Array.isArray(firstRes.data) ? firstRes.data : [];
+  const totalCount = Number(firstRes.totalCount || firstRows.length);
+  const totalPages = Math.min(maxPages, Math.max(1, Math.ceil(totalCount / safeSize)));
+
+  if (totalPages <= 1) {
+    return firstRes;
+  }
+
+  const pageNumbers = [];
+  for (let p = 2; p <= totalPages; p += 1) {
+    pageNumbers.push(p);
+  }
+  const restResults = await Promise.all(pageNumbers.map((p) => fetchPageFn(p, safeSize)));
+  const merged = [...firstRows];
+  for (const res of restResults) {
+    if (res?.error) return res;
+    if (Array.isArray(res?.data) && res.data.length > 0) {
+      merged.push(...res.data);
+    }
+  }
+
+  if (!dedupeKey) {
+    return buildServiceResponse({
+      data: merged,
+      page: 1,
+      pageSize: merged.length || safeSize,
+      totalCount,
+    });
+  }
+
+  const seen = new Set();
+  const deduped = [];
+  for (const row of merged) {
+    const key = row && row[dedupeKey] != null ? String(row[dedupeKey]) : null;
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    deduped.push(row);
+  }
+
+  return buildServiceResponse({
+    data: deduped,
+    page: 1,
+    pageSize: deduped.length || safeSize,
+    totalCount: Math.max(totalCount, deduped.length),
+  });
+};
+
 export const getCacheEntry = (cacheKey, ttlMs = 30000) => {
   const entry = memoryQueryCache.get(cacheKey);
   if (!entry) return null;

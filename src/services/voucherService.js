@@ -361,7 +361,7 @@ export const fetchVoucherVaultByPeriod = async ({
       data: combined,
       page: safePage,
       pageSize: safeSize,
-      totalCount: Math.max(Number(count || 0), combined.length),
+      totalCount: Math.max(Number(count || 0), Number(vouchersRes?.totalCount || 0), combined.length),
     });
   } catch (err) {
     return buildServiceResponse({ page: safePage, pageSize: safeSize, error: err });
