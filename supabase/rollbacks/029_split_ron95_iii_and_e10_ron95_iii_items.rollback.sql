@@ -1,0 +1,1 @@
+-- Rollback Migration 029: Không thay đổi cấu trúc schema; có thể re-upload Excel bảng kê để tái tạo items.

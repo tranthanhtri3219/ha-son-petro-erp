@@ -20,6 +20,7 @@ export function normalizeFuelKey(raw = '') {
   if (
     s === 'DO_0001S' ||
     s === 'DO_0001S_M5' ||
+    s === 'DO0001' ||
     s === 'DO0001S' ||
     s === 'DO0001SV' ||
     s === 'DAU0001S' ||
@@ -31,6 +32,8 @@ export function normalizeFuelKey(raw = '') {
     s === 'DO_005S_M2' ||
     s === 'DO005S' ||
     s === 'DO005' ||
+    s === 'DO5S' ||
+    s === 'HH00002' ||
     s === 'DO005SII' ||
     s === 'DAU_DO' ||
     s === 'DAUDO'
@@ -43,8 +46,20 @@ export function normalizeFuelKey(raw = '') {
     s === 'XANG_E10_V'
   ) return 'RON95_V';
   if (
-    s === 'RON95_III' ||
+    s === 'E10' ||
+    s === 'E10_RON95_III' ||
+    s === 'E10_RON95_M3' ||
+    s === 'E10RON95III' ||
     s === 'RON95_E10_M3' ||
+    s === 'RON95_E10_III' ||
+    s === 'XANG_E10' ||
+    s === 'XANGE10'
+  ) return 'E10_RON95_III';
+  if (
+    s === 'X95' ||
+    s === 'A95' ||
+    s === 'A95_III' ||
+    s === 'RON95_III' ||
     s === 'RON95_M3' ||
     s === 'RON95' ||
     s === 'RON95III' ||

@@ -9,7 +9,8 @@ import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import PrintWatermark from '../components/PrintWatermark';
 
 const FUEL_LABELS = {
-  RON95_III: 'Xăng E10 RON 95-III',
+  E10_RON95_III: 'Xăng E10 RON 95-III',
+  RON95_III: 'Xăng RON 95-III',
   RON95_V: 'Xăng E10 RON 95-V',
   E5_RON92: 'Xăng E5 RON 92-II',
   DO_005S: 'Dầu DO 0,05S-II',
@@ -57,8 +58,9 @@ export default function InventoryPnL({ setActiveTab }) {
   // 1. Tính Đơn giá vốn bình quân gia quyền (Weighted Average Cost) cho từng mặt hàng xăng dầu
   const weightedCostByFuel = useMemo(() => {
     const defaults = {
+      E10_RON95_III: Number(currentRetailPrices.E10_RON95_III || currentRetailPrices.RON95_III || 21150) - 640,
       RON95_III: Number(currentRetailPrices.RON95_III || 21150) - 640,
-      RON95_V: Number(currentRetailPrices.RON95_V || currentRetailPrices.RON95_III || 21550) - 640,
+      RON95_V: Number(currentRetailPrices.RON95_V || currentRetailPrices.E10_RON95_III || currentRetailPrices.RON95_III || 21550) - 640,
       DO_005S: Number(currentRetailPrices.DO_005S || 28690) - 740,
     };
 

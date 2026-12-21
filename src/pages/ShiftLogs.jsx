@@ -34,10 +34,10 @@ const SHIFT_LABELS = {
 };
 
 const DEFAULT_NOZZLE_TEMPLATE = (retailPrices) => [
-  { pump_no: 1, nozzle_no: 1, fuel_type: 'RON95_III', fuel_label: 'Xăng E10 RON 95-III (Vòi 1)', is_internal: false, mech_open: 0, mech_close: 0, elec_open: 0, elec_close: 0, venting_liters: 0, calibration_return_liters: 0, calibration_note: '', unit_price: retailPrices?.RON95_III || 0 },
+  { pump_no: 1, nozzle_no: 1, fuel_type: 'E10_RON95_III', fuel_label: 'Xăng E10 RON 95-III (Vòi 1)', is_internal: false, mech_open: 0, mech_close: 0, elec_open: 0, elec_close: 0, venting_liters: 0, calibration_return_liters: 0, calibration_note: '', unit_price: retailPrices?.E10_RON95_III || retailPrices?.RON95_III || 0 },
   { pump_no: 2, nozzle_no: 4, fuel_type: 'DO_005S', fuel_label: 'Dầu DO 0,05S-II (Vòi 4)', is_internal: false, mech_open: 0, mech_close: 0, elec_open: 0, elec_close: 0, venting_liters: 0, calibration_return_liters: 0, calibration_note: '', unit_price: retailPrices?.DO_005S || 0 },
-  { pump_no: 3, nozzle_no: 6, fuel_type: 'RON95_III', fuel_label: 'Xăng E10 RON 95-III (Vòi 6)', is_internal: false, mech_open: 0, mech_close: 0, elec_open: 0, elec_close: 0, venting_liters: 0, calibration_return_liters: 0, calibration_note: '', unit_price: retailPrices?.RON95_III || 0 },
-  { pump_no: 5, nozzle_no: 10, fuel_type: 'RON95_V', fuel_label: 'Xăng E10 RON 95-V (Vòi 10)', is_internal: false, mech_open: 0, mech_close: 0, elec_open: 0, elec_close: 0, venting_liters: 0, calibration_return_liters: 0, calibration_note: '', unit_price: retailPrices?.RON95_V || retailPrices?.RON95_III || 0 },
+  { pump_no: 3, nozzle_no: 6, fuel_type: 'E10_RON95_III', fuel_label: 'Xăng E10 RON 95-III (Vòi 6)', is_internal: false, mech_open: 0, mech_close: 0, elec_open: 0, elec_close: 0, venting_liters: 0, calibration_return_liters: 0, calibration_note: '', unit_price: retailPrices?.E10_RON95_III || retailPrices?.RON95_III || 0 },
+  { pump_no: 5, nozzle_no: 10, fuel_type: 'RON95_V', fuel_label: 'Xăng E10 RON 95-V (Vòi 10)', is_internal: false, mech_open: 0, mech_close: 0, elec_open: 0, elec_close: 0, venting_liters: 0, calibration_return_liters: 0, calibration_note: '', unit_price: retailPrices?.RON95_V || retailPrices?.E10_RON95_III || retailPrices?.RON95_III || 0 },
   { pump_no: 6, nozzle_no: 12, fuel_type: 'DO_005S', fuel_label: 'Dầu DO 0,05S (Vòi 12 - Cấp phát nội bộ)', is_internal: true, mech_open: 0, mech_close: 0, elec_open: 0, elec_close: 0, venting_liters: 0, calibration_return_liters: 0, calibration_note: '', unit_price: 0 },
   { pump_no: 7, nozzle_no: 13, fuel_type: 'DO_0001S', fuel_label: 'Dầu DO 0,001S-V (Vòi 13)', is_internal: false, mech_open: 0, mech_close: 0, elec_open: 0, elec_close: 0, venting_liters: 0, calibration_return_liters: 0, calibration_note: '', unit_price: retailPrices?.DO_0001S || 0 },
 ];
@@ -2792,11 +2792,12 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                           </td>
                           <td className="px-2 py-2 space-y-1">
                             <select
-                              value={row.fuel_type || 'RON95_III'}
+                              value={row.fuel_type || 'E10_RON95_III'}
                               onChange={(e) => {
                                 const ft = e.target.value;
                                 const labels = {
-                                  RON95_III: 'Xăng E10 RON 95-III',
+                                  E10_RON95_III: 'Xăng E10 RON 95-III',
+                                  RON95_III: 'Xăng RON 95-III',
                                   RON95_V: 'Xăng E10 RON 95-V',
                                   DO_005S: 'Dầu DO 0,05S-II',
                                   DO_0001S: 'Dầu DO 0,001S-V',
@@ -2810,7 +2811,8 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                               }}
                               className="w-full px-1.5 py-1 bg-[var(--surface)] border border-[var(--line)] rounded-[var(--radius-sm)] text-[11px] font-medium text-[var(--teal)]"
                             >
-                              <option value="RON95_III">Xăng E10 RON 95-III</option>
+                              <option value="E10_RON95_III">Xăng E10 RON 95-III</option>
+                              <option value="RON95_III">Xăng RON 95-III</option>
                               <option value="RON95_V">Xăng E10 RON 95-V</option>
                               <option value="DO_005S">Dầu DO 0,05S-II</option>
                               <option value="DO_0001S">Dầu DO 0,001S-V</option>
