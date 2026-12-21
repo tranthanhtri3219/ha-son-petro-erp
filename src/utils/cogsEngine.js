@@ -40,8 +40,18 @@ export function normalizeFuelKey(raw = '') {
   ) return 'DO_005S';
   if (
     s === 'RON95_V' ||
+    s === 'RON95V' ||
     s === 'RON95_E10_V' ||
+    s === 'RON95_E10_M5' ||
     s === 'RON95_M5' ||
+    s === 'E10_V' ||
+    s === 'E10V' ||
+    s === 'E10_95V' ||
+    s === 'E1095V' ||
+    s === 'A95_V' ||
+    s === 'A95V' ||
+    s === 'X95_V' ||
+    s === 'X95V' ||
     s === 'XANG_A95_V' ||
     s === 'XANG_E10_V'
   ) return 'RON95_V';

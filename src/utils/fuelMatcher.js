@@ -169,10 +169,24 @@ const EXACT_CODE_TO_KEY = {
   XANG95: 'RON95_III',
   RON95_V: 'RON95_V',
   'RON95-V': 'RON95_V',
+  RON95V: 'RON95_V',
   'RON95-E10-V': 'RON95_V',
   RON95_E10_V: 'RON95_V',
+  'RON95-E10-M5': 'RON95_V',
+  RON95_E10_M5: 'RON95_V',
   'RON95-M5': 'RON95_V',
   RON95_M5: 'RON95_V',
+  'E10-V': 'RON95_V',
+  E10_V: 'RON95_V',
+  E10V: 'RON95_V',
+  'E10-95V': 'RON95_V',
+  E10_95V: 'RON95_V',
+  E1095V: 'RON95_V',
+  'A95-V': 'RON95_V',
+  A95_V: 'RON95_V',
+  A95V: 'RON95_V',
+  'X95-V': 'RON95_V',
+  X95V: 'RON95_V',
   'XANG-A95-V': 'RON95_V',
   'XANG-E10-V': 'RON95_V',
   E5_RON92: 'E5_RON92',
@@ -382,9 +396,9 @@ export function matchFuelItem(rawNameOrCode, itemsCatalog = [], customCategories
     };
   }
 
-  // Ưu tiên 3A: Xăng E10 RON 95-V (Mức 5) — KIỂM TRA TRƯỚC RON 95-III
+  // Ưu tiên 3A: Xăng E10 RON 95-V (Mức 5) — KIỂM TRA TRƯỚC E10 RON 95-III & RON 95-III
   const isRON95V =
-    /\b(?:xang\s*)?(?:e10\s*)?(?:ron|a)\s*[-]?\s*95\s*[-]?\s*(?:v|muc\s*5|m5|euro\s*5)\b/i.test(unaccented) ||
+    /\b(?:xang\s*)?(?:e10\s*)?(?:(?:ron|a)\s*[-]?\s*)?95\s*[-]?\s*(?:v|muc\s*5|m5|euro\s*5)\b/i.test(unaccented) ||
     /\bxang\s*e10\s*[-]?\s*(?:v|muc\s*5|m5)\b/i.test(unaccented);
 
   if (isRON95V) {
