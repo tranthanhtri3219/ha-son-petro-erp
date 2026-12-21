@@ -1698,12 +1698,32 @@ export async function postPurchaseFromGdt(payload) {
   return data;
 }
 
+export async function postPurchaseBatchFromGdt(items = []) {
+  assertSupabaseReady();
+  const { data, error } = await supabase.rpc('post_purchase_batch_from_gdt_rpc', {
+    p_items: Array.isArray(items) ? items : [],
+  });
+  if (error) throw new Error(error.message || 'Lỗi hạch toán lô hóa đơn mua vào.');
+  invalidateCachePrefix(GDT_CACHE_PREFIX);
+  return data;
+}
+
 export async function postSalesFromGdt(payload) {
   assertSupabaseReady();
   const { data, error } = await supabase.rpc('post_sales_from_gdt_rpc', {
     p_payload: payload,
   });
   if (error) throw new Error(error.message || 'Lỗi hạch toán hóa đơn bán ra.');
+  invalidateCachePrefix(GDT_CACHE_PREFIX);
+  return data;
+}
+
+export async function postSalesBatchFromGdt(items = []) {
+  assertSupabaseReady();
+  const { data, error } = await supabase.rpc('post_sales_batch_from_gdt_rpc', {
+    p_items: Array.isArray(items) ? items : [],
+  });
+  if (error) throw new Error(error.message || 'Lỗi hạch toán lô hóa đơn bán ra.');
   invalidateCachePrefix(GDT_CACHE_PREFIX);
   return data;
 }

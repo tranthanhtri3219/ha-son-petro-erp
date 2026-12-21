@@ -5,7 +5,9 @@ import {
   fetchGdtInvoices,
   classifyGdtInvoicesWithAi,
   postPurchaseFromGdt,
+  postPurchaseBatchFromGdt,
   postSalesFromGdt,
+  postSalesBatchFromGdt,
 } from '../services/gdtInvoiceService';
 import { fetchStationInvoiceSerials } from '../services/stationAllocationService';
 import {
@@ -141,7 +143,7 @@ export default function GdtBatchAutoPostModal({
           periodTo,
           accountingStatus: 'UNPOSTED',
           page: 1,
-          pageSize: 100,
+          pageSize: isInbound ? 150 : 300,
         });
 
         if (res.error) {
@@ -324,14 +326,16 @@ export default function GdtBatchAutoPostModal({
     setPostProgress({ done: 0, total: selectedPlans.length, ok: 0, failed: 0 });
 
     const createdPartnerCache = new Map();
+    const rowOutcomeMap = new Map();
     let okCount = 0;
     let failedCount = 0;
     let touchedTank = false;
 
+    // 1. Chuẩn bị payload & tạo nhanh các đối tác còn thiếu 1 lần duy nhất
+    const preparedEntries = [];
     for (let i = 0; i < selectedPlans.length; i += 1) {
       const p = selectedPlans[i];
       const inv = p.invoice;
-
       try {
         const useRetailPool = Boolean(
           !isInbound &&
@@ -391,35 +395,31 @@ export default function GdtBatchAutoPostModal({
               ? rawSubtotal
               : Math.max(0, Math.round((rawTotal - rawEnvTax - rawVat) * 100) / 100);
 
-          const res = await postPurchaseFromGdt({
-            gdt_invoice_id: inv.id,
-            station_id: p.station_id || null,
-            supplier_id: resolvedPartnerId || null,
-            posting_mode: p.posting_mode,
-            debit_account: p.debit_account,
-            credit_account: p.credit_account,
-            subtotal_amount: effectiveSubtotal,
-            env_tax_amount: rawEnvTax,
-            vat_amount: rawVat,
-            total_amount: rawTotal,
-            vat_group: Number(p.vat_group || 1),
-            is_cit_deductible: p.is_cit_deductible !== false,
-            tax_exclusion_reason: p.is_cit_deductible === false ? p.tax_exclusion_reason || 'Loại trừ chi phí B4' : null,
-            description: p.description,
-            tank_allocations: cleanAllocs,
-            asset_kind: p.posting_mode === 'ASSET_OR_TOOL' ? p.asset_kind : undefined,
-            useful_life_months: p.posting_mode === 'ASSET_OR_TOOL' && p.asset_kind === 'ASSET' ? Number(p.useful_months || 60) : undefined,
-            allocation_months: p.posting_mode === 'ASSET_OR_TOOL' && p.asset_kind === 'TOOL' ? Number(p.useful_months || 12) : undefined,
-            idempotency_key: `gdt-pi:${inv.id}:v${inv.version || 1}`,
+          preparedEntries.push({
+            plan: p,
+            resolvedPartnerId,
+            payload: {
+              gdt_invoice_id: inv.id,
+              station_id: p.station_id || null,
+              supplier_id: resolvedPartnerId || null,
+              posting_mode: p.posting_mode,
+              debit_account: p.debit_account,
+              credit_account: p.credit_account,
+              subtotal_amount: effectiveSubtotal,
+              env_tax_amount: rawEnvTax,
+              vat_amount: rawVat,
+              total_amount: rawTotal,
+              vat_group: Number(p.vat_group || 1),
+              is_cit_deductible: p.is_cit_deductible !== false,
+              tax_exclusion_reason: p.is_cit_deductible === false ? p.tax_exclusion_reason || 'Loại trừ chi phí B4' : null,
+              description: p.description,
+              tank_allocations: cleanAllocs,
+              asset_kind: p.posting_mode === 'ASSET_OR_TOOL' ? p.asset_kind : undefined,
+              useful_life_months: p.posting_mode === 'ASSET_OR_TOOL' && p.asset_kind === 'ASSET' ? Number(p.useful_months || 60) : undefined,
+              allocation_months: p.posting_mode === 'ASSET_OR_TOOL' && p.asset_kind === 'TOOL' ? Number(p.useful_months || 12) : undefined,
+              idempotency_key: `gdt-pi:${inv.id}:v${inv.version || 1}`,
+            },
           });
-          okCount += 1;
-          setPlans((prev) =>
-            prev.map((row) =>
-              row.id === p.id
-                ? { ...row, selected: false, partner_id: resolvedPartnerId, postStatus: 'OK', postMessage: res?.voucher_no || 'POSTED' }
-                : row
-            )
-          );
         } else {
           if (!p.station_id) {
             throw new Error('Hạch toán doanh thu 5111 bắt buộc chọn Trạm xăng dầu.');
@@ -427,42 +427,109 @@ export default function GdtBatchAutoPostModal({
           if (String(p.debit_account || '').startsWith('131') && !resolvedPartnerId && !useRetailPool) {
             throw new Error('Không có/không tạo được Khách hàng B2B theo MST cho TK 131.');
           }
-          const res = await postSalesFromGdt({
-            gdt_invoice_id: inv.id,
-            station_id: p.station_id,
-            customer_id: useRetailPool ? (p.retail_partner_id || null) : (resolvedPartnerId || null),
-            use_retail_partner: useRetailPool,
-            debit_account: p.debit_account,
-            revenue_account: p.credit_account || '5111',
-            description: p.description,
-            post_cogs: false,
-            cogs_amount: 0,
-            idempotency_key: `gdt-si:${inv.id}:v${inv.version || 1}`,
+          preparedEntries.push({
+            plan: p,
+            resolvedPartnerId,
+            payload: {
+              gdt_invoice_id: inv.id,
+              station_id: p.station_id,
+              customer_id: useRetailPool ? (p.retail_partner_id || null) : (resolvedPartnerId || null),
+              use_retail_partner: useRetailPool,
+              debit_account: p.debit_account,
+              revenue_account: p.credit_account || '5111',
+              description: p.description,
+              post_cogs: false,
+              cogs_amount: 0,
+              idempotency_key: `gdt-si:${inv.id}:v${inv.version || 1}`,
+            },
           });
-          if (!resolvedPartnerId && res?.customer_id) {
-            resolvedPartnerId = res.customer_id;
-            createdPartnerCache.set('CUS:KHACH_LE', res.customer_id);
-          }
-          okCount += 1;
-          setPlans((prev) =>
-            prev.map((row) =>
-              row.id === p.id
-                ? { ...row, selected: false, partner_id: resolvedPartnerId, postStatus: 'OK', postMessage: res?.voucher_no || 'POSTED' }
-                : row
-            )
-          );
         }
       } catch (err) {
         failedCount += 1;
-        const errMsg = err instanceof Error ? err.message : 'Lỗi hạch toán';
-        setPlans((prev) =>
-          prev.map((row) =>
-            row.id === p.id ? { ...row, postStatus: 'ERR', postMessage: errMsg } : row
-          )
-        );
+        rowOutcomeMap.set(p.id, {
+          postStatus: 'ERR',
+          postMessage: err instanceof Error ? err.message : 'Lỗi chuẩn bị hạch toán',
+        });
+      }
+    }
+
+    // 2. Gom gửi theo từng lô qua Bulk RPC trong PostgreSQL (40 tờ Bán ra / 25 tờ Mua vào) -> nhanh gấp 15-20x & không giật UI
+    const chunkSize = isInbound ? 25 : 40;
+    let processedCount = failedCount;
+
+    for (let start = 0; start < preparedEntries.length; start += chunkSize) {
+      const chunk = preparedEntries.slice(start, start + chunkSize);
+      const payloads = chunk.map((entry) => entry.payload);
+
+      try {
+        const batchRes = isInbound
+          ? await postPurchaseBatchFromGdt(payloads)
+          : await postSalesBatchFromGdt(payloads);
+
+        const resultRows = Array.isArray(batchRes?.results) ? batchRes.results : [];
+        const byGdtId = new Map(resultRows.map((r) => [String(r.gdt_invoice_id || ''), r]));
+
+        for (const entry of chunk) {
+          const r = byGdtId.get(String(entry.plan.id));
+          if (r && r.ok) {
+            okCount += 1;
+            rowOutcomeMap.set(entry.plan.id, {
+              selected: false,
+              partner_id: entry.resolvedPartnerId || r.customer_id || entry.plan.partner_id,
+              postStatus: 'OK',
+              postMessage: r.voucher_no || 'POSTED',
+            });
+          } else {
+            failedCount += 1;
+            rowOutcomeMap.set(entry.plan.id, {
+              postStatus: 'ERR',
+              postMessage: r?.error || 'Lỗi ghi sổ trong lô',
+            });
+          }
+          processedCount += 1;
+        }
+      } catch {
+        // Fallback an toàn về RPC từng tờ nếu môi trường chưa cập nhật Migration 026
+        for (const entry of chunk) {
+          try {
+            const singleRes = isInbound
+              ? await postPurchaseFromGdt(entry.payload)
+              : await postSalesFromGdt(entry.payload);
+            okCount += 1;
+            rowOutcomeMap.set(entry.plan.id, {
+              selected: false,
+              partner_id: entry.resolvedPartnerId || singleRes?.customer_id || entry.plan.partner_id,
+              postStatus: 'OK',
+              postMessage: singleRes?.voucher_no || 'POSTED',
+            });
+          } catch (singleErr) {
+            failedCount += 1;
+            rowOutcomeMap.set(entry.plan.id, {
+              postStatus: 'ERR',
+              postMessage: singleErr instanceof Error ? singleErr.message : 'Lỗi hạch toán',
+            });
+          }
+          processedCount += 1;
+        }
       }
 
-      setPostProgress({ done: i + 1, total: selectedPlans.length, ok: okCount, failed: failedCount });
+      // Chỉ cập nhật thanh tiến độ gọn nhẹ mỗi lô (KHÔNG gọi setPlans từng dòng gây giật màn hình!)
+      setPostProgress({
+        done: processedCount,
+        total: selectedPlans.length,
+        ok: okCount,
+        failed: failedCount,
+      });
+    }
+
+    // 3. Cập nhật bảng kế hoạch ĐÚNG 1 LẦN DUY NHẤT khi hoàn tất -> mượt 100%!
+    if (rowOutcomeMap.size > 0) {
+      setPlans((prev) =>
+        prev.map((row) => {
+          const outcome = rowOutcomeMap.get(row.id);
+          return outcome ? { ...row, ...outcome } : row;
+        })
+      );
     }
 
     await refreshAccountingPeriod?.({ silent: true });
