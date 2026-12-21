@@ -487,3 +487,28 @@ export function getFuelLabel(itemCodeOrName, customCategories = []) {
   const matched = matchFuelItem(itemCodeOrName, [], customCategories);
   return matched?.fuel_name || itemCodeOrName || 'Xăng dầu thương phẩm';
 }
+
+export const GENERIC_ITEM_NAME_RE =
+  /^(hàng hóa,?\s*dịch vụ|hang hoa,?\s*dich vu|hàng hóa\s*\/\s*dịch vụ|hàng hóa|hang hoa|hhdv|dịch vụ|dich vu)$/i;
+
+/**
+ * Chuẩn hóa tên hiển thị dòng hàng trên hóa đơn / chứng từ:
+ * Nếu tên bị trống hoặc bị phần mềm xuất chung là "Hàng hóa, dịch vụ" nhưng có mã hàng (DO005, E10, A95, Dau0001SV...)
+ * -> tự ánh xạ ra đúng tên sản phẩm chuẩn (Dầu Điêzen 0,05S Mức 2, Xăng E10 RON 95-III, Dầu Điêzen 0,001S Mức 5...).
+ */
+export function resolveInvoiceItemDisplayName(item, fallback = 'Hàng hóa, dịch vụ') {
+  if (!item || typeof item !== 'object') return fallback;
+  const rawName = String(item.item_name ?? item.name ?? '').trim();
+  const rawCode = String(item.code ?? item.item_code ?? '').trim();
+  if (rawName && !GENERIC_ITEM_NAME_RE.test(rawName)) {
+    return rawName;
+  }
+  if (rawCode) {
+    const matched = matchFuelItem(rawCode);
+    if (matched?.is_fuel && matched.fuel_name) {
+      return matched.fuel_name;
+    }
+    return rawName ? `${rawName} [${rawCode}]` : rawCode;
+  }
+  return rawName || fallback;
+}

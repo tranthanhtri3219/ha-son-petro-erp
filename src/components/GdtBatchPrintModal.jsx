@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { getTctStatusMeta } from '../services/gdtInvoiceService';
+import { resolveInvoiceItemDisplayName } from '../utils/fuelMatcher';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 
 const fmtNum = (n, maxFrac = 2) => {
@@ -325,7 +326,7 @@ export default function GdtBatchPrintModal({
                               {it.line_no || i + 1}
                             </td>
                             <td className="border border-slate-400 px-2 py-1.5">
-                              {it.name || it.item_name || 'Hàng hóa / Dịch vụ'}
+                              {resolveInvoiceItemDisplayName(it, 'Hàng hóa / Dịch vụ')}
                               {it.vat_rate ? (
                                 <span className="ml-1.5 text-[10px] text-slate-600">(VAT {it.vat_rate})</span>
                               ) : null}

@@ -21,6 +21,7 @@ import {
   isTctStatusBlocked,
 } from '../services/gdtInvoiceService';
 import { reverseVoucherRpc } from '../services/voucherService';
+import { resolveInvoiceItemDisplayName } from '../utils/fuelMatcher';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import GdtOneTouchPostDrawer from './GdtOneTouchPostDrawer';
 import GdtBatchAutoPostModal from './GdtBatchAutoPostModal';
@@ -1644,13 +1645,13 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                             title={row.items
                               .map(
                                 (it) =>
-                                  `${it.name || ''}${it.quantity ? ` (${Number(it.quantity).toLocaleString('vi-VN')} ${it.unit || ''})` : ''}`
+                                  `${resolveInvoiceItemDisplayName(it, 'Hàng hóa')}${it.quantity ? ` (${Number(it.quantity).toLocaleString('vi-VN')} ${it.unit || ''})` : ''}`
                               )
                               .join('\n')}
                           >
                             {row.items.slice(0, 4).map((it, itemIdx) => (
                               <div key={`${row.id}-it-${itemIdx}`} className="truncate">
-                                • {it.name || 'Hàng hóa'}
+                                • {resolveInvoiceItemDisplayName(it, 'Hàng hóa')}
                                 {it.quantity
                                   ? ` (${Number(it.quantity).toLocaleString('vi-VN')}${it.unit ? ` ${it.unit}` : ''})`
                                   : ''}

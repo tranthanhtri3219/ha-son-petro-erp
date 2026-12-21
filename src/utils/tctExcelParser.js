@@ -8,9 +8,12 @@
  */
 
 import * as XLSX from 'xlsx';
-import { matchFuelItem, STANDARD_FUELS } from './fuelMatcher.js';
-
-const GENERIC_EXCEL_ITEM_NAME_RE = /^(hàng hóa,?\s*dịch vụ|hang hoa,?\s*dich vu|hàng hóa|hang hoa|hhdv|dịch vụ|dich vu)$/i;
+import {
+  matchFuelItem,
+  STANDARD_FUELS,
+  GENERIC_ITEM_NAME_RE as GENERIC_EXCEL_ITEM_NAME_RE,
+  resolveInvoiceItemDisplayName,
+} from './fuelMatcher.js';
 
 function stripDiacritics(str = '') {
   return String(str || '')
@@ -220,8 +223,12 @@ const COLUMN_MATCHERS = {
     'ten hang hoa dich vu',
     'ten hang hoa',
     'ten mat hang',
+    'ten hhdv',
     'ten hh',
     'ten san pham',
+    'ten dich vu',
+    'mat hang',
+    'noi dung hang hoa',
     'item name',
     'product name',
   ],
@@ -655,29 +662,38 @@ export function parseTctExcelBuffer(
     const lookupCode = String(getCell('lookup_code') ?? '').trim();
     const isPosSco = /M\d{2}/i.test(rawSeries) || rawSeries.includes('M');
 
-    const itemName = String(getCell('item_name') ?? '').trim();
+    const rawItemName = String(getCell('item_name') ?? '').trim();
     const itemCode = String(getCell('item_code') ?? '').trim();
     const itemUnit = String(getCell('unit') ?? '').trim();
     const itemQty = normalizeExcelAmount(getCell('quantity'));
     const itemUnitPrice = normalizeExcelAmount(getCell('unit_price'));
     const rawVatRate = String(getCell('vat_rate') ?? '').trim();
-    const rowItem = itemName
-      ? {
-          line_no: 1,
-          code: itemCode,
-          name: itemName,
-          unit: itemUnit || (itemQty > 0 ? 'Lít' : ''),
-          quantity: itemQty,
-          unit_price:
-            itemUnitPrice || (itemQty > 0 && totalBeforeTax > 0 ? Math.round((totalBeforeTax / itemQty) * 100) / 100 : 0),
-          pre_tax_amount: totalBeforeTax,
-          vat_rate:
-            rawVatRate ||
-            (totalBeforeTax > 0 && totalTax > 0 ? `${Math.round((totalTax / totalBeforeTax) * 100)}%` : '0%'),
-          vat_amount: totalTax,
-          tchat: '1',
-        }
-      : null;
+    const matchedCodeFuel = itemCode ? matchFuelItem(itemCode) : null;
+    const matchedNameFuel =
+      rawItemName && !GENERIC_EXCEL_ITEM_NAME_RE.test(rawItemName) ? matchFuelItem(rawItemName) : null;
+    const resolvedFuel = matchedCodeFuel?.is_fuel ? matchedCodeFuel : matchedNameFuel?.is_fuel ? matchedNameFuel : null;
+    const resolvedItemName =
+      rawItemName || itemCode
+        ? resolveInvoiceItemDisplayName({ name: rawItemName, code: itemCode }, rawItemName || itemCode)
+        : '';
+    const rowItem =
+      rawItemName || itemCode
+        ? {
+            line_no: 1,
+            code: itemCode || (resolvedFuel?.is_fuel ? resolvedFuel.item_code : ''),
+            name: resolvedItemName,
+            unit: itemUnit || (resolvedFuel?.is_fuel || itemQty > 0 ? 'Lít' : ''),
+            quantity: itemQty,
+            unit_price:
+              itemUnitPrice || (itemQty > 0 && totalBeforeTax > 0 ? Math.round((totalBeforeTax / itemQty) * 100) / 100 : 0),
+            pre_tax_amount: totalBeforeTax,
+            vat_rate:
+              rawVatRate ||
+              (totalBeforeTax > 0 && totalTax > 0 ? `${Math.round((totalTax / totalBeforeTax) * 100)}%` : '0%'),
+            vat_amount: totalTax,
+            tchat: '1',
+          }
+        : null;
 
     const naturalKey = buildGdtNaturalKey({
       seller_tax_code: sellerTax,

@@ -4,6 +4,7 @@ import { numberToVietnameseWords } from '../utils/numberToVietnameseWords';
 import { getTodayVN } from '../utils/vnDate';
 import { validatePrintDocumentReadiness } from '../utils/appSafetyGuards';
 import { maskBankAccount } from '../utils/piiMasking';
+import { resolveInvoiceItemDisplayName } from '../utils/fuelMatcher';
 
 export const UNIFIED_PRINT_META = {
   PT: { title: 'PHIẾU THU', code: 'Mẫu số 01 - TT', legalRef: 'Thông tư số 99/2025/TT-BTC ngày 27/10/2025 của Bộ trưởng Bộ Tài chính', sigLayout: 'CASH_5_IN' },
@@ -578,7 +579,7 @@ export default function UnifiedPrintTemplate({
                     <tr key={idx}>
                       <td className="border border-black px-1.5 py-1 text-center">{idx + 1}</td>
                       <td className="border border-black px-2 py-1 text-left">
-                        {it.item_name || it.name || 'Hàng hóa, dịch vụ'}
+                        {resolveInvoiceItemDisplayName(it, 'Hàng hóa, dịch vụ')}
                       </td>
                       <td className="border border-black px-1.5 py-1 text-center">{it.unit || 'Lít'}</td>
                       <td className="border border-black px-2 py-1 legal-num">

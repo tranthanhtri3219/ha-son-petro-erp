@@ -1,0 +1,2 @@
+-- Rollback Migration 028: Khôi phục upsert_gdt_invoices_batch_rpc về phiên bản Migration 027.
+-- (Chạy lại supabase/migrations/027_sync_enriched_items_on_gdt_upsert.sql để khôi phục định nghĩa hàm.)

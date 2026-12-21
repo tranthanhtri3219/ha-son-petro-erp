@@ -14,7 +14,7 @@ import {
 } from '../services/stationAllocationService';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import { getEffectiveChartOfAccounts } from '../utils/tt99CustomAccounts';
-import { matchFuelItem } from '../utils/fuelMatcher';
+import { matchFuelItem, resolveInvoiceItemDisplayName } from '../utils/fuelMatcher';
 import { buildDescriptiveVoucherNarration, findContractB2BCustomer } from '../utils/gdtAutoClassifyEngine';
 
 const VAT_GROUPS = [
@@ -1085,7 +1085,9 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                     <tbody className="divide-y divide-slate-100">
                       {invoice.items.map((it, idx) => (
                         <tr key={idx}>
-                          <td className="px-3 py-1.5 text-slate-800">{it.name || it.lineName || '—'}</td>
+                          <td className="px-3 py-1.5 text-slate-800">
+                            {resolveInvoiceItemDisplayName(it, it.lineName || '—')}
+                          </td>
                           <td className="px-2 py-1.5 text-right tabular-nums text-slate-600">
                             {Number(it.quantity || 0).toLocaleString('vi-VN')} {it.unit || ''}
                           </td>
