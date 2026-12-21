@@ -1168,6 +1168,73 @@ export async function extractXmlEntriesFromFiles(files = []) {
  * - Upload DUY NHẤT tệp `.xml` lên Private Bucket `erp-attachments/<company_id>/gdt-invoices/<direction>/<yyyy-mm>/<uuid>.xml`
  * - Gọi `upsert_gdt_invoices_batch_rpc`; tự rollback file XML mồ côi nếu RPC thất bại.
  */
+/**
+ * Bóc lại chi tiết dòng hàng (items) trực tiếp từ tệp XML đã lưu trên Private Storage
+ * và đồng bộ ngược vào gdt_invoices + sales_invoices / purchase_invoices (không sửa tiền hay sổ cái).
+ */
+export async function reparseStoredGdtXmlItems(invoice = {}) {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { ok: false, error: 'Chức năng chỉ hoạt động ở chế độ Supabase.' };
+  }
+  const xmlPath = String(invoice?.xml_storage_path || '').trim();
+  if (!xmlPath) {
+    return { ok: false, error: 'Hóa đơn này chưa có tệp XML gốc trên hệ thống.' };
+  }
+
+  const { data: blob, error: dlErr } = await supabase.storage
+    .from(PRIVATE_STORAGE_BUCKET)
+    .download(xmlPath);
+  if (dlErr || !blob) {
+    return { ok: false, error: `Không tải được tệp XML gốc: ${dlErr?.message || 'File không tồn tại'}` };
+  }
+
+  const xmlText = await blob.text();
+  if (!xmlText || !xmlText.trim()) {
+    return { ok: false, error: 'Tệp XML gốc rỗng.' };
+  }
+
+  const parsed = parseGdtXmlToRecord(xmlText, xmlPath.split('/').pop() || 'invoice.xml', {
+    direction: invoice.direction || 'OUTBOUND',
+  });
+  const rec = parsed?.gdtRecord;
+  const items = Array.isArray(rec?.items) ? rec.items : [];
+  if (items.length === 0) {
+    return { ok: false, error: 'Không tìm thấy dòng hàng hóa (HHDVu) nào bên trong tệp XML gốc.' };
+  }
+
+  const upsertPayload = {
+    direction: invoice.direction || 'OUTBOUND',
+    source_type: invoice.source_type || 'XML_UPLOAD',
+    is_pos_sco: Boolean(invoice.is_pos_sco),
+    seller_tax_code: invoice.seller_tax_code,
+    seller_name: invoice.seller_name || rec?.seller_name || '',
+    buyer_tax_code: invoice.buyer_tax_code || rec?.buyer_tax_code || null,
+    buyer_name: invoice.buyer_name || rec?.buyer_name || null,
+    invoice_form: invoice.invoice_form || rec?.invoice_form || '1',
+    invoice_series: invoice.invoice_series,
+    invoice_no: invoice.invoice_no,
+    invoice_date: invoice.invoice_date,
+    lookup_code: invoice.lookup_code || rec?.lookup_code || null,
+    tct_status: invoice.tct_status || 'ORIGINAL',
+    tct_status_raw: invoice.tct_status_raw || '1',
+    total_before_tax: Number(invoice.total_before_tax || 0),
+    env_tax_amount: Number(invoice.env_tax_amount || 0),
+    total_tax: Number(invoice.total_tax || 0),
+    total_amount: Number(invoice.total_amount || 0),
+    vat_group: Number(invoice.vat_group || 1),
+    is_cit_deductible: invoice.is_cit_deductible !== false,
+    items,
+    xml_storage_path: xmlPath,
+    pdf_storage_path: invoice.pdf_storage_path || null,
+  };
+
+  const rpcRes = await upsertGdtInvoicesBatch([upsertPayload]);
+  if (rpcRes?.error) {
+    return { ok: false, error: rpcRes.error };
+  }
+  return { ok: true, itemsCount: items.length, items };
+}
+
 export async function importGdtXmlOrZipFiles({
   files = [],
   direction = 'INBOUND',
@@ -1856,6 +1923,7 @@ export default {
   syncGdtInvoicesByDateChunks,
   hydrateGdtInvoiceDetailsBatch,
   importGdtXmlOrZipFiles,
+  reparseStoredGdtXmlItems,
   importTctExcelReconcile,
   fetchGdtInvoices,
   postPurchaseFromGdt,

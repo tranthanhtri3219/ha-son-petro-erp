@@ -13,6 +13,7 @@ import {
   syncGdtInvoicesByDateChunks,
   hydrateGdtInvoiceDetailsBatch,
   importGdtXmlOrZipFiles,
+  reparseStoredGdtXmlItems,
   importTctExcelReconcile,
   matchRetailGdtToM16,
   unmatchRetailGdtFromM16,
@@ -100,6 +101,32 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const [matchReconDate, setMatchReconDate] = useState(() => getTodayVN());
   const [matchingBusy, setMatchingBusy] = useState(false);
   const [reversingId, setReversingId] = useState(null);
+  const [reparsingId, setReparsingId] = useState(null);
+
+  const handleReparseStoredXml = async (row) => {
+    if (!row?.id || !row?.xml_storage_path) return;
+    setReparsingId(row.id);
+    setBanner(null);
+    try {
+      const res = await reparseStoredGdtXmlItems(row);
+      if (!res?.ok) {
+        setBanner({ type: 'error', text: res?.error || 'Không bóc được mặt hàng từ XML gốc.' });
+      } else {
+        setBanner({
+          type: 'success',
+          text: `Đã bóc thành công ${res.itemsCount} dòng hàng từ XML gốc cho HĐ ${row.invoice_series}/${row.invoice_no} và đồng bộ vào kho.`,
+        });
+        await loadInvoices(page);
+        if (typeof refreshAccountingPeriod === 'function') {
+          await refreshAccountingPeriod({ silent: true });
+        }
+      }
+    } catch (err) {
+      setBanner({ type: 'error', text: err?.message || 'Lỗi bóc XML gốc.' });
+    } finally {
+      setReparsingId(null);
+    }
+  };
   const [batchReversing, setBatchReversing] = useState(false);
 
   // Modal Đồng bộ Cổng thuế (RAM-only — tự xóa khi đóng, trừ khi người dùng bật giữ tạm trên RAM tab hiện tại)
@@ -1711,6 +1738,17 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                               compact
                               label="XML"
                             />
+                          )}
+                          {row.xml_storage_path && (!Array.isArray(row.items) || row.items.length === 0) && (
+                            <button
+                              type="button"
+                              disabled={reparsingId === row.id}
+                              onClick={() => handleReparseStoredXml(row)}
+                              title="Bóc tự động tên mặt hàng & số lít từ tệp XML gốc đã lưu trên hệ thống (không cần tải về)"
+                              className="px-2 py-1 rounded-lg text-[11px] font-bold border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 disabled:opacity-50 cursor-pointer"
+                            >
+                              {reparsingId === row.id ? 'Đang bóc...' : 'Bóc hàng XML'}
+                            </button>
                           )}
                           {gdtTokenRam && (
                             <button

@@ -37,10 +37,36 @@ export default function PrivateAttachmentPreview({
   const [activeIndex, setActiveIndex] = useState(0);
   const [signedUrl, setSignedUrl] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [zoomed, setZoomed] = useState(false);
 
   const activePath = normalizedPaths[activeIndex] || normalizedPaths[0] || '';
+  const isPdf = isPdfAttachment(activePath, fileName);
+  const isXml = isXmlAttachment(activePath, fileName);
+
+  const handleDownloadBlob = useCallback(async () => {
+    if (!signedUrl) return;
+    setDownloading(true);
+    try {
+      const resp = await fetch(signedUrl);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const fallbackName = (activePath || '').split('/').pop() || (isXml ? 'hoa-don.xml' : 'chung-tu');
+      a.href = objUrl;
+      a.download = fileName || fallbackName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+    } catch (err) {
+      setErrorMsg(`Không thể tải tệp về máy (${err?.message || 'lỗi mạng'}). Hãy bấm "Tải lại liên kết" rồi thử lại.`);
+    } finally {
+      setDownloading(false);
+    }
+  }, [signedUrl, activePath, fileName, isXml]);
 
   const fetchSignedUrl = useCallback(
     async (targetPath) => {
@@ -76,9 +102,6 @@ export default function PrivateAttachmentPreview({
   }, [isOpen, activePath, fetchSignedUrl]);
 
   if (normalizedPaths.length === 0) return null;
-
-  const isPdf = isPdfAttachment(activePath, fileName);
-  const isXml = isXmlAttachment(activePath, fileName);
 
   return (
     <>
@@ -235,15 +258,26 @@ export default function PrivateAttachmentPreview({
                 <div className="bg-white border border-[var(--line)] rounded-xl p-6 text-center space-y-3">
                   <i className="ph ph-file-code text-4xl text-[var(--teal)]" />
                   <div className="text-sm font-bold text-[var(--ink)]">Tệp hóa đơn điện tử XML</div>
-                  <a
-                    href={signedUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--teal)] text-white"
-                  >
-                    <i className="ph ph-arrow-square-out text-sm" />
-                    <span>Mở / Tải tệp XML</span>
-                  </a>
+                  <div className="flex items-center justify-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleDownloadBlob}
+                      disabled={downloading}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--teal)] text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    >
+                      <i className={`ph ${downloading ? 'ph-spinner animate-spin' : 'ph-download-simple'} text-sm`} />
+                      <span>{downloading ? 'Đang tải về...' : 'Tải tệp XML về máy'}</span>
+                    </button>
+                    <a
+                      href={signedUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-[var(--line)] bg-white text-[var(--ink)] hover:bg-[var(--surface-2)]"
+                    >
+                      <i className="ph ph-arrow-square-out text-sm" />
+                      <span>Xem trên tab mới</span>
+                    </a>
+                  </div>
                 </div>
               )}
 
