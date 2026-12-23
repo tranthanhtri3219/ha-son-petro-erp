@@ -562,12 +562,23 @@ const resolveStationUuid = (stationRef, stations = []) => {
 };
 
 const resolvePartnerUuid = (partnerRef, partnerName, partners = [], b2bCustomers = []) => {
+  const partnerList = Array.isArray(partners) ? partners : [];
+  const custList = Array.isArray(b2bCustomers) ? b2bCustomers : [];
   const direct = toUuidOrNull(partnerRef);
-  if (direct) return direct;
+  if (direct) {
+    // Đảm bảo UUID thuộc bảng partners; nếu lỡ truyền b2b_customers.id thì ánh xạ sang partner_id tương ứng
+    if (partnerList.length === 0 || partnerList.some((p) => String(p.id) === direct)) {
+      return direct;
+    }
+    const viaCust = custList.find((c) => String(c.id) === direct);
+    if (viaCust?.partner_id && VOUCHER_UUID_RE.test(String(viaCust.partner_id))) {
+      return viaCust.partner_id;
+    }
+  }
   const key = String(partnerRef || '').trim().toUpperCase();
   const nameKey = String(partnerName || '').trim().toUpperCase();
   if (!key && !nameKey) return null;
-  const matchedPartner = (Array.isArray(partners) ? partners : []).find((p) => {
+  const matchedPartner = partnerList.find((p) => {
     const pCode = String(p.partner_code || p.code || '').trim().toUpperCase();
     const pTax = String(p.tax_code || '').trim().toUpperCase();
     const pName = String(p.partner_name || p.full_name || p.company_name || p.name || '').trim().toUpperCase();
@@ -576,7 +587,7 @@ const resolvePartnerUuid = (partnerRef, partnerName, partners = [], b2bCustomers
   if (matchedPartner?.id && VOUCHER_UUID_RE.test(String(matchedPartner.id))) {
     return matchedPartner.id;
   }
-  const matchedCust = (Array.isArray(b2bCustomers) ? b2bCustomers : []).find((c) => {
+  const matchedCust = custList.find((c) => {
     const cCode = String(c.customer_code || '').trim().toUpperCase();
     const cTax = String(c.tax_code || '').trim().toUpperCase();
     const cName = String(c.company_name || c.customer_name || '').trim().toUpperCase();
@@ -720,13 +731,21 @@ export const postBankStatementEntriesRemote = async ({
         (debitAcc.startsWith('111') && creditAcc.startsWith('112'))
     );
     const refPart = String(item.source_ref_id || item.voucher_no || item.id || '').trim().slice(0, 60);
+    const hasRealBankRef = Boolean(refPart && !/^SK-\d+$/i.test(refPart) && !/^rec-stmt-/i.test(refPart));
     const descHash = String(item.description || '').trim().slice(0, 40);
-    const idempKey = `bank-stmt:${bankAccount}:${item.entry_date}:${debitAcc}:${creditAcc}:${amt}:${refPart || descHash}`;
+    const idempKey = hasRealBankRef
+      ? `bank-stmt:${bankAccount}:${item.entry_date}:${amt}:${refPart}`
+      : `bank-stmt:${bankAccount}:${item.entry_date}:${debitAcc}:${creditAcc}:${amt}:${descHash}`;
+    const rawDesc = String(item.description || `Sao kê ngân hàng ${bankAccount}`).trim();
+    const enrichedDesc =
+      hasRealBankRef && !rawDesc.toUpperCase().includes(refPart.toUpperCase())
+        ? `${rawDesc} [Ref: ${refPart}]`
+        : rawDesc;
 
     const res = await postManualVoucherBundleRemote({
       voucherType: isInflow ? 'BC' : 'BN',
       voucherDate: item.entry_date,
-      description: item.description || `Sao kê ngân hàng ${bankAccount}`,
+      description: enrichedDesc,
       stationId: item.station_id || item.station_code || null,
       partnerId: item.partner_id || null,
       partnerName: item.partner_name || '',
@@ -740,7 +759,7 @@ export const postBankStatementEntriesRemote = async ({
           debit_account: debitAcc,
           credit_account: creditAcc,
           amount: amt,
-          description: item.description || `Sao kê ngân hàng ${bankAccount}`,
+          description: enrichedDesc,
           station_id: item.station_id || item.station_code || null,
           partner_id: item.partner_id || null,
           partner_name: item.partner_name || '',

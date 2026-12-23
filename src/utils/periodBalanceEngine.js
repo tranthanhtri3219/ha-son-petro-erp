@@ -304,15 +304,19 @@ export function computePartnerBalances(
 
   (Array.isArray(partners) ? partners : []).forEach((p) => {
     if (!p) return;
-    const id = p.id || p.partner_id || p.partner_code || p.customer_code || p.tax_code;
+    const id = p.partner_id || p.id || p.partner_code || p.customer_code || p.tax_code;
     if (!id) return;
-    partnerMap[id] = createEmptyPartnerRecord(id, {
-      partner_code: p.partner_code || p.customer_code || id,
-      tax_code: p.tax_code || '',
-      name: p.name || p.company_name || p.full_name || p.partner_name || '',
-      role: p.role || p.partner_type || '',
-      sub_account_131: p.sub_account_131,
-    });
+    findOrCreatePartnerInMap(
+      partnerMap,
+      [p.partner_id, p.id, p.partner_code, p.customer_code, p.tax_code, p.name || p.company_name || p.full_name || p.partner_name],
+      {
+        partner_code: p.partner_code || p.customer_code || id,
+        tax_code: p.tax_code || '',
+        name: p.name || p.company_name || p.full_name || p.partner_name || '',
+        role: p.role || p.partner_type || '',
+        sub_account_131: p.sub_account_131,
+      }
+    );
   });
 
   // Nạp số dư khởi tạo chuẩn đa nguồn (openingBalances.partners, customers, suppliers, vendors)
@@ -369,12 +373,16 @@ export function computePartnerBalances(
       );
       const obDr = Number(row.opening_debit ?? 0);
       const obCr = Number(row.opening_credit ?? 0);
-      if (pType === 'SUPPLIER' || acc.startsWith('331')) {
+      if (acc.startsWith('331') || pType === 'SUPPLIER') {
         p.ap_open_debit += obDr;
         p.ap_open_credit += obCr;
-      } else {
+      } else if (acc.startsWith('131') || pType === 'CUSTOMER') {
         p.ar_open_debit += obDr;
         p.ar_open_credit += obCr;
+      } else {
+        // Đối tác kiêm nhiệm (BOTH: VD Cổ đông / BCC) không ghi rõ TK -> Dư Nợ vào 131, Dư Có vào 331
+        p.ar_open_debit += obDr;
+        p.ap_open_credit += obCr;
       }
     });
   }
@@ -399,10 +407,10 @@ export function computePartnerBalances(
     if (!is131Debit && !is131Credit && !is331Debit && !is331Credit) return;
 
     const drPartnerId = String(
-      e.partner_id || e.customer_id || e.supplier_id || e.from_partner || ''
+      e.partner_id || e.partner_code || e.customer_id || e.supplier_id || e.from_partner || ''
     ).trim();
     const crPartnerId = String(
-      e.partner_credit_id || e.to_partner || e.partner_id || e.customer_id || e.supplier_id || ''
+      e.partner_credit_id || e.to_partner || e.partner_id || e.partner_code || e.customer_id || e.supplier_id || ''
     ).trim();
 
     if ((is131Debit || is331Debit) && !drPartnerId) {

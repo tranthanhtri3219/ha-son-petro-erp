@@ -411,15 +411,15 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     const fromCfg = systemConfig?.bankingAndCredit?.bankAccounts || systemConfig?.companyLegal?.bankAccounts || [];
     const base = Array.isArray(fromCfg) && fromCfg.length > 0
       ? fromCfg.map((b) => ({
-          code: b.sub_account || `1121.${b.bank_code || 'VCB'}`,
+          code: b.sub_account || `1121-${b.bank_code || 'MB'}`,
           label: `${b.sub_account || '1121'} — ${b.bank_name || b.account_no || 'Ngân hàng'}`,
+          account_no: String(b.account_no || b.accountNumber || '').trim(),
+          bank_name: b.bank_name || '',
         }))
       : [
-          { code: '1121.VCB', label: '1121.VCB — Vietcombank' },
-          { code: '1121.ACB', label: '1121.ACB — Ngân hàng Á Châu (ACB)' },
-          { code: '1121.MB', label: '1121.MB — Ngân hàng Quân Đội (MB)' },
-          { code: '1121.BIDV', label: '1121.BIDV — Ngân hàng BIDV' },
-          { code: '1121.SHINHAN', label: '1121.SHINHAN — Shinhan Bank' },
+          { code: '1121-MB', label: '1121-MB — Ngân hàng Quân Đội (MB)', account_no: '' },
+          { code: '1121-ACB', label: '1121-ACB — Ngân hàng Á Châu (ACB)', account_no: '' },
+          { code: '1121-SHB', label: '1121-SHB — Shinhan Bank', account_no: '' },
         ];
     return base;
   }, [systemConfig]);
@@ -511,7 +511,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
         const matchesAcc =
           v.debit_account === bankVoucherFilter ||
           v.credit_account === bankVoucherFilter ||
-          ((v.debit_account === '1121' || v.credit_account === '1121') && bankVoucherFilter === '1121.VCB');
+          ((v.debit_account === '1121' || v.credit_account === '1121') && bankVoucherFilter === (bankAccountsList[0]?.code || '1121-MB'));
         if (!matchesAcc) return false;
       }
       if (q) {
@@ -865,20 +865,25 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
 
     if (!overrides && res.success && res.detectedBank?.code) {
       const bankCode = res.detectedBank.code.toUpperCase();
-      const matchedBank = perBankBalances.find((b) => {
-        const c = String(b.code || '').toUpperCase();
-        const l = String(b.label || '').toUpperCase();
-        return (
-          c === String(res.detectedBank.accountCode || '').toUpperCase() ||
-          c.includes(bankCode) ||
-          l.includes(bankCode) ||
-          (bankCode === 'SHINHAN' && (c.includes('SHB') || l.includes('SHINHAN')))
-        );
-      });
-      if (matchedBank && matchedBank.code !== targetAcc) {
-        targetAcc = matchedBank.code;
-        setReconcileBankAcc(matchedBank.code);
-        res = parseBankStatementFile(rawData, fileName, targetAcc, baseCtx, overrides);
+      const curUpper = String(targetAcc || '').toUpperCase();
+      const currentAlreadyMatchesBank =
+        curUpper.includes(bankCode) || (bankCode === 'SHINHAN' && curUpper.includes('SHB'));
+      if (!currentAlreadyMatchesBank) {
+        const matchedBank = perBankBalances.find((b) => {
+          const c = String(b.code || '').toUpperCase();
+          const l = String(b.label || '').toUpperCase();
+          return (
+            c === String(res.detectedBank.accountCode || '').toUpperCase() ||
+            c.includes(bankCode) ||
+            l.includes(bankCode) ||
+            (bankCode === 'SHINHAN' && (c.includes('SHB') || l.includes('SHINHAN')))
+          );
+        });
+        if (matchedBank && matchedBank.code !== targetAcc) {
+          targetAcc = matchedBank.code;
+          setReconcileBankAcc(matchedBank.code);
+          res = parseBankStatementFile(rawData, fileName, targetAcc, baseCtx, overrides);
+        }
       }
     }
 

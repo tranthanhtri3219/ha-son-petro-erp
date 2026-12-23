@@ -20,7 +20,7 @@ export default function SupplierDebtTab({ partnerBalancesMap, onNotify, openPayS
     partners = [],
     openingBalances = {},
     allJournalEntries = [],
-    bankAccounts = [],
+    systemConfig = {},
     accountingLockDate = '',
     createCashOrBankVoucher,
   } = useData();
@@ -38,10 +38,13 @@ export default function SupplierDebtTab({ partnerBalancesMap, onNotify, openPayS
   // Modal in A4 (BBDCCN 331 hoặc UNC/PC vừa lập)
   const [previewDoc, setPreviewDoc] = useState(null);
 
-  const companyBanks = useMemo(
-    () => (Array.isArray(bankAccounts) ? bankAccounts : []).filter((b) => b.sub_account),
-    [bankAccounts]
-  );
+  const companyBanks = useMemo(() => {
+    const rawList =
+      systemConfig?.bankingAndCredit?.bankAccounts ||
+      systemConfig?.companyLegal?.bankAccounts ||
+      [];
+    return (Array.isArray(rawList) ? rawList : []).filter((b) => b?.sub_account);
+  }, [systemConfig]);
 
   // Hợp nhất toàn bộ Nhà cung cấp từ partners + openingBalances.partners + phát sinh 331 trong sổ cái
   const supplierRows = useMemo(() => {
@@ -97,7 +100,7 @@ export default function SupplierDebtTab({ partnerBalancesMap, onNotify, openPayS
       if (!row) return;
       const pType = String(row.partner_type || row.role || '').trim().toUpperCase();
       const acc = String(row.account_code || '').trim();
-      if (!(pType === 'SUPPLIER' || acc.startsWith('331'))) return;
+      if (!(pType === 'SUPPLIER' || pType === 'BOTH' || acc.startsWith('331'))) return;
       const displayName = row.partner_name || row.name || row.tax_code || 'Nhà cung cấp';
       const key = resolveKey({
         tax_code: row.tax_code,

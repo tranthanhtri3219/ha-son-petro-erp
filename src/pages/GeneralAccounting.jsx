@@ -474,9 +474,15 @@ export default function GeneralAccounting({ setActiveTab }) {
     const totalDebit = accountsList.reduce((s, r) => s + Number(r.opening_debit ?? r.debitOpening ?? 0), 0);
     const totalCredit = accountsList.reduce((s, r) => s + Number(r.opening_credit ?? r.creditOpening ?? 0), 0);
     const totalInv = inventoryList.reduce((s, i) => s + Number(i.opening_value || 0), 0);
-    const totalCustomerDeb = partnersList.filter((p) => p.partner_type === 'CUSTOMER').reduce((s, p) => s + Number(p.opening_debit || 0), 0);
-    const totalSupplierDeb = partnersList.filter((p) => p.partner_type === 'SUPPLIER').reduce((s, p) => s + Number(p.opening_debit || 0), 0);
-    const totalSupplierCred = partnersList.filter((p) => p.partner_type === 'SUPPLIER').reduce((s, p) => s + Number(p.opening_credit || 0), 0);
+    const totalCustomerDeb = partnersList
+      .filter((p) => p.partner_type === 'CUSTOMER' || p.partner_type === 'BOTH')
+      .reduce((s, p) => s + Number(p.opening_debit || 0), 0);
+    const totalSupplierDeb = partnersList
+      .filter((p) => p.partner_type === 'SUPPLIER')
+      .reduce((s, p) => s + Number(p.opening_debit || 0), 0);
+    const totalSupplierCred = partnersList
+      .filter((p) => p.partner_type === 'SUPPLIER' || p.partner_type === 'BOTH')
+      .reduce((s, p) => s + Number(p.opening_credit || 0), 0);
 
     const tk1561Debit = accountsList
       .filter((a) => (a.account_code || a.accountCode) === '1561')
@@ -581,16 +587,23 @@ export default function GeneralAccounting({ setActiveTab }) {
         e.source_module !== 'PERIOD_CLOSING'
     );
 
-    const rev511 = monthEntries.filter((e) => String(e.credit_account || '').startsWith('511')).reduce((s, e) => s + Number(e.amount || 0), 0);
-    const rev515 = monthEntries.filter((e) => String(e.credit_account || '').startsWith('515')).reduce((s, e) => s + Number(e.amount || 0), 0);
-    const rev711 = monthEntries.filter((e) => String(e.credit_account || '').startsWith('711')).reduce((s, e) => s + Number(e.amount || 0), 0);
+    const netCreditByPrefix = (prefixCode) =>
+      monthEntries.filter((e) => String(e.credit_account || '').startsWith(prefixCode)).reduce((s, e) => s + Number(e.amount || 0), 0) -
+      monthEntries.filter((e) => String(e.debit_account || '').startsWith(prefixCode)).reduce((s, e) => s + Number(e.amount || 0), 0);
+    const netDebitByPrefix = (prefixCode) =>
+      monthEntries.filter((e) => String(e.debit_account || '').startsWith(prefixCode)).reduce((s, e) => s + Number(e.amount || 0), 0) -
+      monthEntries.filter((e) => String(e.credit_account || '').startsWith(prefixCode)).reduce((s, e) => s + Number(e.amount || 0), 0);
+
+    const rev511 = netCreditByPrefix('511') - netDebitByPrefix('521');
+    const rev515 = netCreditByPrefix('515');
+    const rev711 = netCreditByPrefix('711');
     const totalRevenue = rev511 + rev515 + rev711;
 
-    const exp632 = monthEntries.filter((e) => String(e.debit_account || '').startsWith('632')).reduce((s, e) => s + Number(e.amount || 0), 0);
-    const exp641 = monthEntries.filter((e) => String(e.debit_account || '').startsWith('641')).reduce((s, e) => s + Number(e.amount || 0), 0);
-    const exp642 = monthEntries.filter((e) => String(e.debit_account || '').startsWith('642')).reduce((s, e) => s + Number(e.amount || 0), 0);
-    const exp635 = monthEntries.filter((e) => String(e.debit_account || '').startsWith('635')).reduce((s, e) => s + Number(e.amount || 0), 0);
-    const exp811 = monthEntries.filter((e) => String(e.debit_account || '').startsWith('811')).reduce((s, e) => s + Number(e.amount || 0), 0);
+    const exp632 = netDebitByPrefix('632');
+    const exp641 = netDebitByPrefix('641');
+    const exp642 = netDebitByPrefix('642');
+    const exp635 = netDebitByPrefix('635');
+    const exp811 = netDebitByPrefix('811');
     const totalExpense = exp632 + exp641 + exp642 + exp635 + exp811;
 
     const accountingProfit = totalRevenue - totalExpense;
@@ -1494,7 +1507,7 @@ export default function GeneralAccounting({ setActiveTab }) {
 
     (partners || []).forEach((p, idx) => {
       const pType = String(p.partner_type || p.type || 'SUPPLIER').toUpperCase();
-      const normType = pType === 'CUSTOMER' ? 'CUSTOMER' : 'SUPPLIER';
+      const normType = pType === 'CUSTOMER' ? 'CUSTOMER' : pType === 'BOTH' ? 'BOTH' : 'SUPPLIER';
       const name = p.name || p.company_name || '';
       const mst = String(p.tax_code || '').trim();
       const key = `${normType}|${mst || name.toUpperCase()}`;
@@ -3545,7 +3558,14 @@ export default function GeneralAccounting({ setActiveTab }) {
                       const useful = Math.max(1, Number(item.useful_months || item.total_months || (faViewType === 'FIXED_ASSET_211' ? 60 : 12)));
                       const monthly = Number(item.monthly_amount) || Math.round(cost / useful);
                       const postedCount = (Array.isArray(item.posted_months) ? item.posted_months : []).length;
-                      const accumulated = Math.min(cost, Number(item.opening_accumulated || item.accumulated_depreciation || (Number(item.allocated_months || 0) * monthly) || 0) + (postedCount * monthly));
+                      const baseAccum = Number(
+                        item.allocated_amount ??
+                          item.accumulated_depreciation ??
+                          item.opening_accumulated ??
+                          (Number(item.allocated_months || 0) * monthly) ??
+                          0
+                      );
+                      const accumulated = Math.min(cost, baseAccum + (item.allocated_amount != null || item.accumulated_depreciation != null ? 0 : postedCount * monthly));
                       const remaining = Math.max(0, cost - accumulated);
                       const isDisposed = item.status === 'DISPOSED';
 
@@ -4824,6 +4844,7 @@ export default function GeneralAccounting({ setActiveTab }) {
                           >
                             <option value="CUSTOMER">Khách Hàng (131)</option>
                             <option value="SUPPLIER">Nhà Cung Cấp (331)</option>
+                            <option value="BOTH">Kiêm nhiệm / Cổ đông / BCC (131 & 331)</option>
                           </select>
                         </td>
                         <td className="p-3">
@@ -5782,7 +5803,18 @@ export default function GeneralAccounting({ setActiveTab }) {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {allJournalEntries
-                    .filter((e) => (e.entry_date || '').startsWith(periodMonth) && ((e.voucher_no || '').startsWith('GV-BQGQ') || (e.voucher_no || '').startsWith('KC-')))
+                    .filter((e) => {
+                      if (!(e.entry_date || '').startsWith(periodMonth)) return false;
+                      const vno = String(e.voucher_no || '');
+                      const sm = String(e.source_module || '').toUpperCase();
+                      return (
+                        vno.startsWith('GV-BQGQ') ||
+                        vno.startsWith('KC-') ||
+                        sm === 'COGS_BQGQ' ||
+                        sm === 'PERIOD_CLOSING' ||
+                        sm.startsWith('PERIOD_CLOSE')
+                      );
+                    })
                     .map((e) => (
                       <tr key={e.id} className="hover:bg-slate-50/70 transition-colors">
                         <td className="p-3 font-mono font-bold text-teal-700">
@@ -6439,21 +6471,28 @@ export default function GeneralAccounting({ setActiveTab }) {
                   onChange={(e) => setPayoutBankAcc(e.target.value)}
                   className="w-full p-2.5 border border-slate-200 rounded-[var(--radius-md)] text-slate-800 font-semibold"
                 >
-                  {(Array.isArray(systemConfig?.bankAccounts) && systemConfig.bankAccounts.length > 0
-                    ? systemConfig.bankAccounts
-                    : [
-                        { sub_account: '1121-SHB', bank_name: 'Shinhan Bank' },
-                        { sub_account: '1121-ACB', bank_name: 'ACB' },
-                        { sub_account: '1121-MB', bank_name: 'MB Bank' },
-                      ]
-                  ).map((b) => {
-                    const acc = b.sub_account || b.account_code || '1121';
-                    return (
-                      <option key={acc} value={acc}>
-                        {acc} - {b.bank_name || b.short_name || acc}{b.account_no ? ` (${b.account_no})` : ''}
-                      </option>
-                    );
-                  })}
+                  {(() => {
+                    const cfgBanks =
+                      systemConfig?.bankingAndCredit?.bankAccounts ||
+                      systemConfig?.companyLegal?.bankAccounts ||
+                      systemConfig?.bankAccounts;
+                    const list =
+                      Array.isArray(cfgBanks) && cfgBanks.length > 0
+                        ? cfgBanks
+                        : [
+                            { sub_account: '1121-MB', bank_name: 'MB Bank' },
+                            { sub_account: '1121-ACB', bank_name: 'ACB' },
+                            { sub_account: '1121-SHB', bank_name: 'Shinhan Bank' },
+                          ];
+                    return list.map((b) => {
+                      const acc = b.sub_account || b.account_code || '1121';
+                      return (
+                        <option key={acc} value={acc}>
+                          {acc} - {b.bank_name || b.short_name || acc}{b.account_no ? ` (${b.account_no})` : ''}
+                        </option>
+                      );
+                    });
+                  })()}
                 </select>
               </div>
 
@@ -6719,7 +6758,14 @@ export default function GeneralAccounting({ setActiveTab }) {
                       const useful = Math.max(1, Number(item.useful_months || item.total_months || (faViewType === 'FIXED_ASSET_211' ? 60 : 12)));
                       const monthly = Number(item.monthly_amount) || Math.round(cost / useful);
                       const postedCount = (Array.isArray(item.posted_months) ? item.posted_months : []).length;
-                      const accumulated = Math.min(cost, Number(item.opening_accumulated || item.accumulated_depreciation || (Number(item.allocated_months || 0) * monthly) || 0) + (postedCount * monthly));
+                      const baseAccum = Number(
+                        item.allocated_amount ??
+                          item.accumulated_depreciation ??
+                          item.opening_accumulated ??
+                          (Number(item.allocated_months || 0) * monthly) ??
+                          0
+                      );
+                      const accumulated = Math.min(cost, baseAccum + (item.allocated_amount != null || item.accumulated_depreciation != null ? 0 : postedCount * monthly));
                       const remaining = Math.max(0, cost - accumulated);
 
                       sumCost += cost;

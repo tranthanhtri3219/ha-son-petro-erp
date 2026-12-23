@@ -356,11 +356,14 @@ export default function CashFund({ setActiveTab }) {
     const q = voucherSearch.trim().toLowerCase();
     return cashVouchersList.filter((v) => {
       if (selectedSafeFilter && selectedSafeFilter !== 'ALL') {
+        const stSuffix = normalizeStationSuffix(v.station_id);
+        const safeSuffix = normalizeStationSuffix(selectedSafeFilter.replace(/^1111-?/i, ''));
         const matchSafe =
           v.debit_account === selectedSafeFilter ||
           v.credit_account === selectedSafeFilter ||
           ((v.debit_account === '1111' || v.credit_account === '1111') &&
-            selectedSafeFilter.endsWith(normalizeStationSuffix(v.station_id)));
+            Boolean(stSuffix) &&
+            stSuffix === safeSuffix);
         if (!matchSafe) return false;
       }
       if (q) {
@@ -381,9 +384,18 @@ export default function CashFund({ setActiveTab }) {
 
       let totalIn = 0;
       let totalOut = 0;
+      const safeStSuffix = normalizeStationSuffix(safe.stationCode);
       (Array.isArray(allJournalEntries) ? allJournalEntries : []).forEach((e) => {
-        const matchesDr = e.debit_account === safe.code || (e.debit_account === '1111' && normalizeStationSuffix(e.station_code) === normalizeStationSuffix(safe.stationCode));
-        const matchesCr = e.credit_account === safe.code || (e.credit_account === '1111' && normalizeStationSuffix(e.station_code) === normalizeStationSuffix(safe.stationCode));
+        if (!e || e.is_cancelled) return;
+        const st = String(e.doc_status || e.status || 'POSTED').toUpperCase();
+        if (st === 'DRAFT' || st === 'PENDING' || st === 'VOIDED' || st === 'CANCELLED') return;
+        const eStSuffix = normalizeStationSuffix(e.station_code || e.station_id);
+        const matchesDr =
+          e.debit_account === safe.code ||
+          (e.debit_account === '1111' && Boolean(safeStSuffix) && Boolean(eStSuffix) && eStSuffix === safeStSuffix);
+        const matchesCr =
+          e.credit_account === safe.code ||
+          (e.credit_account === '1111' && Boolean(safeStSuffix) && Boolean(eStSuffix) && eStSuffix === safeStSuffix);
         if (matchesDr) totalIn += Number(e.amount || 0);
         if (matchesCr) totalOut += Number(e.amount || 0);
       });
@@ -392,10 +404,11 @@ export default function CashFund({ setActiveTab }) {
         safe.stationId && typeof getStationSafeCash === 'function'
           ? getStationSafeCash(safe.stationId)
           : null;
-      const computedSafeVal =
+      const operationalSafeVal =
         computedSafeObj && typeof computedSafeObj === 'object'
           ? Number(computedSafeObj.safeCash ?? 0)
-          : Number(computedSafeObj ?? exactOpen + totalIn - totalOut);
+          : Number(computedSafeObj ?? 0);
+      const ledgerClosing = exactOpen + totalIn - totalOut;
 
       return {
         ...safe,
@@ -405,7 +418,8 @@ export default function CashFund({ setActiveTab }) {
         pendingDepositAmount: Number(computedSafeObj?.pendingDepositAmount ?? 0),
         confirmedDepositAmount: Number(computedSafeObj?.confirmedDepositAmount ?? 0),
         safeLimit: Number(computedSafeObj?.safeLimit ?? 60000000),
-        closing: safe.code === '1111-VP' ? exactOpen + totalIn - totalOut : computedSafeVal,
+        operationalSafeCash: operationalSafeVal,
+        closing: ledgerClosing,
       };
     });
   }, [authorizedSafes, openingBalances, allJournalEntries, getStationSafeCash]);
@@ -420,10 +434,19 @@ export default function CashFund({ setActiveTab }) {
       .reduce((s, a) => s + Number(a.opening_debit ?? a.debitOpening ?? 0) - Number(a.opening_credit ?? a.creditOpening ?? 0), 0);
 
     let netMoves = 0;
+    const activeStSuffix = normalizeStationSuffix(safeObj.stationCode);
     (Array.isArray(allJournalEntries) ? allJournalEntries : []).forEach((e) => {
+      if (!e || e.is_cancelled) return;
+      const st = String(e.doc_status || e.status || 'POSTED').toUpperCase();
+      if (st === 'DRAFT' || st === 'PENDING' || st === 'VOIDED' || st === 'CANCELLED') return;
       if (countDate && e.entry_date && e.entry_date > countDate) return;
-      const matchesDr = e.debit_account === safeObj.code || (e.debit_account === '1111' && normalizeStationSuffix(e.station_code) === normalizeStationSuffix(safeObj.stationCode));
-      const matchesCr = e.credit_account === safeObj.code || (e.credit_account === '1111' && normalizeStationSuffix(e.station_code) === normalizeStationSuffix(safeObj.stationCode));
+      const eStSuffix = normalizeStationSuffix(e.station_code || e.station_id);
+      const matchesDr =
+        e.debit_account === safeObj.code ||
+        (e.debit_account === '1111' && Boolean(activeStSuffix) && Boolean(eStSuffix) && eStSuffix === activeStSuffix);
+      const matchesCr =
+        e.credit_account === safeObj.code ||
+        (e.credit_account === '1111' && Boolean(activeStSuffix) && Boolean(eStSuffix) && eStSuffix === activeStSuffix);
       if (matchesDr) netMoves += Number(e.amount || 0);
       if (matchesCr) netMoves -= Number(e.amount || 0);
     });
@@ -686,34 +709,43 @@ export default function CashFund({ setActiveTab }) {
     const s03a1Rows = [];
     const s03a2Rows = [];
 
+    const safeFilterSuffix = safeFilter ? normalizeStationSuffix(safeFilter.replace(/^1111-?/i, '')) : '';
+    const matchesSafeSide = (acc, stationRef) => {
+      if (!safeFilter) return isCashAccount(acc);
+      if (acc === safeFilter) return true;
+      if (acc === '1111' && Boolean(safeFilterSuffix)) {
+        const s = normalizeStationSuffix(stationRef);
+        return Boolean(s) && s === safeFilterSuffix;
+      }
+      return false;
+    };
+
     const chronological = [...cashVouchersList]
       .filter((v) => {
         if (!safeFilter) return true;
-        return (
-          v.debit_account === safeFilter ||
-          v.credit_account === safeFilter ||
-          ((v.debit_account === '1111' || v.credit_account === '1111') &&
-            safeFilter.endsWith(normalizeStationSuffix(v.station_id)))
-        );
+        return matchesSafeSide(v.debit_account, v.station_id) || matchesSafeSide(v.credit_account, v.station_id);
       })
       .sort((a, b) => String(a.voucher_date || '').localeCompare(String(b.voucher_date || '')));
 
     chronological.forEach((v) => {
-      const isReceipt = isCashAccount(v.debit_account);
-      const inAmt = isReceipt ? Number(v.amount || 0) : 0;
-      const outAmt = !isReceipt ? Number(v.amount || 0) : 0;
+      const amt = Number(v.amount || 0);
+      const isInSide = matchesSafeSide(v.debit_account, v.station_id);
+      const isOutSide = matchesSafeSide(v.credit_account, v.station_id);
+      const inAmt = isInSide ? amt : 0;
+      const outAmt = isOutSide ? amt : 0;
+      const isReceipt = isInSide && !isOutSide;
       running = running + inAmt - outAmt;
 
       const row = {
         ...v,
-        contra: isReceipt ? v.credit_account : v.debit_account,
+        contra: isInSide && isOutSide ? `${v.debit_account} ↔ ${v.credit_account}` : isInSide ? v.credit_account : v.debit_account,
         inAmount: inAmt,
         outAmount: outAmt,
         runningBalance: running,
       };
       s07Rows.push(row);
-      if (isReceipt) s03a1Rows.push(row);
-      else s03a2Rows.push(row);
+      if (isInSide) s03a1Rows.push(row);
+      if (isOutSide) s03a2Rows.push(row);
     });
 
     return { openBal, closingBal: running, s07Rows, s03a1Rows, s03a2Rows };
