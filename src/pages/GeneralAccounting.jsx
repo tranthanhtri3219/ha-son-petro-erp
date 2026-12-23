@@ -354,9 +354,14 @@ export default function GeneralAccounting({ setActiveTab }) {
     // 2. Thêm ngay vào Bảng Tồn Kho Đầu Kỳ
     const qty = Number(createItemForm.opening_qty || 0);
     const price = Number(createItemForm.unit_price || 0);
+    const rawSt = createItemForm.station_id || stations[0]?.station_code || stations[0]?.code || 'HSP-CH22';
+    const pickedSt = stations.find(
+      (st) => String(st.id) === String(rawSt) || String(st.station_code || st.code || '') === String(rawSt)
+    );
     const newItem = {
       id: `inv-${Date.now()}`,
-      station_id: createItemForm.station_id || stations[0]?.code || 'HSP-CH01',
+      station_id: pickedSt?.id || rawSt,
+      station_code: pickedSt?.station_code || pickedSt?.code || rawSt,
       pump_tank: createItemForm.pump_tank || '',
       item_code: rawCode,
       item_name: createItemForm.item_name.trim(),
@@ -4550,10 +4555,19 @@ export default function GeneralAccounting({ setActiveTab }) {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {inventoryList.map((item, idx) => {
-                      const curStation = stations.find((st) => (st.code || st.station_code) === item.station_id);
+                      const curStation = stations.find(
+                        (st) =>
+                          String(st.id) === String(item.station_id || '') ||
+                          String(st.code || st.station_code || '').toUpperCase() ===
+                            String(item.station_code || item.station_id || '').toUpperCase()
+                      );
+                      const resolvedStationCode =
+                        curStation?.station_code || curStation?.code || item.station_code || item.station_id || '';
                       const stationPumps = Array.isArray(curStation?.pumps) ? curStation.pumps : [];
                       const stationTanks = (Array.isArray(tankBaremTables) ? tankBaremTables : []).filter(
-                        (t) => t.station_code === item.station_id
+                        (t) =>
+                          t.station_code === resolvedStationCode ||
+                          (curStation?.id && String(t.station_id) === String(curStation.id))
                       );
 
                       return (
@@ -4561,24 +4575,37 @@ export default function GeneralAccounting({ setActiveTab }) {
                           {/* 1. Trạm Xăng / Kho */}
                           <td className="p-3">
                             <select
-                              value={item.station_id || stations[0]?.code || 'HSP-CH01'}
+                              value={resolvedStationCode || stations[0]?.station_code || stations[0]?.code || 'HSP-CH22'}
                               onChange={(e) => {
                                 const val = e.target.value;
+                                const picked = stations.find(
+                                  (st) => String(st.station_code || st.code || '') === val
+                                );
                                 const updated = inventoryList.map((inv, i) =>
-                                  i === idx ? { ...inv, station_id: val } : inv
+                                  i === idx
+                                    ? {
+                                        ...inv,
+                                        station_id: picked?.id || val,
+                                        station_code: picked?.station_code || picked?.code || val,
+                                      }
+                                    : inv
                                 );
                                 setOpeningBalances((prev) => ({ ...prev, inventory: updated }));
                               }}
                               className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:ring-1 focus:ring-teal-500"
                             >
-                              {stations.map((st) => (
-                                <option key={st.id || st.code} value={st.code || st.station_code}>
-                                  {st.code || st.station_code} - {st.name}
-                                </option>
-                              ))}
-                              {!stations.some((st) => (st.code || st.station_code) === item.station_id) && item.station_id && (
-                                <option value={item.station_id}>{item.station_id}</option>
-                              )}
+                              {stations.map((st) => {
+                                const code = st.station_code || st.code;
+                                return (
+                                  <option key={st.id || code} value={code}>
+                                    {code} - {st.station_name || st.name}
+                                  </option>
+                                );
+                              })}
+                              {!stations.some((st) => (st.station_code || st.code) === resolvedStationCode) &&
+                                resolvedStationCode && (
+                                  <option value={resolvedStationCode}>{resolvedStationCode}</option>
+                                )}
                             </select>
                           </td>
 

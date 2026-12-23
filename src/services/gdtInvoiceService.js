@@ -1507,6 +1507,8 @@ export async function importTctExcelReconcile({
       totalInExcel: parsed.rawRecordCount || cleanPayloadItems.length,
       savedRowCount: cleanPayloadItems.length,
       retailGroupedStats: parsed.retailGroupedStats || null,
+      duplicateAudit: parsed.duplicateAudit || null,
+      skippedConflicts: 0,
       matchedWithOriginalCount,
       matchedWithoutOriginalCount,
       missingOriginalCount: missingOriginalInvoices.length,
@@ -1523,6 +1525,7 @@ export async function importTctExcelReconcile({
   // Gửi RPC theo từng lô 100 dòng để an toàn timeout
   let totalInserted = 0;
   let totalUpdated = 0;
+  let totalSkippedConflicts = 0;
   const allAlerts = [];
   const batchSize = 100;
   for (let i = 0; i < cleanPayloadItems.length; i += batchSize) {
@@ -1530,6 +1533,7 @@ export async function importTctExcelReconcile({
     const rpcRes = await upsertGdtInvoicesBatch(slice);
     totalInserted += Number(rpcRes?.inserted || 0);
     totalUpdated += Number(rpcRes?.updated || 0);
+    totalSkippedConflicts += Number(rpcRes?.skipped_conflicts || 0);
     if (Array.isArray(rpcRes?.alerts)) {
       allAlerts.push(...rpcRes.alerts);
     }
@@ -1543,6 +1547,8 @@ export async function importTctExcelReconcile({
     totalInExcel: parsed.rawRecordCount || cleanPayloadItems.length,
     savedRowCount: cleanPayloadItems.length,
     retailGroupedStats: parsed.retailGroupedStats || null,
+    duplicateAudit: parsed.duplicateAudit || null,
+    skippedConflicts: totalSkippedConflicts,
     matchedWithOriginalCount,
     matchedWithoutOriginalCount,
     missingOriginalCount: missingOriginalInvoices.length,

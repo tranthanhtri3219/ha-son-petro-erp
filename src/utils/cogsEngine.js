@@ -1025,6 +1025,7 @@ export function computeMonthlyCOGSByStation(params = {}) {
     const stCode = String(st.station_code || st.code || '').toUpperCase();
     if (row?.station_id && String(row.station_id) === stId) return true;
     if (row?.station_code && stCode && String(row.station_code).toUpperCase() === stCode) return true;
+    if (row?.station_id && stCode && String(row.station_id).toUpperCase() === stCode) return true;
     return false;
   };
 

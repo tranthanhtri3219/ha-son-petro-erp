@@ -2398,16 +2398,30 @@ export default function LedgersAndTax() {
       if (bookDateRange?.end && d > bookDateRange.end) return false;
       return true;
     };
+    const matchedBookStation = (stations || []).find(
+      (s) =>
+        String(s.station_code || '').toUpperCase() === String(bookStation || '').toUpperCase() ||
+        String(s.id) === String(bookStation || '')
+    );
+    const matchedBookStCode = String(matchedBookStation?.station_code || bookStation || '').toUpperCase();
     const matchBookStation = (row) => {
       if (!bookStation || bookStation === 'ALL') return true;
       const stCode = String(row?.station_code || '').toUpperCase();
       const stId = String(row?.station_id || '');
       if (!stCode && !stId) return true;
-      if (stCode && stCode === String(bookStation).toUpperCase()) return true;
-      const matchedSt = (stations || []).find(
-        (s) => String(s.station_code || '').toUpperCase() === String(bookStation).toUpperCase() || String(s.id) === String(bookStation)
-      );
-      if (matchedSt && stId && String(matchedSt.id) === stId) return true;
+      if (stCode && stCode === matchedBookStCode) return true;
+      if (stId && stId.toUpperCase() === matchedBookStCode) return true;
+      if (matchedBookStation && stId && String(matchedBookStation.id) === stId) return true;
+      return false;
+    };
+    const matchBookOpeningStation = (row) => {
+      if (!bookStation || bookStation === 'ALL') return true;
+      const stCode = String(row?.station_code || '').trim().toUpperCase();
+      const stId = String(row?.station_id || '').trim();
+      if ((!stId || stId.toUpperCase() === 'ALL') && (!stCode || stCode === 'ALL')) return false;
+      if (stCode && stCode === matchedBookStCode) return true;
+      if (stId && stId.toUpperCase() === matchedBookStCode) return true;
+      if (matchedBookStation && stId && String(matchedBookStation.id) === stId) return true;
       return false;
     };
 
@@ -2443,8 +2457,10 @@ export default function LedgersAndTax() {
       }
     };
 
-    // 1. Tồn kho đầu kỳ (openingBalances.inventory)
-    const openInvList = Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : [];
+    // 1. Tồn kho đầu kỳ (openingBalances.inventory) — lọc CHẶT theo trạm đang xem (CH18 không dính tồn đầu CH22)
+    const openInvList = (Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : []).filter((inv) =>
+      matchBookOpeningStation(inv)
+    );
     openInvList.forEach((inv) => {
       const rawCode = String(inv.item_code || inv.fuel_type || inv.code || '').trim();
       if (!rawCode) return;

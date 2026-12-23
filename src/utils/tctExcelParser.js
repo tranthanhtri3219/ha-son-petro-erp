@@ -307,10 +307,15 @@ function detectHeaderRow(matrix = [], direction = 'INBOUND') {
 
 /**
  * Xây dựng khóa tự nhiên chuẩn khớp với UNIQUE (company_id, direction, seller_tax_code, invoice_series, invoice_no)
+ * Chuẩn hóa bỏ tiền tố số mẫu (1..6) trước C/K + 2 số năm để chống trùng giữa Excel (1C26MPT) và GDT/XML (C26MPT).
  */
 export function buildGdtNaturalKey({ seller_tax_code, invoice_series, invoice_no }) {
   const mst = normalizeTaxCode(seller_tax_code);
-  const series = String(invoice_series || '').trim().toUpperCase();
+  const series = String(invoice_series || '')
+    .trim()
+    .replace(/\s+/g, '')
+    .toUpperCase()
+    .replace(/^[1-6](?=[CK]\d{2})/, '');
   const invNo = normalizeInvoiceNo(invoice_no).replace(/^0+(?=\d)/, '');
   return `${mst}|${series}|${invNo}`;
 }
@@ -318,6 +323,144 @@ export function buildGdtNaturalKey({ seller_tax_code, invoice_series, invoice_no
 export function isB2bBuyerTaxCode(mst = '') {
   const clean = normalizeTaxCode(mst).replace(/[^0-9-]/g, '');
   return /^\d{10}(-\d{3})?$/.test(clean);
+}
+
+/**
+ * Quét phát hiện cặp hóa đơn xuất trùng giữa:
+ *  - Hóa đơn khách lấy hóa đơn (B2B / có tên đơn vị) do Cửa hàng trưởng xuất thủ công "không log"
+ *  - Hóa đơn khách lẻ vãng lai do hệ thống trụ bơm EGAS tự động đẩy từ log gác cò lên M-Invoice
+ * Pure utility: chỉ phân tích & trả về thống kê cảnh báo, không tự ý xóa hóa đơn thuế.
+ */
+export function detectAutoIssueDuplicatePairs(records = []) {
+  const valid = (Array.isArray(records) ? records : []).filter(
+    (r) =>
+      r &&
+      r.direction === 'OUTBOUND' &&
+      r.tct_status !== 'CANCELLED' &&
+      r.tct_status !== 'REPLACED' &&
+      Array.isArray(r.items) &&
+      r.items.length > 0
+  );
+
+  const flatRows = [];
+  for (const r of valid) {
+    const isB2b = isB2bBuyerTaxCode(r.buyer_tax_code);
+    for (const it of r.items) {
+      const qty = Number(it?.quantity || 0);
+      if (qty <= 0) continue;
+      const byCode = it?.code ? matchFuelItem(it.code) : null;
+      const byName = it?.name && !GENERIC_EXCEL_ITEM_NAME_RE.test(it.name) ? matchFuelItem(it.name) : null;
+      const fuel = byCode?.is_fuel ? byCode : byName?.is_fuel ? byName : null;
+      if (!fuel?.is_fuel) continue;
+      flatRows.push({
+        invoice_series: r.invoice_series,
+        invoice_no: r.invoice_no,
+        invoice_date: r.invoice_date,
+        tct_status: r.tct_status,
+        buyer_tax_code: r.buyer_tax_code || '',
+        buyer_name: r.buyer_name || '',
+        isB2b,
+        fuel_type: fuel.fuel_type,
+        fuel_name: fuel.fuel_name || it.name,
+        qty,
+        total: Number(it?.pre_tax_amount || r.total_amount || 0),
+      });
+    }
+  }
+
+  const named = flatRows.filter((r) => r.isB2b).sort((a, b) => b.qty - a.qty);
+  const retail = flatRows.filter((r) => !r.isB2b).map((r, i) => ({ ...r, _rid: i }));
+  if (named.length === 0 || retail.length === 0) {
+    return { pairCount: 0, totalDupLiters: 0, totalDupAmount: 0, byFuel: {}, replacementConflicts: 0, samples: [] };
+  }
+
+  const dayDiff = (d1, d2) => Math.round((new Date(d1) - new Date(d2)) / 86400000);
+  const used = new Set();
+  const pairs = [];
+  const unm1 = [];
+
+  for (const n of named) {
+    const cands = retail.filter((c) => !used.has(c._rid) && c.invoice_date === n.invoice_date && c.fuel_type === n.fuel_type);
+    const exact = cands.find(
+      (c) => Math.abs(c.qty - n.qty) <= 0.02 || (n.total >= 200000 && Math.abs(c.total - n.total) <= 500)
+    );
+    if (exact) {
+      used.add(exact._rid);
+      pairs.push({ pass: 'SAME_DAY_1_1', named: n, retails: [exact], dupQty: exact.qty, dupAmt: exact.total });
+    } else {
+      unm1.push(n);
+    }
+  }
+
+  for (const n of unm1) {
+    const isFrac = Math.abs(n.qty - Math.round(n.qty)) > 0.005;
+    const isLargeInt = !isFrac && n.qty >= 200;
+    if ((n.qty >= 15 && isFrac) || isLargeInt) {
+      const cands = retail.filter(
+        (c) =>
+          !used.has(c._rid) &&
+          c.fuel_type === n.fuel_type &&
+          Math.abs(dayDiff(c.invoice_date, n.invoice_date)) <= 1 &&
+          Math.abs(c.qty - n.qty) <= 0.01 &&
+          (isFrac || Math.abs(c.total - n.total) <= 1000)
+      );
+      if (cands.length > 0) {
+        used.add(cands[0]._rid);
+        pairs.push({
+          pass: isFrac ? 'ADJ_DAY_FRAC' : 'ADJ_DAY_LARGE_INT',
+          named: n,
+          retails: [cands[0]],
+          dupQty: cands[0].qty,
+          dupAmt: cands[0].total,
+        });
+      }
+    }
+  }
+
+  // Phát hiện hóa đơn Thay thế (REPLACEMENT) nhưng bản Gốc (ORIGINAL) cùng MST & sản lượng vẫn còn trong file
+  let replacementConflicts = 0;
+  for (const rep of named.filter((r) => r.tct_status === 'REPLACEMENT')) {
+    const orig = named.find(
+      (x) =>
+        x !== rep &&
+        x.tct_status === 'ORIGINAL' &&
+        x.buyer_tax_code === rep.buyer_tax_code &&
+        x.fuel_type === rep.fuel_type &&
+        Math.abs(x.qty - rep.qty) <= 0.02 &&
+        dayDiff(rep.invoice_date, x.invoice_date) >= 0 &&
+        dayDiff(rep.invoice_date, x.invoice_date) <= 2
+    );
+    if (orig) replacementConflicts += 1;
+  }
+
+  const byFuel = {};
+  let totalDupLiters = 0;
+  let totalDupAmount = 0;
+  for (const p of pairs) {
+    const fk = p.named.fuel_type;
+    if (!byFuel[fk]) byFuel[fk] = { fuel_name: p.named.fuel_name, count: 0, liters: 0, amount: 0 };
+    byFuel[fk].count += 1;
+    byFuel[fk].liters = Math.round((byFuel[fk].liters + p.dupQty) * 100) / 100;
+    byFuel[fk].amount = Math.round(byFuel[fk].amount + p.dupAmt);
+    totalDupLiters += p.dupQty;
+    totalDupAmount += p.dupAmt;
+  }
+
+  return {
+    pairCount: pairs.length,
+    totalDupLiters: Math.round(totalDupLiters * 100) / 100,
+    totalDupAmount: Math.round(totalDupAmount),
+    byFuel,
+    replacementConflicts,
+    samples: pairs.slice(0, 10).map((p) => ({
+      date: p.named.invoice_date,
+      b2bRef: `${p.named.invoice_series}/${p.named.invoice_no}`,
+      retailRef: p.retails.map((r) => `${r.invoice_series}/${r.invoice_no}`).join('+'),
+      fuelName: p.named.fuel_name,
+      liters: p.dupQty,
+      amount: Math.round(p.dupAmt),
+    })),
+  };
 }
 
 /**
@@ -764,6 +907,7 @@ export function parseTctExcelBuffer(
     records.push(newRec);
   }
 
+  const duplicateAudit = safeDirection === 'OUTBOUND' ? detectAutoIssueDuplicatePairs(records) : null;
   const shouldGroupRetail = safeDirection === 'OUTBOUND' && Boolean(groupRetailByDay);
   const grouped = shouldGroupRetail ? groupOutboundRetailByDay(records) : null;
 
@@ -774,6 +918,7 @@ export function parseTctExcelBuffer(
     records: grouped ? grouped.records : records,
     rawRecordCount: records.length,
     retailGroupedStats: grouped ? grouped.retailGroupedStats : null,
+    duplicateAudit,
     skippedRows,
   };
 }
@@ -784,6 +929,7 @@ export default {
   mapExcelTctStatus,
   buildGdtNaturalKey,
   isB2bBuyerTaxCode,
+  detectAutoIssueDuplicatePairs,
   groupOutboundRetailByDay,
   parseTctExcelBuffer,
 };

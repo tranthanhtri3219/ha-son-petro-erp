@@ -141,14 +141,112 @@ export default function InventoryPnL({ setActiveTab }) {
     return String(rawDate || '').startsWith(periodMonth);
   };
 
+  const beforeSelectedPeriod = (rawDate) => {
+    if (!periodMonth || periodMonth === 'ALL') return false;
+    const d = String(rawDate || '').slice(0, 10);
+    return Boolean(d) && d < `${periodMonth}-01`;
+  };
+
   // 3b. Sổ Kho Nhập - Xuất - Tồn (1561) theo từng mặt hàng xăng dầu từ Chứng từ thực tế (Nhập bồn + HĐ 1561 + M16/HĐĐT bán ra)
   const fuelLedgerNxt = useMemo(() => {
-    const matchStation = (row) =>
-      stationFilter === 'ALL' ||
-      !row?.station_id ||
-      sameStationId(row.station_id, stationFilter);
+    const selectedStationObj = (stations || []).find((s) => sameStationId(s.id, stationFilter));
+    const selectedStationCode = String(selectedStationObj?.station_code || '').toUpperCase();
+    const matchStation = (row) => {
+      if (stationFilter === 'ALL') return true;
+      if (!row?.station_id && !row?.station_code) return true;
+      if (row?.station_id && sameStationId(row.station_id, stationFilter)) return true;
+      if (selectedStationCode) {
+        if (row?.station_code && String(row.station_code).toUpperCase() === selectedStationCode) return true;
+        if (row?.station_id && String(row.station_id).toUpperCase() === selectedStationCode) return true;
+      }
+      return false;
+    };
 
-    const invOpen = Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : [];
+    const matchOpeningStation = (row) => {
+      if (stationFilter === 'ALL') return true;
+      const rawId = String(row?.station_id || '').trim();
+      const rawCode = String(row?.station_code || '').trim().toUpperCase();
+      if ((!rawId || rawId.toUpperCase() === 'ALL') && (!rawCode || rawCode === 'ALL')) return false;
+      if (rawId && sameStationId(rawId, stationFilter)) return true;
+      if (selectedStationCode && (rawCode === selectedStationCode || rawId.toUpperCase() === selectedStationCode)) {
+        return true;
+      }
+      return false;
+    };
+
+    const invOpen = (Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : []).filter((i) =>
+      matchOpeningStation(i)
+    );
+
+    // Tồn đầu kỳ lũy kế (carry-forward) từ đầu năm đến trước kỳ đang chọn
+    const priorByFuel = {};
+    if (periodMonth && periodMonth !== 'ALL') {
+      const addPrior = (fk, inQ = 0, inV = 0, outQ = 0) => {
+        if (!fk || !STANDARD_FUELS[fk]) return;
+        if (!priorByFuel[fk]) priorByFuel[fk] = { inQty: 0, inVal: 0, outQty: 0 };
+        priorByFuel[fk].inQty += Number(inQ || 0);
+        priorByFuel[fk].inVal += Number(inV || 0);
+        priorByFuel[fk].outQty += Number(outQ || 0);
+      };
+      const priorDeliveries = (Array.isArray(tankDeliveries) ? tankDeliveries : []).filter(
+        (d) => beforeSelectedPeriod(d.delivery_date || d.invoice_date || d.created_at) && matchStation(d)
+      );
+      const priorDelivPiIds = new Set(priorDeliveries.map((d) => d.purchase_invoice_id).filter(Boolean).map(String));
+      const priorDelivInvNos = new Set(priorDeliveries.map((d) => String(d.invoice_no || '').trim()).filter(Boolean));
+      priorDeliveries.forEach((d) => {
+        const fk = normalizeFuelKey(d.item_code || d.fuel_code || d.fuel_type);
+        const q = Number(d.actual_liters ?? d.liters ?? 0);
+        const amt = Number(d.amount ?? d.pre_tax_amount ?? q * Number(d.unit_price || 0));
+        if (q > 0) addPrior(fk, q, amt, 0);
+      });
+      (Array.isArray(purchaseInvoices) ? purchaseInvoices : []).forEach((pi) => {
+        if (!pi) return;
+        const st = String(pi.status || '').toUpperCase();
+        if (st === 'REVERSED' || st === 'VOIDED' || st === 'DRAFT') return;
+        if (!beforeSelectedPeriod(pi.invoice_date || pi.created_at) || !matchStation(pi)) return;
+        const pm = String(pi.posting_mode || '').toUpperCase();
+        if (pm && pm !== 'INVENTORY_STOCK') return;
+        if (pi.id && priorDelivPiIds.has(String(pi.id))) return;
+        if (pi.invoice_no && priorDelivInvNos.has(String(pi.invoice_no).trim())) return;
+        extractFuelMovementsFromInvoice(pi, itemsCatalog).forEach((mv) =>
+          addPrior(normalizeFuelKey(mv.fuel_type), mv.liters, mv.amount, 0)
+        );
+      });
+      const priorShifts = (Array.isArray(shiftLogs) ? shiftLogs : []).filter(
+        (s) => beforeSelectedPeriod(s.date || s.shift_date) && matchStation(s)
+      );
+      if (priorShifts.length > 0) {
+        priorShifts.forEach((sh) => {
+          const readings = Array.isArray(sh.pumpReadings || sh.nozzle_readings || sh.readings)
+            ? sh.pumpReadings || sh.nozzle_readings || sh.readings
+            : [];
+          readings.forEach((pr) => {
+            if (pr.is_internal) return;
+            const fk = normalizeFuelKey(pr.item_code || pr.fuel_type || pr.fuel_code);
+            const q = Math.max(
+              0,
+              Number(
+                pr.sold_liters ??
+                  pr.total_liters ??
+                  pr.volume_liters ??
+                  Number(pr.closing_meter ?? pr.mech_close ?? 0) - Number(pr.opening_meter ?? pr.mech_open ?? 0)
+              )
+            );
+            if (q > 0) addPrior(fk, 0, 0, q);
+          });
+        });
+      } else {
+        (Array.isArray(salesInvoices) ? salesInvoices : []).forEach((si) => {
+          if (!si) return;
+          const st = String(si.status || '').toUpperCase();
+          if (st === 'REVERSED' || st === 'VOIDED' || st === 'DRAFT') return;
+          if (!beforeSelectedPeriod(si.invoice_date || si.created_at) || !matchStation(si)) return;
+          extractFuelMovementsFromInvoice(si, itemsCatalog).forEach((mv) =>
+            addPrior(normalizeFuelKey(mv.fuel_type), 0, 0, mv.liters)
+          );
+        });
+      }
+    }
     const activeDeliveries = (Array.isArray(tankDeliveries) ? tankDeliveries : []).filter(
       (d) => inSelectedPeriod(d.delivery_date || d.invoice_date || d.created_at) && matchStation(d)
     );
@@ -186,8 +284,19 @@ export default function InventoryPnL({ setActiveTab }) {
     const fuelCodes = Object.keys(STANDARD_FUELS);
     const rows = fuelCodes.map((code) => {
       const openRows = invOpen.filter((i) => normalizeFuelKey(i.item_code || i.fuel_code) === code);
-      const openQty = openRows.reduce((s, i) => s + Number(i.opening_qty || 0), 0);
-      const openVal = openRows.reduce((s, i) => s + Number(i.opening_value || 0), 0);
+      const yearOpenQty = openRows.reduce((s, i) => s + Number(i.opening_qty || 0), 0);
+      const yearOpenVal = openRows.reduce((s, i) => s + Number(i.opening_value || 0), 0);
+      const prior = priorByFuel[code] || { inQty: 0, inVal: 0, outQty: 0 };
+      const priorAvailQty = yearOpenQty + prior.inQty;
+      const priorAvailVal = yearOpenVal + prior.inVal;
+      const priorUnitCost = priorAvailQty > 0 && priorAvailVal > 0 ? priorAvailVal / priorAvailQty : 0;
+      const openQty = periodMonth && periodMonth !== 'ALL' ? priorAvailQty - prior.outQty : yearOpenQty;
+      const openVal =
+        periodMonth && periodMonth !== 'ALL'
+          ? priorUnitCost > 0
+            ? Math.round(openQty * priorUnitCost)
+            : yearOpenVal
+          : yearOpenVal;
 
       const delivMatch = activeDeliveries.filter(
         (d) => normalizeFuelKey(d.item_code || d.fuel_code || d.fuel_type) === code
@@ -273,6 +382,7 @@ export default function InventoryPnL({ setActiveTab }) {
     salesInvoices,
     shiftLogs,
     itemsCatalog,
+    stations,
     stationFilter,
     periodMonth,
   ]);

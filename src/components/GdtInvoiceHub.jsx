@@ -915,9 +915,19 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         const groupedNote = res.retailGroupedStats
           ? ` (Gộp ${res.retailGroupedStats.rawRetailCount.toLocaleString('vi-VN')} HĐ bán lẻ → ${res.retailGroupedStats.dailySummaryCount} dòng/ngày + ${res.retailGroupedStats.b2bCount} HĐ B2B chi tiết)`
           : '';
+        const dupAuditNote =
+          res.duplicateAudit?.pairCount > 0
+            ? ` • CẢNH BÁO TRÙNG XUẤT TỰ ĐỘNG: ${res.duplicateAudit.pairCount} cặp B2B ↔ Lẻ (${res.duplicateAudit.totalDupLiters.toLocaleString('vi-VN')} Lít)`
+            : '';
         setBanner({
-          type: res.missingOriginalCount > 0 || res.alertCount > 0 ? 'warn' : 'success',
-          text: `Đối chiếu Bảng kê Excel (${res.totalInExcel.toLocaleString('vi-VN')} tờ${groupedNote}): ${res.matchedWithOriginalCount} tờ đã có đủ XML/PDF gốc • ${res.missingOriginalCount} dòng mới nạp • ${res.alertCount || 0} cảnh báo TCT.`,
+          type:
+            res.missingOriginalCount > 0 ||
+            res.alertCount > 0 ||
+            res.duplicateAudit?.pairCount > 0 ||
+            res.skippedConflicts > 0
+              ? 'warn'
+              : 'success',
+          text: `Đối chiếu Bảng kê Excel (${res.totalInExcel.toLocaleString('vi-VN')} tờ${groupedNote}): ${res.matchedWithOriginalCount} tờ đã có đủ XML/PDF gốc • ${res.missingOriginalCount} dòng mới nạp • ${res.alertCount || 0} cảnh báo TCT${dupAuditNote}.`,
         });
         await loadRows();
       }
@@ -1144,7 +1154,27 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
               Mới phát hiện thiếu file gốc (NCC chưa gửi mail):{' '}
               <strong className="text-rose-700">{excelSummary.missingOriginalCount}</strong> •{' '}
               Cảnh báo hủy/thay thế: <strong className="text-rose-700">{excelSummary.alertCount || 0}</strong>
+              {excelSummary.skippedConflicts > 0 && (
+                <>
+                  {' '}• Chặn trùng bán lẻ (BL ↔ lẻ rời):{' '}
+                  <strong className="text-rose-700">{excelSummary.skippedConflicts}</strong>
+                </>
+              )}
             </div>
+            {excelSummary.duplicateAudit?.pairCount > 0 && (
+              <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900">
+                <strong>
+                  Cảnh báo nghi xuất trùng log EGAS ↔ HĐ B2B không log: {excelSummary.duplicateAudit.pairCount} cặp (
+                  {excelSummary.duplicateAudit.totalDupLiters.toLocaleString('vi-VN')} Lít •{' '}
+                  {Math.round(excelSummary.duplicateAudit.totalDupAmount || 0).toLocaleString('vi-VN')} ₫)
+                </strong>
+                {excelSummary.duplicateAudit.replacementConflicts > 0 && (
+                  <span>
+                    {' '}• {excelSummary.duplicateAudit.replacementConflicts} HĐ Thay thế còn bản Gốc chưa hủy.
+                  </span>
+                )}
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2">
             {excelSummary.missingOriginalCount > 0 && (

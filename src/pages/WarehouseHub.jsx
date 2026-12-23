@@ -75,14 +75,38 @@ export default function WarehouseHub({ setActiveTab }) {
     return String(rawDate || '').startsWith(periodMonth);
   };
 
+  const beforePeriod = (rawDate) => {
+    if (!periodMonth || periodMonth === 'ALL') return false;
+    const d = String(rawDate || '').slice(0, 10);
+    return Boolean(d) && d < `${periodMonth}-01`;
+  };
+
   const matchStation = (row) => {
     if (stationFilter === 'ALL') return true;
     if (!row?.station_id && !row?.station_code) return true;
     if (row?.station_id && sameStationId(row.station_id, stationFilter)) return true;
     const st = stations.find((s) => sameStationId(s.id, stationFilter));
-    if (st && row?.station_code && String(row.station_code).toUpperCase() === String(st.station_code || '').toUpperCase()) {
-      return true;
+    const stCode = String(st?.station_code || '').toUpperCase();
+    if (stCode) {
+      if (row?.station_code && String(row.station_code).toUpperCase() === stCode) return true;
+      if (row?.station_id && String(row.station_id).toUpperCase() === stCode) return true;
     }
+    return false;
+  };
+
+  // Bộ lọc CHẶT cho Tồn kho đầu kỳ: khi xem riêng 1 trạm (VD HSP-CH18), tuyệt đối KHÔNG cộng dồn
+  // dòng tồn đầu kỳ của trạm khác (HSP-CH22) hoặc dòng gán chung toàn công ty (station_id trống / ALL).
+  const matchOpeningStation = (row) => {
+    if (stationFilter === 'ALL') return true;
+    const rawId = String(row?.station_id || '').trim();
+    const rawCode = String(row?.station_code || '').trim().toUpperCase();
+    if ((!rawId || rawId.toUpperCase() === 'ALL') && (!rawCode || rawCode === 'ALL')) {
+      return false;
+    }
+    if (rawId && sameStationId(rawId, stationFilter)) return true;
+    const st = stations.find((s) => sameStationId(s.id, stationFilter));
+    const stCode = String(st?.station_code || st?.code || '').toUpperCase();
+    if (stCode && (rawCode === stCode || rawId.toUpperCase() === stCode)) return true;
     return false;
   };
 
@@ -292,8 +316,120 @@ export default function WarehouseHub({ setActiveTab }) {
     [shiftLogs, periodMonth, stationFilter]
   );
 
+  // 3a. Tồn đầu kỳ lũy kế (carry-forward) từ 01/01 đến trước tháng đang chọn (khi periodMonth !== 'ALL')
+  const carryForwardByFuel = useMemo(() => {
+    const map = {};
+    if (!periodMonth || periodMonth === 'ALL') return map;
+
+    const addDelta = (fk, inQ = 0, inV = 0, outQ = 0) => {
+      if (!fk || !STANDARD_FUELS[fk]) return;
+      if (!map[fk]) map[fk] = { inQty: 0, inVal: 0, outQty: 0 };
+      map[fk].inQty += Number(inQ || 0);
+      map[fk].inVal += Number(inV || 0);
+      map[fk].outQty += Number(outQ || 0);
+    };
+
+    const seenPriorPiIds = new Set();
+    const seenPriorInvNos = new Set();
+    (Array.isArray(purchaseInvoices) ? purchaseInvoices : []).forEach((inv) => {
+      if (!inv) return;
+      const status = String(inv.status || '').toUpperCase();
+      if (status === 'REVERSED' || status === 'VOIDED' || status === 'DRAFT') return;
+      const pm = String(inv.posting_mode || '').toUpperCase();
+      const drAcc =
+        inv.target_account ||
+        inv.debit_account ||
+        (inv.voucher_id ? voucherDebitMap.get(String(inv.voucher_id)) : '') ||
+        (pm === 'INVENTORY_STOCK' ? '1561' : '');
+      const isStock = pm ? pm === 'INVENTORY_STOCK' : /^(156|152|153)/.test(String(drAcc));
+      if (!isStock || !beforePeriod(inv.invoice_date || inv.created_at)) return;
+
+      const subPlusEnv = Math.round(Number(inv.subtotal_amount ?? inv.pre_tax_amount ?? 0) + Number(inv.env_tax_amount || 0));
+      const lineItems = normalizeInvoiceLineItems(inv, {
+        fallbackDesc: inv.description || inv.seller_name || 'Hàng hóa nhập kho',
+        fallbackAmount: subPlusEnv || Number(inv.total_amount || 0),
+        itemsCatalog,
+      });
+
+      const piSplits = allocsByPurchaseId.get(String(inv.id)) || [];
+      if (piSplits.length > 1) {
+        seenPriorPiIds.add(String(inv.id));
+        if (inv.invoice_no) seenPriorInvNos.add(String(inv.invoice_no).trim());
+        piSplits.forEach((sp) => {
+          const spStation = { station_id: sp.station_id, station_code: stationCodeById.get(String(sp.station_id)) || 'CH' };
+          if (!matchStation(spStation)) return;
+          const ratio = Number(sp.ratio_pct || 0) > 0 ? Number(sp.ratio_pct) / 100 : 1 / piSplits.length;
+          lineItems.forEach((it) => {
+            const fk = normalizeFuelKey(it.fuel_type || it.item_code);
+            if (Number(it.raw_qty || 0) > 0) addDelta(fk, Number(it.raw_qty) * ratio, Number(it.amount || 0) * ratio, 0);
+          });
+        });
+        return;
+      }
+
+      if (!matchStation(inv)) return;
+      seenPriorPiIds.add(String(inv.id));
+      if (inv.invoice_no) seenPriorInvNos.add(String(inv.invoice_no).trim());
+      lineItems.forEach((it) => {
+        const fk = normalizeFuelKey(it.fuel_type || it.item_code);
+        if (Number(it.raw_qty || 0) > 0) addDelta(fk, Number(it.raw_qty), Number(it.amount || 0), 0);
+      });
+    });
+
+    (Array.isArray(tankDeliveries) ? tankDeliveries : []).forEach((d) => {
+      if (!d) return;
+      if (d.purchase_invoice_id && seenPriorPiIds.has(String(d.purchase_invoice_id))) return;
+      if (d.invoice_no && seenPriorInvNos.has(String(d.invoice_no).trim())) return;
+      const dDate = (d.delivery_date || d.invoice_date || d.created_at || '').slice(0, 10);
+      if (!beforePeriod(dDate) || !matchStation(d)) return;
+      const fk = normalizeFuelKey(d.item_code || d.fuel_code || d.fuel_type);
+      const liters = Number(d.actual_liters ?? d.liters ?? 0);
+      const amt = Number(d.amount ?? d.pre_tax_amount ?? liters * Number(d.unit_price || 0));
+      if (liters > 0) addDelta(fk, liters, amt, 0);
+    });
+
+    if (nxtMode === 'M16') {
+      (Array.isArray(shiftLogs) ? shiftLogs : []).forEach((sh) => {
+        if (!sh || !beforePeriod(sh.date || sh.shift_date) || !matchStation(sh)) return;
+        const readings = Array.isArray(sh.pumpReadings || sh.nozzle_readings || sh.readings)
+          ? sh.pumpReadings || sh.nozzle_readings || sh.readings
+          : [];
+        readings.forEach((pr) => {
+          if (pr.is_internal) return;
+          const fk = normalizeFuelKey(pr.item_code || pr.fuel_type || pr.fuel_code);
+          const q = Math.max(
+            0,
+            Number(
+              pr.sold_liters ??
+                pr.total_liters ??
+                pr.volume_liters ??
+                Number(pr.closing_meter ?? pr.mech_close ?? 0) - Number(pr.opening_meter ?? pr.mech_open ?? 0)
+            )
+          );
+          if (q > 0) addDelta(fk, 0, 0, q);
+        });
+      });
+    } else {
+      (Array.isArray(salesInvoices) ? salesInvoices : []).forEach((si) => {
+        if (!si) return;
+        const status = String(si.status || '').toUpperCase();
+        if (status === 'REVERSED' || status === 'VOIDED' || status === 'DRAFT') return;
+        if (!beforePeriod(si.invoice_date || si.created_at) || !matchStation(si)) return;
+        const lineItems = normalizeInvoiceLineItems(si, { itemsCatalog });
+        lineItems.forEach((it) => {
+          const fk = normalizeFuelKey(it.fuel_type || it.item_code);
+          if (Number(it.raw_qty || 0) > 0) addDelta(fk, 0, 0, Number(it.raw_qty));
+        });
+      });
+    }
+
+    return map;
+  }, [purchaseInvoices, tankDeliveries, salesInvoices, shiftLogs, voucherDebitMap, itemsCatalog, stationCodeById, periodMonth, stationFilter, allocsByPurchaseId, nxtMode]);
+
   const nxtSummary = useMemo(() => {
-    const invOpen = Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : [];
+    const invOpen = (Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : []).filter((i) =>
+      matchOpeningStation(i)
+    );
     const inboundMoves = [];
     pnkRows.forEach((pnk) => {
       pnk.line_items.forEach((it) => {
@@ -341,8 +477,19 @@ export default function WarehouseHub({ setActiveTab }) {
     const rows = Object.keys(STANDARD_FUELS)
       .map((code) => {
         const openRows = invOpen.filter((i) => normalizeFuelKey(i.item_code || i.fuel_code) === code);
-        const openQty = openRows.reduce((s, i) => s + Number(i.opening_qty || 0), 0);
-        const openVal = openRows.reduce((s, i) => s + Number(i.opening_value || 0), 0);
+        const yearOpenQty = openRows.reduce((s, i) => s + Number(i.opening_qty || 0), 0);
+        const yearOpenVal = openRows.reduce((s, i) => s + Number(i.opening_value || 0), 0);
+        const prior = carryForwardByFuel[code] || { inQty: 0, inVal: 0, outQty: 0 };
+        const priorAvailQty = yearOpenQty + prior.inQty;
+        const priorAvailVal = yearOpenVal + prior.inVal;
+        const priorUnitCost = priorAvailQty > 0 && priorAvailVal > 0 ? priorAvailVal / priorAvailQty : 0;
+        const openQty = periodMonth && periodMonth !== 'ALL' ? priorAvailQty - prior.outQty : yearOpenQty;
+        const openVal =
+          periodMonth && periodMonth !== 'ALL'
+            ? priorUnitCost > 0
+              ? Math.round(openQty * priorUnitCost)
+              : yearOpenVal
+            : yearOpenVal;
 
         const inList = inboundMoves.filter((m) => m.fuel_type === code);
         const inQty = inList.reduce((s, m) => s + m.qty, 0);
@@ -437,14 +584,18 @@ export default function WarehouseHub({ setActiveTab }) {
           : 'Sổ sách Hóa đơn (HĐĐT)';
 
     return { rows, totals, outboundSource, hasM16Data: m16OutboundMoves.length > 0 };
-  }, [openingBalances, pnkRows, pxkRows, activeShiftsInPeriod, nxtMode]);
+  }, [openingBalances, pnkRows, pxkRows, activeShiftsInPeriod, nxtMode, carryForwardByFuel, periodMonth, stationFilter, stations]);
 
   // 4. Thẻ kho chi tiết (S10-DN) cho 1 mặt hàng đang chọn
   const stockCardRows = useMemo(() => {
-    const invOpen = Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : [];
-    const openQty = invOpen
+    const invOpen = (Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : []).filter((i) =>
+      matchOpeningStation(i)
+    );
+    const yearOpenQty = invOpen
       .filter((i) => normalizeFuelKey(i.item_code || i.fuel_code) === selectedFuelCode)
       .reduce((s, i) => s + Number(i.opening_qty || 0), 0);
+    const prior = carryForwardByFuel[selectedFuelCode] || { inQty: 0, outQty: 0 };
+    const openQty = periodMonth && periodMonth !== 'ALL' ? yearOpenQty + prior.inQty - prior.outQty : yearOpenQty;
 
     const events = [];
     pnkRows.forEach((pnk) => {
@@ -500,7 +651,7 @@ export default function WarehouseHub({ setActiveTab }) {
     });
 
     return { openQty: Number(openQty.toFixed(2)), events: withBalance, closingQty: Number(running.toFixed(2)) };
-  }, [openingBalances, pnkRows, pxkRows, selectedFuelCode]);
+  }, [openingBalances, pnkRows, pxkRows, selectedFuelCode, carryForwardByFuel, periodMonth, stationFilter, stations]);
 
   const filteredPnkRows = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
