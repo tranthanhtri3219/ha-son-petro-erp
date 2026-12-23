@@ -946,6 +946,60 @@ const SCENARIO_DEFS = [
       assert.equal(negBlocked.projectedClosing, -785);
     },
   },
+  {
+    id: 'E05',
+    group: 'SUPPLEMENTAL',
+    name: 'Chính sách VAT/KKKNT cấu hình động trong Cài đặt (2026->2027) & nhận diện VAT 8%/10% khi có BVMT > 0',
+    async runLocal() {
+      const {
+        resolveRetailFuelVatPolicy,
+        splitGrossAmountForVat,
+        inferVatRateLabelFromAmounts,
+      } = await importApp('src/utils/tt99ComplianceEngine.js');
+
+      // 1) Khi để trống kkkntEndDate -> sang 2027 vẫn giữ KKKNT (không ép cứng)
+      const cfgContinueKkknt = {
+        kkkntEffectiveDate: '2026-04-01',
+        kkkntEndDate: '',
+        preKkkntVatRate: 8,
+        postKkkntVatRate: 10,
+      };
+      assert.equal(resolveRetailFuelVatPolicy('2026-03-15', cfgContinueKkknt).vatRate, 8);
+      assert.equal(resolveRetailFuelVatPolicy('2026-12-31', cfgContinueKkknt).isKkknt, true);
+      assert.equal(resolveRetailFuelVatPolicy('2027-01-05', cfgContinueKkknt).isKkknt, true);
+
+      // 2) Khi Kế toán đặt kkkntEndDate = 2026-12-31 trong Cài đặt -> từ 2027-01-01 tự tách VAT 8% / 10%
+      const cfgReturnVat8 = { ...cfgContinueKkknt, kkkntEndDate: '2026-12-31', postKkkntVatRate: 8 };
+      assert.equal(resolveRetailFuelVatPolicy('2026-12-31', cfgReturnVat8).isKkknt, true);
+      const p2027 = resolveRetailFuelVatPolicy('2027-01-01', cfgReturnVat8);
+      assert.equal(p2027.isKkknt, false);
+      assert.equal(p2027.vatRate, 8);
+      const split = splitGrossAmountForVat(108000001, p2027);
+      assert.equal(split.preTax + split.vatAmount, 108000001, 'preTax + vatAmount phải khớp đúng gross (0đ lệch)');
+
+      // 3) Khi BVMT quay lại (2.000đ/L) + VAT 10% tính trên tiền hàng chưa BVMT -> KHÔNG nhận nhầm thành 8%
+      const inferred10WithBvmt = inferVatRateLabelFromAmounts({
+        preTaxAmount: 180000000,
+        envTaxAmount: 20000000,
+        vatAmount: 18000000,
+        explicitRate: '',
+      });
+      assert.equal(inferred10WithBvmt, '10%');
+
+      const inferred8WithBvmt = inferVatRateLabelFromAmounts({
+        preTaxAmount: 180000000,
+        envTaxAmount: 20000000,
+        vatAmount: 14400000,
+        explicitRate: '',
+      });
+      assert.equal(inferred8WithBvmt, '8%');
+
+      assert.equal(
+        inferVatRateLabelFromAmounts({ preTaxAmount: 200000000, envTaxAmount: 0, vatAmount: 0, explicitRate: 'KKKNT' }),
+        'KKKNT'
+      );
+    },
+  },
 ];
 
 async function runSuite() {

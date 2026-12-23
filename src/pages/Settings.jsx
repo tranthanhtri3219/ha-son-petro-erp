@@ -3824,9 +3824,135 @@ export default function Settings() {
                         <option value={0}>0% / KKKNT (Không tách 33311)</option>
                       </select>
                     </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Ngày kết thúc KKKNT <span className="font-normal text-slate-400">(Để trống = tiếp tục KKKNT)</span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="date"
+                          value={configForm?.accountingTax?.kkkntEndDate ?? ''}
+                          onChange={(e) => updateConfigField('accountingTax', 'kkkntEndDate', e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-mono text-xs text-slate-900"
+                        />
+                        {configForm?.accountingTax?.kkkntEndDate && (
+                          <button
+                            type="button"
+                            onClick={() => updateConfigField('accountingTax', 'kkkntEndDate', '')}
+                            className="px-2 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-lg text-xs font-bold shrink-0"
+                            title="Xóa ngày kết thúc (tiếp tục áp dụng KKKNT)"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Thuế GTGT sau ngày kết thúc KKKNT
+                      </label>
+                      <select
+                        value={configForm?.accountingTax?.postKkkntVatRate ?? 10}
+                        onChange={(e) => updateConfigField('accountingTax', 'postKkkntVatRate', Number(e.target.value))}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-900"
+                      >
+                        <option value={10}>10% (Tách Có 5111 + Có 33311)</option>
+                        <option value={8}>8% (Tách Có 5111 + Có 33311)</option>
+                        <option value={0}>0% / KKKNT (Không tách 33311)</option>
+                      </select>
+                    </div>
                   </div>
+
+                  {/* Chọn nhanh chính sách VAT chuyển năm (không cứng trong code) */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[11px] font-semibold text-slate-500 mr-1">Chuyển nhanh:</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfigForm((prev) => ({
+                          ...prev,
+                          accountingTax: {
+                            ...prev.accountingTax,
+                            defaultVatRate: 'KKTNT',
+                            kkkntEndDate: '',
+                          },
+                        }));
+                      }}
+                      className={`px-2 py-1 rounded-md text-[11px] font-bold border transition-colors ${
+                        !configForm?.accountingTax?.kkkntEndDate
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      Tiếp tục KKKNT
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfigForm((prev) => ({
+                          ...prev,
+                          accountingTax: {
+                            ...prev.accountingTax,
+                            defaultVatRate: 8,
+                            kkkntEndDate: '2026-12-31',
+                            postKkkntVatRate: 8,
+                          },
+                        }));
+                      }}
+                      className={`px-2 py-1 rounded-md text-[11px] font-bold border transition-colors ${
+                        configForm?.accountingTax?.kkkntEndDate === '2026-12-31' &&
+                        Number(configForm?.accountingTax?.postKkkntVatRate) === 8
+                          ? 'bg-[var(--teal)] text-white border-[var(--teal)]'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      VAT 8% từ 01/01/2027
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfigForm((prev) => ({
+                          ...prev,
+                          accountingTax: {
+                            ...prev.accountingTax,
+                            defaultVatRate: 10,
+                            kkkntEndDate: '2026-12-31',
+                            postKkkntVatRate: 10,
+                          },
+                        }));
+                      }}
+                      className={`px-2 py-1 rounded-md text-[11px] font-bold border transition-colors ${
+                        configForm?.accountingTax?.kkkntEndDate === '2026-12-31' &&
+                        Number(configForm?.accountingTax?.postKkkntVatRate) === 10
+                          ? 'bg-[var(--teal)] text-white border-[var(--teal)]'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      VAT 10% từ 01/01/2027
+                    </button>
+                  </div>
+
                   <p className="text-[11px] text-slate-500 leading-relaxed">
-                    Chốt ca M16 & đối soát EGAS có ngày chứng từ <b>trước {configForm?.accountingTax?.kkkntEffectiveDate || '2026-04-01'}</b> sẽ tự động tách thuế GTGT đầu ra <b>{configForm?.accountingTax?.preKkkntVatRate ?? 10}% (TK 33311)</b>; từ mốc này trở đi tự động áp dụng <b>KKKNT</b> (100% TK 5111). Hóa đơn XML/TCT luôn giữ nguyên số thuế thực trên từng tờ hóa đơn.
+                    Trước <b>{configForm?.accountingTax?.kkkntEffectiveDate || '2026-04-01'}</b>: tách VAT{' '}
+                    <b>{configForm?.accountingTax?.preKkkntVatRate ?? 10}% (TK 33311)</b>.{' '}
+                    {configForm?.accountingTax?.kkkntEndDate ? (
+                      <>
+                        Từ <b>{configForm?.accountingTax?.kkkntEffectiveDate || '2026-04-01'}</b> đến{' '}
+                        <b>{configForm.accountingTax.kkkntEndDate}</b>: <b>KKKNT</b>. Sau ngày{' '}
+                        <b>{configForm.accountingTax.kkkntEndDate}</b>: tự động áp dụng{' '}
+                        <b>
+                          {Number(configForm?.accountingTax?.postKkkntVatRate ?? 10) > 0
+                            ? `VAT ${configForm?.accountingTax?.postKkkntVatRate ?? 10}% (tách 5111 + 33311)`
+                            : 'KKKNT (100% 5111)'}
+                        </b>
+                        .
+                      </>
+                    ) : (
+                      <>
+                        Từ <b>{configForm?.accountingTax?.kkkntEffectiveDate || '2026-04-01'}</b> trở đi đang <b>tiếp tục KKKNT</b> (chưa đặt ngày kết thúc).
+                      </>
+                    )}{' '}
+                    Hóa đơn XML/TCT luôn giữ nguyên số thuế thực trên từng tờ hóa đơn.
                   </p>
                 </div>
 
@@ -4068,8 +4194,9 @@ export default function Settings() {
                           accountingTax: {
                             ...prev.accountingTax,
                             defaultVatRate: 'KKTNT',
-                            envTaxRates: { RON95_III: 0, RON95_V: 0, E10_RON95_III: 0, DO_005S: 0 },
-                            exciseTaxRates: { RON95_III: 0, RON95_V: 0, E10_RON95_III: 0, DO_005S: 0 },
+                            kkkntEndDate: '',
+                            envTaxRates: { RON95_III: 0, RON95_V: 0, E10_RON95_III: 0, DO_005S: 0, DO_0001S: 0 },
+                            exciseTaxRates: { RON95_III: 0, RON95_V: 0, E10_RON95_III: 0, DO_005S: 0, DO_0001S: 0 },
                           },
                         }));
                       }}
@@ -4086,8 +4213,8 @@ export default function Settings() {
                           accountingTax: {
                             ...prev.accountingTax,
                             defaultVatRate: 10,
-                            envTaxRates: { RON95_III: 1900, RON95_V: 1900, E10_RON95_III: 1900, DO_005S: 1000 },
-                            exciseTaxRates: { RON95_III: 7, RON95_V: 7, E10_RON95_III: 7, DO_005S: 0 },
+                            envTaxRates: { RON95_III: 1900, RON95_V: 1900, E10_RON95_III: 1900, DO_005S: 1000, DO_0001S: 1000 },
+                            exciseTaxRates: { RON95_III: 7, RON95_V: 7, E10_RON95_III: 7, DO_005S: 0, DO_0001S: 0 },
                           },
                         }));
                       }}

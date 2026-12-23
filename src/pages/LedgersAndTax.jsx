@@ -31,6 +31,7 @@ import {
   getMonthDateRange,
 } from '../utils/periodBalanceEngine';
 import { getEffectiveChartOfAccounts } from '../utils/tt99CustomAccounts';
+import { inferVatRateLabelFromAmounts } from '../utils/tt99ComplianceEngine';
 import {
   useData,
   TT99_CHART_OF_ACCOUNTS,
@@ -1743,19 +1744,17 @@ export default function LedgersAndTax() {
         if (salesByKey.has(key)) return;
         const vatAmt = Number(inv.total_tax || 0);
         const totalAmt = Number(inv.total_amount || 0);
-        const rawPreTax = Number(inv.total_before_tax || 0) + Number(inv.env_tax_amount || 0);
+        const baseBeforeTax = Number(inv.total_before_tax || 0);
+        const envTaxAmt = Number(inv.env_tax_amount || 0);
+        const rawPreTax = baseBeforeTax + envTaxAmt;
         const preTax = rawPreTax > 0 ? rawPreTax : Math.max(0, totalAmt - vatAmt);
-        const inferredRateNum = preTax > 0 && vatAmt > 0 ? Math.round((vatAmt / preTax) * 100) : 0;
-        const vatRateStr =
-          inferredRateNum === 8
-            ? '8%'
-            : inferredRateNum === 5
-            ? '5%'
-            : inferredRateNum === 10
-            ? '10%'
-            : vatAmt > 0
-            ? '10%'
-            : '0%';
+        const explicitLineRate = Array.isArray(inv.items) && inv.items.length === 1 ? inv.items[0]?.vat_rate : '';
+        const vatRateStr = inferVatRateLabelFromAmounts({
+          vatAmount: vatAmt,
+          preTaxAmount: baseBeforeTax > 0 ? baseBeforeTax : Math.max(0, preTax - envTaxAmt),
+          envTaxAmount: envTaxAmt,
+          explicitRate: explicitLineRate,
+        });
         const hasBuyerTax = Boolean(String(inv.buyer_tax_code || '').trim());
         salesByKey.set(key, {
           id: inv.id,
@@ -2077,10 +2076,18 @@ export default function LedgersAndTax() {
       return { start: `${ym}-01`, end: getLastDayOfMonth(ym), label: `Tháng ${ym.slice(5, 7)}/${ym.slice(0, 4)}` };
     }
     if (bookPeriodType === 'QUARTER') {
-      if (bookQuarter === 'Q1-2026') return { start: '2026-01-01', end: '2026-03-31', label: 'Quý I/2026' };
-      if (bookQuarter === 'Q2-2026') return { start: '2026-04-01', end: '2026-06-30', label: 'Quý II/2026' };
-      if (bookQuarter === 'Q3-2026') return { start: '2026-07-01', end: '2026-09-30', label: 'Quý III/2026' };
-      return { start: '2026-10-01', end: '2026-12-31', label: 'Quý IV/2026' };
+      const m = /^Q([1-4])-(\d{4})$/.exec(String(bookQuarter || '').trim());
+      const qNum = m ? Number(m[1]) : 4;
+      const y = m ? m[2] : '2026';
+      const roman = ['I', 'II', 'III', 'IV'][qNum - 1] || 'IV';
+      const ranges = {
+        1: [`${y}-01-01`, `${y}-03-31`],
+        2: [`${y}-04-01`, `${y}-06-30`],
+        3: [`${y}-07-01`, `${y}-09-30`],
+        4: [`${y}-10-01`, `${y}-12-31`],
+      };
+      const [start, end] = ranges[qNum] || ranges[4];
+      return { start, end, label: `Quý ${roman}/${y}` };
     }
     if (bookPeriodType === 'YEAR') {
       const y = bookYear || '2026';
@@ -3822,7 +3829,7 @@ export default function LedgersAndTax() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-gray-600 mb-1">Tổng tiền (KKKNT)</label>
+              <label className="block font-semibold text-gray-600 mb-1">Tổng tiền thanh toán</label>
               <CurrencyInput
                 required
                 value={outInvForm.total_amount}
@@ -4455,10 +4462,14 @@ export default function LedgersAndTax() {
                   onChange={(e) => setVatQuarter(e.target.value)}
                   className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-brand-500"
                 >
-                  <option value="Q1-2026">Quý 1 / 2026 (T1 - T3)</option>
-                  <option value="Q2-2026">Quý 2 / 2026 (T4 - T6)</option>
-                  <option value="Q3-2026">Quý 3 / 2026 (T7 - T9)</option>
-                  <option value="Q4-2026">Quý 4 / 2026 (T10 - T12)</option>
+                  {[2026, 2027, 2028].map((yr) => (
+                    <React.Fragment key={yr}>
+                      <option value={`Q1-${yr}`}>Quý 1 / {yr} (T1 - T3)</option>
+                      <option value={`Q2-${yr}`}>Quý 2 / {yr} (T4 - T6)</option>
+                      <option value={`Q3-${yr}`}>Quý 3 / {yr} (T7 - T9)</option>
+                      <option value={`Q4-${yr}`}>Quý 4 / {yr} (T10 - T12)</option>
+                    </React.Fragment>
+                  ))}
                 </select>
               )}
 
@@ -5360,10 +5371,14 @@ export default function LedgersAndTax() {
                     onChange={(e) => setBookQuarter(e.target.value)}
                     className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-[var(--radius-md)] text-xs font-bold text-slate-800"
                   >
-                    <option value="Q1-2026">Quý I / 2026 (01/01 - 31/03)</option>
-                    <option value="Q2-2026">Quý II / 2026 (01/04 - 30/06)</option>
-                    <option value="Q3-2026">Quý III / 2026 (01/07 - 30/09)</option>
-                    <option value="Q4-2026">Quý IV / 2026 (01/10 - 31/12)</option>
+                    {[2026, 2027, 2028].map((yr) => (
+                      <React.Fragment key={yr}>
+                        <option value={`Q1-${yr}`}>Quý I / {yr} (01/01 - 31/03)</option>
+                        <option value={`Q2-${yr}`}>Quý II / {yr} (01/04 - 30/06)</option>
+                        <option value={`Q3-${yr}`}>Quý III / {yr} (01/07 - 30/09)</option>
+                        <option value={`Q4-${yr}`}>Quý IV / {yr} (01/10 - 31/12)</option>
+                      </React.Fragment>
+                    ))}
                   </select>
                 )}
 
@@ -5373,6 +5388,8 @@ export default function LedgersAndTax() {
                     onChange={(e) => setBookYear(e.target.value)}
                     className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-[var(--radius-md)] text-xs font-bold text-slate-800"
                   >
+                    <option value="2028">Năm Tài Chính 2028</option>
+                    <option value="2027">Năm Tài Chính 2027</option>
                     <option value="2026">Năm Tài Chính 2026</option>
                     <option value="2025">Năm Tài Chính 2025</option>
                   </select>

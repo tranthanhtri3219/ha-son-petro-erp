@@ -513,46 +513,109 @@ export function analyze131KLRoundingRisk({
 }
 
 /**
- * Xác định chế độ Thuế GTGT áp dụng cho bán lẻ xăng dầu / chốt ca M16 theo ngày chứng từ:
- * - Nếu ngày >= kkkntEffectiveDate (mặc định '2026-04-01'): áp dụng KKKNT (vatRate = 0, không tách TK 33311).
- * - Nếu ngày < kkkntEffectiveDate: áp dụng thuế GTGT trước mốc KKKNT (mặc định 10%, tự tách Doanh thu 5111 + Thuế 33311).
+ * Chuẩn hóa thuế suất GTGT (ưu tiên thuế suất ghi rõ trên dòng/hóa đơn; nếu suy luận từ số tiền
+ * thì chia cho tiền hàng chưa thuế GTGT KHÔNG cộng BVMT để tránh lệch 10% -> 8% khi có thuế BVMT).
+ */
+export function inferVatRateLabelFromAmounts({
+  vatAmount = 0,
+  preTaxAmount = 0,
+  envTaxAmount = 0,
+  explicitRate = '',
+} = {}) {
+  const raw = String(explicitRate ?? '').trim().toUpperCase();
+  if (raw) {
+    if (raw === 'KKKNT' || raw === 'KKTNT' || raw.includes('KKKNT') || raw.includes('KKTNT')) return 'KKKNT';
+    if (raw === 'KCT' || raw.includes('KHÔNG CHỊU') || raw.includes('KHONG CHIU')) return 'KCT';
+    if (raw === '0' || raw === '0%') return '0%';
+    if (raw === '5' || raw === '5%') return '5%';
+    if (raw === '8' || raw === '8%') return '8%';
+    if (raw === '10' || raw === '10%') return '10%';
+  }
+
+  const vat = Number(vatAmount || 0);
+  if (vat <= 0) return 'KKKNT';
+
+  const baseExclBvmt = Number(preTaxAmount || 0);
+  const baseInclBvmt = baseExclBvmt + Number(envTaxAmount || 0);
+  const denom = baseExclBvmt > 0 ? baseExclBvmt : baseInclBvmt;
+  if (denom <= 0) return '10%';
+
+  const pct = (vat / denom) * 100;
+  if (Math.abs(pct - 5) <= 0.6) return '5%';
+  if (Math.abs(pct - 8) <= 0.6) return '8%';
+  if (Math.abs(pct - 10) <= 0.6) return '10%';
+
+  // Trường hợp tổng hợp có cả dòng chịu thuế lẫn không chịu thuế / BVMT gộp: chọn bậc gần nhất
+  const candidates = [
+    { label: '5%', diff: Math.abs(pct - 5) },
+    { label: '8%', diff: Math.abs(pct - 8) },
+    { label: '10%', diff: Math.abs(pct - 10) },
+  ].sort((a, b) => a.diff - b.diff);
+  return candidates[0]?.label || '10%';
+}
+
+function parseConfiguredVatRate(rawValue, fallback = 10) {
+  if (rawValue === '' || rawValue === null || rawValue === undefined) return fallback;
+  const upper = String(rawValue).trim().toUpperCase();
+  if (upper === 'KKKNT' || upper === 'KKTNT' || upper === 'KCT') return 0;
+  const num = Number(upper.replace('%', ''));
+  return Number.isFinite(num) && num >= 0 ? num : fallback;
+}
+
+/**
+ * Xác định chế độ Thuế GTGT áp dụng cho bán lẻ xăng dầu / chốt ca M16 theo ngày chứng từ & Cài đặt:
+ * - Nếu ngày < kkkntEffectiveDate (mặc định '2026-04-01'): áp dụng preKkkntVatRate (tách 5111 + 33311).
+ * - Nếu kkkntEndDate ĐƯỢC THIẾT LẬP (VD '2026-12-31') và ngày > kkkntEndDate: áp dụng postKkkntVatRate (8%/10%/KKKNT).
+ * - Nếu kkkntEndDate ĐỂ TRỐNG (mặc định '') hoặc ngày nằm trong [kkkntEffectiveDate, kkkntEndDate]: áp dụng KKKNT (vatRate = 0).
  */
 export function resolveRetailFuelVatPolicy(docDate = '', accountingTax = {}) {
   const effectiveDate = String(accountingTax?.kkkntEffectiveDate ?? '2026-04-01').trim();
-  const preRateRaw = accountingTax?.preKkkntVatRate;
-  const preRate =
-    preRateRaw === 'KKKNT' || preRateRaw === 'KKTNT' || preRateRaw === 'KCT'
-      ? 0
-      : Number(preRateRaw ?? 10);
+  const endDate = String(accountingTax?.kkkntEndDate ?? '').trim();
+  const preRate = parseConfiguredVatRate(accountingTax?.preKkkntVatRate, 10);
+  const postRate = parseConfiguredVatRate(accountingTax?.postKkkntVatRate, 10);
   const cleanDocDate = String(docDate || '').trim().slice(0, 10);
+  const isValidDate = /^\d{4}-\d{2}-\d{2}$/.test(cleanDocDate);
 
   // Nếu cấu hình bỏ trống ngày hiệu lực KKKNT -> dùng theo defaultVatRate hiện hành
   if (!effectiveDate) {
-    const def = accountingTax?.defaultVatRate;
-    const isDefKkknt = def === 'KKKNT' || def === 'KKTNT' || def === 'KCT' || Number(def) === 0;
+    const defRate = parseConfiguredVatRate(accountingTax?.defaultVatRate, 10);
     return {
-      isKkknt: isDefKkknt,
-      vatRate: isDefKkknt ? 0 : Number(def ?? 10),
+      isKkknt: defRate === 0,
+      vatRate: defRate,
       effectiveDate: '',
-      label: isDefKkknt ? 'KKKNT' : `${Number(def ?? 10)}%`,
+      endDate: '',
+      label: defRate > 0 ? `${defRate}%` : 'KKKNT',
     };
   }
 
-  // Nếu ngày chứng từ < mốc KKKNT -> tách thuế GTGT đầu ra (TK 33311)
-  if (cleanDocDate && /^\d{4}-\d{2}-\d{2}$/.test(cleanDocDate) && cleanDocDate < effectiveDate) {
-    const safeRate = Number.isFinite(preRate) && preRate > 0 ? preRate : 0;
+  // 1) Ngày chứng từ < mốc bắt đầu KKKNT -> áp dụng preKkkntVatRate
+  if (isValidDate && cleanDocDate < effectiveDate) {
     return {
-      isKkknt: safeRate === 0,
-      vatRate: safeRate,
+      isKkknt: preRate === 0,
+      vatRate: preRate,
       effectiveDate,
-      label: safeRate > 0 ? `${safeRate}%` : 'KKKNT',
+      endDate,
+      label: preRate > 0 ? `${preRate}%` : 'KKKNT',
     };
   }
 
+  // 2) Nếu Kế toán đã cấu hình ngày kết thúc KKKNT và ngày chứng từ > kkkntEndDate -> áp dụng postKkkntVatRate
+  if (isValidDate && /^\d{4}-\d{2}-\d{2}$/.test(endDate) && cleanDocDate > endDate) {
+    return {
+      isKkknt: postRate === 0,
+      vatRate: postRate,
+      effectiveDate,
+      endDate,
+      label: postRate > 0 ? `${postRate}%` : 'KKKNT',
+    };
+  }
+
+  // 3) Trong khoảng KKKNT (hoặc chưa đặt ngày kết thúc -> tiếp tục KKKNT)
   return {
     isKkknt: true,
     vatRate: 0,
     effectiveDate,
+    endDate,
     label: 'KKKNT',
   };
 }

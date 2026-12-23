@@ -14,6 +14,7 @@ import {
   GENERIC_ITEM_NAME_RE as GENERIC_EXCEL_ITEM_NAME_RE,
   resolveInvoiceItemDisplayName,
 } from './fuelMatcher.js';
+import { inferVatRateLabelFromAmounts } from './tt99ComplianceEngine.js';
 
 function stripDiacritics(str = '') {
   return String(str || '')
@@ -605,9 +606,12 @@ export function groupOutboundRetailByDay(records = []) {
           quantity: qty,
           unit_price: qty > 0 && preTax > 0 ? Math.round((preTax / qty) * 100) / 100 : 0,
           pre_tax_amount: preTax,
-          vat_rate:
-            agg.vat_rate ||
-            (preTax > 0 && vatAmt > 0 ? `${Math.round((vatAmt / preTax) * 100)}%` : '0%'),
+          vat_rate: inferVatRateLabelFromAmounts({
+            vatAmount: vatAmt,
+            preTaxAmount: preTax,
+            envTaxAmount: 0,
+            explicitRate: agg.vat_rate,
+          }),
           vat_amount: vatAmt,
           tchat: '1',
         };
@@ -625,7 +629,12 @@ export function groupOutboundRetailByDay(records = []) {
               quantity: b.count,
               unit_price: b.count > 0 ? Math.round(totalBeforeTax / b.count) : 0,
               pre_tax_amount: totalBeforeTax,
-              vat_rate: totalBeforeTax > 0 && totalTax > 0 ? `${Math.round((totalTax / totalBeforeTax) * 100)}%` : '0%',
+              vat_rate: inferVatRateLabelFromAmounts({
+                vatAmount: totalTax,
+                preTaxAmount: totalBeforeTax,
+                envTaxAmount: envTax,
+                explicitRate: '',
+              }),
               vat_amount: totalTax,
               tchat: '1',
             },
@@ -830,9 +839,12 @@ export function parseTctExcelBuffer(
             unit_price:
               itemUnitPrice || (itemQty > 0 && totalBeforeTax > 0 ? Math.round((totalBeforeTax / itemQty) * 100) / 100 : 0),
             pre_tax_amount: totalBeforeTax,
-            vat_rate:
-              rawVatRate ||
-              (totalBeforeTax > 0 && totalTax > 0 ? `${Math.round((totalTax / totalBeforeTax) * 100)}%` : '0%'),
+            vat_rate: inferVatRateLabelFromAmounts({
+              vatAmount: totalTax,
+              preTaxAmount: totalBeforeTax,
+              envTaxAmount: envTaxAmount,
+              explicitRate: rawVatRate,
+            }),
             vat_amount: totalTax,
             tchat: '1',
           }

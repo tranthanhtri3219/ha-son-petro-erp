@@ -1858,14 +1858,23 @@ export const buildSafeSystemConfig = ({
       }).rate,
       b2b_posting_mode: cfg.accountingTax?.b2b_posting_mode || cfg.accounting?.b2b_posting_mode || 'MINVOICE_PRIMARY',
       kkkntEffectiveDate: cfg.accountingTax?.kkkntEffectiveDate ?? '2026-04-01',
+      kkkntEndDate: String(cfg.accountingTax?.kkkntEndDate ?? '').trim(),
       preKkkntVatRate: Number(cfg.accountingTax?.preKkkntVatRate ?? 10),
+      postKkkntVatRate:
+        cfg.accountingTax?.postKkkntVatRate === 'KKKNT' || cfg.accountingTax?.postKkkntVatRate === 'KKTNT'
+          ? 0
+          : Number(cfg.accountingTax?.postKkkntVatRate ?? 10),
       envTaxRates: { ...INITIAL_SYSTEM_CONFIG.accountingTax.envTaxRates, ...(cfg.accountingTax?.envTaxRates || {}) },
       exciseTaxRates: { ...INITIAL_SYSTEM_CONFIG.accountingTax.exciseTaxRates, ...(cfg.accountingTax?.exciseTaxRates || {}) },
       egasReconcileConfig: { ...INITIAL_SYSTEM_CONFIG.accountingTax.egasReconcileConfig, ...(cfg.accountingTax?.egasReconcileConfig || {}) },
       roundingAlertConfig: { ...INITIAL_SYSTEM_CONFIG.accountingTax.roundingAlertConfig, ...(cfg.accountingTax?.roundingAlertConfig || {}) },
       shift_rounding_tolerance: Number(cfg.accountingTax?.shift_rounding_tolerance ?? cfg.accounting?.shift_rounding_tolerance ?? 5000),
       monthly_rounding_tolerance: Number(cfg.accountingTax?.monthly_rounding_tolerance ?? cfg.accounting?.monthly_rounding_tolerance ?? 50000),
-      priorYearLossCarryforwardByYear: cfg.accountingTax?.priorYearLossCarryforwardByYear || { '2026': 0 },
+      priorYearLossCarryforwardByYear: {
+        '2026': 0,
+        '2027': 0,
+        ...(cfg.accountingTax?.priorYearLossCarryforwardByYear || {}),
+      },
     },
     fuelLossNormVersions:
       Array.isArray(cfg.fuelLossNormVersions) && cfg.fuelLossNormVersions.length > 0

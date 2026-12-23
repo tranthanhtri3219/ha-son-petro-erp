@@ -998,6 +998,10 @@ export const INITIAL_SYSTEM_CONFIG = {
     costingMethod: 'BQGQ_CUOI_KY', // 'BQGQ_CUOI_KY' | 'BQGQ_TUC_THOI'
     b2b_posting_mode: 'MINVOICE_PRIMARY', // 'MINVOICE_PRIMARY' (HĐĐT bán ra ghi nhận nợ 131) | 'SHIFT_PRIMARY' (chốt ca)
     defaultVatRate: 10, // 10 | 8 | 0 | 'KKTNT' | 'KCT'
+    kkkntEffectiveDate: '2026-04-01', // Ngày bắt đầu kỳ KKKNT xăng dầu
+    kkkntEndDate: '', // Để trống = tiếp tục KKKNT; điền ngày (VD '2026-12-31') khi VAT quay lại
+    preKkkntVatRate: 10, // Thuế suất GTGT bán lẻ trước mốc KKKNT (8 | 10 | 0)
+    postKkkntVatRate: 10, // Thuế suất GTGT bán lẻ sau ngày kết thúc KKKNT (8 | 10 | 0)
     envTaxRates: {
       RON95_III: 1900,
       RON95_V: 1900,
@@ -1025,7 +1029,7 @@ export const INITIAL_SYSTEM_CONFIG = {
     nonCashPaymentThreshold: 5000000, // 5.000.000 VNĐ - Ngưỡng bắt buộc không dùng tiền mặt để khấu trừ GTGT 1331 & tính chi phí được trừ từ 01/07/2025
     shift_rounding_tolerance: 5000, // 5.000 VNĐ - Ngưỡng lệch làm tròn cho phép trên 1 ca M16
     monthly_rounding_tolerance: 50000, // 50.000 VNĐ - Ngưỡng tối đa được phép tất toán làm tròn 131-KL cuối tháng
-    priorYearLossCarryforwardByYear: { '2026': 0 }, // Khai báo chuyển lỗ các năm trước theo năm tài chính
+    priorYearLossCarryforwardByYear: { '2026': 0, '2027': 0 }, // Khai báo chuyển lỗ các năm trước theo năm tài chính
   },
 
   // 8. Ngân hàng & Hạn mức Công nợ 3 tầng (bankingAndCredit)
