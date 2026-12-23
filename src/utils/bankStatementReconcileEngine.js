@@ -344,16 +344,18 @@ const HEADER_SYNONYMS = {
   ],
   refNo: [
     'MA THAM CHIEU', 'SO THAM CHIEU', 'MA GIAO DICH', 'SO GIAO DICH', 'SO GD', 'SO BUT TOAN',
-    'SO CHUNG TU', 'MA BUT TOAN', 'MA DOI CHIEU', 'REF NO', 'REF. NO', 'REFNO', 'REF',
+    'SO CHUNG TU', 'MA BUT TOAN', 'BUT TOAN', 'MA DOI CHIEU', 'REF NO', 'REF. NO', 'REFNO', 'REF',
     'REFERENCE NO', 'REFERENCE NUMBER', 'REFERENCE', 'TRANSACTION ID', 'TRANS ID', 'TR. NO',
-    'DOC NO', 'DOCUMENT NO', 'FT', 'TRACE NO', 'MADOICHIEU', 'MATHAMCHIEU', 'SOGD',
+    'TRX SEQ', 'DOC NO', 'DOCUMENT NO', 'FT', 'TRACE NO', 'MADOICHIEU', 'MATHAMCHIEU', 'SOGD',
   ],
   counterparty: [
+    'DON VI THU HUONG/DON VI CHUYEN', 'DON VI THU HUONG', 'DON VI CHUYEN',
     'DOI TAC / NGUOI NOP - NHAN', 'DOI TAC', 'NGUOI NOP - NHAN', 'NGUOI NOP / NHAN',
     'NGUOI THU HUONG', 'TEN NGUOI THU HUONG', 'BEN THU HUONG', 'NGUOI CHUYEN',
     'TEN NGUOI CHUYEN', 'TEN DOI TAC', 'TEN TAI KHOAN DOI UNG', 'TEN TK DOI UNG',
     'TAI KHOAN DOI UNG', 'NGAN HANG DOI UNG', 'TEN NGUOI GUI', 'TEN NGUOI NHAN',
     'DOI TUONG', 'COUNTERPARTY', 'BENEFICIARY', 'BENEFICIARY NAME', 'REMITTER',
+    'PAYEE', 'NAME OF CREDITOR', 'CREDITOR',
     'SENDER', 'RECEIVER', 'SENDER/RECEIVER', 'ACCOUNT NAME', 'DOITAC', 'NGUOI NHAN', 'NGUOI NOP',
   ],
   description: [
@@ -510,13 +512,17 @@ function detectHeaderLayout(matrix) {
 
 function isSummaryOrFooterRow(rowTextNorm) {
   if (!rowTextNorm) return true;
+  // Loại trừ cụm "TONG CONG TY" (VD: Tổng Công ty Điện lực, Tổng Công ty Dầu...) để không nhầm thành dòng "TONG CONG"
+  const cleaned = rowTextNorm.replace(/TONG CONG TY/g, 'TCT');
   const skipPrefixes = [
-    'TONG CONG', 'TONG PHAT SINH', 'CONG PHAT SINH', 'TOTAL', 'GRAND TOTAL',
-    'SO DU DAU KY', 'SO DU CUOI KY', 'OPENING BALANCE', 'CLOSING BALANCE',
+    'TONG CONG', 'TONG TIEN', 'TONG PHAT SINH', 'CONG PHAT SINH', 'TONG RUT RA', 'TONG GUI VAO',
+    'TOTAL', 'GRAND TOTAL',
+    'SO DU DAU KY', 'SO DU CUOI KY', 'SO DU DAU', 'SO DU CUOI',
+    'OPENING BALANCE', 'CLOSING BALANCE',
     'BEGINNING BALANCE', 'ENDING BALANCE', 'NGUOI LAP', 'KE TOAN TRUONG',
     'GIAM DOC', 'KIEM SOAT VIEN', 'GHI CHU:', 'LUU Y:',
   ];
-  return skipPrefixes.some((p) => rowTextNorm.startsWith(p) || rowTextNorm.includes(` ${p}`));
+  return skipPrefixes.some((p) => cleaned.startsWith(p) || cleaned.includes(` ${p}`));
 }
 
 // ============================================================================
@@ -718,20 +724,32 @@ function detectInternalTransfer(textNorm, targetBankAccount, companyLegal = null
     return { isInternal: true, contraBank: '113' };
   }
 
+  const isExplicitBankToBankFunding =
+    textNorm.includes('TU TK') && (textNorm.includes('VAO SHINHAN') || textNorm.includes('VAO ACB') || textNorm.includes('VAO MB'));
+
   // Loại trừ các giao dịch rõ ràng không phải luân chuyển giữa các TK ngân hàng của công ty
   const isClearlyNotInternal =
-    textNorm.includes('RUT TIEN MAT') ||
-    textNorm.includes('NOP TIEN MAT') ||
-    textNorm.includes('LAI VAY') ||
-    textNorm.includes('THU LAI') ||
-    textNorm.includes('TRA GOC') ||
-    textNorm.includes('NO GOC') ||
-    textNorm.includes('PHI CHUYEN') ||
-    textNorm.includes('PHI DICH VU') ||
-    textNorm.includes('THANH TOAN CHO MID') ||
-    textNorm.includes('HOA DON') ||
-    textNorm.includes('DON HANG') ||
-    textNorm.includes('TIEN HANG');
+    !isExplicitBankToBankFunding && (
+      textNorm.includes('RUT TIEN MAT') ||
+      textNorm.includes('NOP TIEN MAT') ||
+      textNorm.includes('LAI VAY') ||
+      textNorm.includes('THU LAI') ||
+      textNorm.includes('TRA GOC') ||
+      textNorm.includes('NO GOC') ||
+      textNorm.includes('PHI CHUYEN') ||
+      textNorm.includes('PHI DICH VU') ||
+      textNorm.includes('THANH TOAN CHO MID') ||
+      textNorm.includes('HOA DON') ||
+      textNorm.includes('DON HANG') ||
+      textNorm.includes('TIEN HANG') ||
+      textNorm.includes('SOHO PRIME') ||
+      textNorm.includes('OPERATION LOAN') ||
+      textNorm.includes('HDHTKD') ||
+      textNorm.includes('HOP TAC KINH DOANH') ||
+      textNorm.includes('THANH TOAN LUONG') ||
+      textNorm.includes('BHXH') ||
+      (textNorm.includes('MTC:') && textNorm.includes('MST:'))
+    );
   if (isClearlyNotInternal) return { isInternal: false, contraBank: null };
 
   const ownNameTokens = extractDistinctiveTokens(companyLegal?.companyName || companyLegal?.name || 'HA SON PETRO');
@@ -741,12 +759,14 @@ function detectInternalTransfer(textNorm, targetBankAccount, companyLegal = null
   const hasExplicitKeyword =
     textNorm.includes('CHUYEN TIEN NOI BO') ||
     textNorm.includes('CHUYEN KHOAN NOI BO') ||
+    textNorm.includes('CK NOI BO') ||
+    textNorm.includes('LUAN CHUYEN TIEN') ||
     textNorm.includes('DIEU CHUYEN') ||
-    textNorm.includes('CHUYEN VON') ||
     textNorm.includes('NOI BO') ||
     textNorm.includes('GIUA CAC TAI KHOAN') ||
     textNorm.includes('INTERNAL TRANSFER') ||
-    textNorm.includes('OWN ACCOUNT');
+    textNorm.includes('OWN ACCOUNT') ||
+    (textNorm.includes('NOP LAI VAY TU TK') && textNorm.includes('VAO'));
 
   const isCounterpartyOwnCompany =
     Boolean(cpartyNorm) &&
@@ -890,22 +910,34 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
       });
     }
 
-    // 1.3 Cửa hàng trưởng / Trạm nộp tiền mặt vào ngân hàng (1111 -> 1121)
+    // 1.3 Cửa hàng trưởng / Trạm / Quỹ nộp tiền mặt vào ngân hàng (1111 -> 1121)
+    const isChtHoang = combinedNorm.includes('TRINH MINH HOANG');
     const isShiftDeposit =
       descNorm.includes('NOP TIEN MAT') ||
+      descNorm.includes('NOP TM-') ||
       descNorm.includes('NOP TIEN CA') ||
+      descNorm.includes('NOP TIEN CONG TY') ||
+      descNorm === 'NOP TIEN' ||
       descNorm.includes('CA BAN HANG') ||
       descNorm.includes('TIEN MAT CA') ||
+      isChtHoang ||
       /\bCHT\b/.test(combinedNorm) ||
       hintContra.startsWith('1111');
 
     if (isShiftDeposit) {
+      const cashAcc = hintContra.startsWith('1111')
+        ? hintContra
+        : isChtHoang
+          ? '1111-CH22'
+          : '1111-VP';
       return finalize({
         matchType: 'SHIFT_DEPOSIT',
-        matchLabel: 'Nộp tiền mặt quỹ / cửa hàng vào tài khoản NH (TK 1111)',
-        erpRecord: { id: 'cash-deposit-1111', name: 'Nộp tiền mặt vào ngân hàng', code: '1111' },
+        matchLabel: isChtHoang
+          ? 'CHT Trịnh Minh Hoàng nộp tiền mặt bán hàng vào NH (Có 1111-CH22)'
+          : `Nộp tiền mặt quỹ / cửa hàng vào tài khoản NH (Có ${cashAcc})`,
+        erpRecord: { id: `cash-deposit-${cashAcc}`, name: isChtHoang ? 'CHT Trịnh Minh Hoàng nộp tiền' : 'Nộp tiền mặt vào ngân hàng', code: cashAcc },
         suggestedDebit: targetBankAccount,
-        suggestedCredit: hintContra.startsWith('1111') ? hintContra : '1111',
+        suggestedCredit: cashAcc,
         matchScore: 96,
         confidence: 'HIGH',
       });
@@ -1039,6 +1071,45 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
       });
     }
 
+    // 2.2a Shinhan SOHO Prime Operation Loan: tự tách Lãi vay định kỳ (< 50tr -> 6351) vs Trả nợ gốc (>= 50tr -> 3411)
+    if (descNorm.includes('SOHO PRIME') || descNorm.includes('OPERATION LOAN')) {
+      const isLoanPrincipal = outflow >= 50000000;
+      return finalize({
+        matchType: isLoanPrincipal ? 'LOAN_PRINCIPAL_341' : 'LOAN_INTEREST_635',
+        matchLabel: isLoanPrincipal
+          ? 'Trả nợ gốc vay Shinhan SOHO Prime (TK 3411 — kiểm tra khớp khế ước)'
+          : 'Chi phí lãi vay định kỳ Shinhan SOHO Prime (TK 6351)',
+        erpRecord: {
+          id: isLoanPrincipal ? 'loan-prin-shb-3411' : 'loan-int-shb-6351',
+          name: isLoanPrincipal ? 'Trả gốc vay Shinhan Bank' : 'Chi phí lãi vay Shinhan Bank',
+          code: isLoanPrincipal ? '3411' : '6351',
+        },
+        suggestedDebit: isLoanPrincipal ? '3411' : '6351',
+        suggestedCredit: targetBankAccount,
+        matchScore: 95,
+        confidence: 'HIGH',
+      });
+    }
+
+    // 2.2b Chuyển vốn lưu động Hợp tác kinh doanh (BCC / HDHTKD) -> treo Phải thu khác TK 1388
+    if (
+      descNorm.includes('HDHTKD') ||
+      descNorm.includes('HOP TAC KINH DOANH') ||
+      (descNorm.includes('CHUYEN VON') && descNorm.includes('LUU DONG'))
+    ) {
+      return finalize({
+        matchType: 'BCC_ADVANCE_1388',
+        matchLabel: `Chuyển vốn lưu động Hợp tác KD (BCC) — treo Phải thu khác TK 1388 (${cparty || 'Đối tác BCC'})`,
+        erpRecord: { id: 'bcc-advance-1388', name: cparty || 'Đối tác Hợp tác kinh doanh (BCC)', code: '1388' },
+        partnerId: null,
+        partnerName: cparty || '',
+        suggestedDebit: '1388',
+        suggestedCredit: targetBankAccount,
+        matchScore: 96,
+        confidence: 'HIGH',
+      });
+    }
+
     // 2.2 Trả lãi vay ngân hàng (TK 635) — Ưu tiên trước 331 để tránh nhầm "thanh toán HĐ lãi vay" vào NCC
     if (
       descNorm.includes('LAI VAY') ||
@@ -1100,6 +1171,7 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
       descNorm.includes('TRA LUONG') ||
       descNorm.includes('CHI LUONG') ||
       descNorm.includes('TIEN LUONG') ||
+      descNorm.includes('THANH TOAN LUONG') ||
       descNorm.includes('PAYROLL') ||
       descNorm.includes('SALARY') ||
       hintContra === '334'
@@ -1144,6 +1216,7 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
       descNorm.includes('THUE MON BAI') ||
       descNorm.includes('THUE TNCN') ||
       descNorm.includes('NSNN') ||
+      (descNorm.includes('MTC:') && descNorm.includes('MST:')) ||
       combinedNorm.includes('KHO BAC NHA NUOC') ||
       combinedNorm.includes('TONG CUC THUE') ||
       hintContra.startsWith('333')
@@ -1213,10 +1286,14 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
 
     if (
       hintContra === '331' ||
-      descNorm.includes('PETROLIMEX') ||
-      descNorm.includes('PVOIL') ||
-      descNorm.includes('DIEN LUC') ||
+      combinedNorm.includes('PETROLIMEX') ||
+      combinedNorm.includes('PVOIL') ||
+      combinedNorm.includes('NANG LUONG HOANG GIA') ||
+      combinedNorm.includes('DIEN LUC') ||
+      combinedNorm.includes('EVN-HCM') ||
       descNorm.includes('THANH TOAN TIEN HANG') ||
+      descNorm.includes('THANH TOAN TIEN MUA') ||
+      descNorm.includes('THANH TOAN TIEN THUE') ||
       descNorm.includes('THANH TOAN HD') ||
       descNorm.includes('TT HD')
     ) {
@@ -1237,6 +1314,9 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
     if (
       descNorm.includes('RUT TIEN MAT') ||
       descNorm.includes('RUT TIEN TAI QUAY') ||
+      descNorm === 'RUT TIEN' ||
+      cpartyNorm === 'RUT TIEN' ||
+      descNorm.includes('MBCT RUT TIEN') ||
       descNorm.includes('CASH WITHDRAW') ||
       descNorm.includes('ATM WITHDRAW') ||
       hintContra.startsWith('1111')
@@ -1525,6 +1605,17 @@ export function parseBankStatementFile(
       throw new Error('Đã tìm thấy bảng dữ liệu nhưng không có dòng giao dịch nào phát sinh số tiền > 0.');
     }
 
+    // Nếu sao kê xếp ngược mới nhất lên đầu (VD: MB Bank), số dư cuối kỳ là số dư của dòng mới nhất (đầu danh sách)
+    let resolvedClosingBalance = lastBalance;
+    if (parsedItems.length >= 2) {
+      const firstDate = parsedItems[0]?.date || '';
+      const lastDate = parsedItems[parsedItems.length - 1]?.date || '';
+      if (firstDate && lastDate && firstDate > lastDate) {
+        const newestWithBal = parsedItems.find((it) => Number(it.balance || 0) > 0);
+        if (newestWithBal) resolvedClosingBalance = Number(newestWithBal.balance);
+      }
+    }
+
     return {
       success: true,
       sheetName,
@@ -1532,7 +1623,7 @@ export function parseBankStatementFile(
       headerRowIndex: layout.headerIdx + 1,
       detectedColumns: colMap,
       columnHeaders,
-      lastBalance: Math.round(lastBalance),
+      lastBalance: Math.round(resolvedClosingBalance),
       totalRows: parsedItems.length,
       items: parsedItems,
     };
