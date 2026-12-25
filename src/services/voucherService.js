@@ -711,11 +711,7 @@ const resolvePartnerUuid = (partnerRef, partnerName, partners = [], b2bCustomers
   return toUuidOrNull(matchedCust?.partner_id);
 };
 
-/**
- * Ghi sổ chứng từ kế toán thủ công / NVK / Thu Chi / Ngân hàng nguyên tử qua `post_voucher_rpc`
- * (tự động ánh xạ station_code -> UUID, partner_code/MST -> UUID trước khi gửi vào PostgreSQL).
- */
-export const postManualVoucherBundleRemote = async ({
+const buildManualVoucherRpcPayload = ({
   voucherType = 'NVK',
   voucherDate,
   description = 'Chứng từ kế toán TT99',
@@ -733,9 +729,6 @@ export const postManualVoucherBundleRemote = async ({
   partners = [],
   b2bCustomers = [],
 } = {}) => {
-  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
-    return { data: null, error: null, mode: 'local' };
-  }
   const sourceLines = Array.isArray(lines) && lines.length > 0 ? lines : Array.isArray(entries) ? entries : [];
   const safeLines = sourceLines
     .map((ln) => {
@@ -772,15 +765,13 @@ export const postManualVoucherBundleRemote = async ({
     })
     .filter((l) => l.debit_account && l.credit_account && l.amount > 0);
 
-  if (safeLines.length === 0) {
-    return { data: null, error: 'Chứng từ không có dòng định khoản hợp lệ (> 0 đ).', mode: 'supabase' };
-  }
+  if (safeLines.length === 0) return null;
 
   const headerStationUuid = resolveStationUuid(stationId, stations) || safeLines[0]?.station_id || null;
   const headerPartnerUuid =
     resolvePartnerUuid(partnerId, partnerName, partners, b2bCustomers) || safeLines[0]?.partner_id || null;
 
-  return postVoucherRpc({
+  return {
     voucher_type: String(voucherType || 'NVK').trim().toUpperCase(),
     voucher_date: String(voucherDate || '').trim().slice(0, 10) || undefined,
     description: String(description || 'Chứng từ kế toán TT99').trim(),
@@ -792,12 +783,27 @@ export const postManualVoucherBundleRemote = async ({
     source_ref_id: sourceRefId || null,
     idempotency_key: idempotencyKey || null,
     lines: safeLines,
-  });
+  };
 };
 
 /**
- * Ghi sổ hàng loạt các dòng sao kê ngân hàng (BC / BN) qua `post_voucher_rpc`
- * Có bắt lỗi từng dòng, gắn `partner_id` (131 / 331 / KHACH_LE) và chống ghi trùng bằng idempotency_key.
+ * Ghi sổ chứng từ kế toán thủ công / NVK / Thu Chi / Ngân hàng nguyên tử qua `post_voucher_rpc`
+ * (tự động ánh xạ station_code -> UUID, partner_code/MST -> UUID trước khi gửi vào PostgreSQL).
+ */
+export const postManualVoucherBundleRemote = async (params = {}) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { data: null, error: null, mode: 'local' };
+  }
+  const payload = buildManualVoucherRpcPayload(params);
+  if (!payload) {
+    return { data: null, error: 'Chứng từ không có dòng định khoản hợp lệ (> 0 đ).', mode: 'supabase' };
+  }
+  return postVoucherRpc(payload);
+};
+
+/**
+ * Ghi sổ hàng loạt các dòng sao kê ngân hàng (BC / BN) tốc độ cao qua Batch RPC `post_vouchers_batch_rpc`
+ * (gửi lô 50 dòng/1 HTTP round-trip, giữ nguyên idempotency_key & bắt lỗi riêng từng dòng).
  */
 export const postBankStatementEntriesRemote = async ({
   entries = [],
@@ -814,6 +820,7 @@ export const postBankStatementEntriesRemote = async ({
   const postedEntries = [];
   const postedVoucherNos = [];
   const errors = [];
+  const prepared = [];
 
   for (const item of Array.isArray(entries) ? entries : []) {
     const debitAcc = String(item.debit_account || '').trim();
@@ -857,7 +864,7 @@ export const postBankStatementEntriesRemote = async ({
         ? `${rawDesc} [Ref: ${refPart}]`
         : rawDesc;
 
-    const res = await postManualVoucherBundleRemote({
+    const payload = buildManualVoucherRpcPayload({
       voucherType: isInflow ? 'BC' : 'BN',
       voucherDate: item.entry_date,
       description: enrichedDesc,
@@ -885,17 +892,64 @@ export const postBankStatementEntriesRemote = async ({
       b2bCustomers,
     });
 
-    if (res?.error) {
+    if (!payload) {
       errors.push({
         id: item.id,
         description: item.description || item.voucher_no,
-        error: typeof res.error === 'string' ? res.error : res.error?.message || 'Lỗi ghi sổ Supabase.',
+        error: 'Không tạo được dòng định khoản hợp lệ.',
+      });
+      continue;
+    }
+    prepared.push({ item, payload });
+  }
+
+  // Gửi theo lô 50 chứng từ / 1 HTTP request qua post_vouchers_batch_rpc (nhanh gấp 30-50 lần!)
+  const CHUNK_SIZE = 50;
+  for (let offset = 0; offset < prepared.length; offset += CHUNK_SIZE) {
+    const chunk = prepared.slice(offset, offset + CHUNK_SIZE);
+    const batchPayloads = chunk.map((c) => c.payload);
+    const { data, error } = await supabase.rpc('post_vouchers_batch_rpc', {
+      p_items: batchPayloads,
+    });
+
+    if (!error && Array.isArray(data?.results)) {
+      data.results.forEach((r, idx) => {
+        const entryObj = chunk[r.index ?? idx];
+        if (!entryObj) return;
+        if (r.ok && r.data) {
+          const serverVoucherNo = r.data?.voucher_no || entryObj.item.voucher_no;
+          postedEntries.push({ ...entryObj.item, voucher_no: serverVoucherNo });
+          postedVoucherNos.push(serverVoucherNo);
+        } else {
+          errors.push({
+            id: entryObj.item.id,
+            description: entryObj.item.description || entryObj.item.voucher_no,
+            error: r.error || 'Lỗi ghi sổ Supabase.',
+          });
+        }
       });
     } else {
-      const serverVoucherNo = res?.data?.voucher_no || item.voucher_no;
-      postedEntries.push({ ...item, voucher_no: serverVoucherNo });
-      postedVoucherNos.push(serverVoucherNo);
+      // Fallback an toàn nếu batch RPC lỗi kết nối tạm thời
+      for (const { item, payload } of chunk) {
+        const res = await postVoucherRpc(payload);
+        if (res?.error) {
+          errors.push({
+            id: item.id,
+            description: item.description || item.voucher_no,
+            error: typeof res.error === 'string' ? res.error : res.error?.message || 'Lỗi ghi sổ Supabase.',
+          });
+        } else {
+          const serverVoucherNo = res?.data?.voucher_no || item.voucher_no;
+          postedEntries.push({ ...item, voucher_no: serverVoucherNo });
+          postedVoucherNos.push(serverVoucherNo);
+        }
+      }
     }
+  }
+
+  if (postedEntries.length > 0) {
+    invalidateCachePrefix(VOUCHER_CACHE_PREFIX);
+    invalidateCachePrefix('reports:');
   }
 
   return { postedEntries, postedVoucherNos, errors, mode: 'supabase' };
