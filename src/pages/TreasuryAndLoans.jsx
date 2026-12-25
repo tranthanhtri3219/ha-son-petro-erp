@@ -992,6 +992,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
 
     return {
       total: rows.length,
+      unpostedCount: rows.length - dupCount,
       reviewCount,
       highCount,
       internal113Count,
@@ -1014,13 +1015,16 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
 
   const filteredImportedStmtRows = useMemo(() => {
     const rows = Array.isArray(importedStmtRows) ? importedStmtRows : [];
+    const sortUnpostedFirst = (list) =>
+      [...list].sort((a, b) => Number(Boolean(a.isDuplicate)) - Number(Boolean(b.isDuplicate)));
+    if (stmtFilter === 'UNPOSTED') return rows.filter((r) => !r.isDuplicate);
     if (stmtFilter === 'REVIEW') return rows.filter((r) => !r.isDuplicate && !r.isInternalTransfer && r.confidence !== 'HIGH');
     if (stmtFilter === 'INTERNAL') return rows.filter((r) => !r.isDuplicate && r.isInternalTransfer);
     if (stmtFilter === 'HIGH') return rows.filter((r) => !r.isDuplicate && !r.isInternalTransfer && r.confidence === 'HIGH');
-    if (stmtFilter === 'IN') return rows.filter((r) => Number(r.inflow || 0) > 0);
-    if (stmtFilter === 'OUT') return rows.filter((r) => Number(r.outflow || 0) > 0);
+    if (stmtFilter === 'IN') return sortUnpostedFirst(rows.filter((r) => Number(r.inflow || 0) > 0));
+    if (stmtFilter === 'OUT') return sortUnpostedFirst(rows.filter((r) => Number(r.outflow || 0) > 0));
     if (stmtFilter === 'DUP') return rows.filter((r) => r.isDuplicate);
-    return rows;
+    return sortUnpostedFirst(rows);
   }, [importedStmtRows, stmtFilter]);
 
   const runParseStatement = (rawData, fileName, overrides = null, preferredBankAcc = null) => {
@@ -1063,8 +1067,13 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     }
 
     if (res.success && Array.isArray(res.items) && res.items.length > 0) {
-      setImportedStmtRows(res.items);
-      setStmtFilter('ALL');
+      const sortedItems = [...res.items].sort(
+        (a, b) => Number(Boolean(a.isDuplicate)) - Number(Boolean(b.isDuplicate))
+      );
+      const unpostedNum = sortedItems.filter((it) => !it.isDuplicate).length;
+      setImportedStmtRows(sortedItems);
+      // Mặc định chỉ hiển thị các dòng CHƯA HẠCH TOÁN (tự ẩn các dòng trùng đã ghi sổ) để kế toán duyệt ngay!
+      setStmtFilter(unpostedNum > 0 ? 'UNPOSTED' : 'ALL');
       setStmtMeta({
         fileName,
         detectedBankLabel: res.detectedBank?.label || null,
@@ -2205,7 +2214,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="inline-flex flex-wrap items-center gap-1 bg-slate-100/80 p-1 rounded-[var(--radius-md)] text-[11px] font-semibold">
                     {[
-                      { id: 'ALL', label: `Tất cả (${stmtStats.total})` },
+                      { id: 'UNPOSTED', label: `Chưa hạch toán (${stmtStats.unpostedCount})` },
                       { id: 'REVIEW', label: `Cần kiểm tra (${stmtStats.reviewCount})` },
                       ...(stmtStats.internal113Count > 0
                         ? [{ id: 'INTERNAL', label: `Nội bộ 113 (${stmtStats.internal113Count})` }]
@@ -2213,7 +2222,8 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                       { id: 'HIGH', label: `Khớp chuẩn (${stmtStats.highCount})` },
                       { id: 'IN', label: `Thu vào (${stmtStats.inCount})` },
                       { id: 'OUT', label: `Chi ra (${stmtStats.outCount})` },
-                      ...(stmtStats.dupCount > 0 ? [{ id: 'DUP', label: `Đã ghi sổ (${stmtStats.dupCount})` }] : []),
+                      { id: 'ALL', label: `Tất cả (${stmtStats.total})` },
+                      ...(stmtStats.dupCount > 0 ? [{ id: 'DUP', label: `Đã ghi sổ / ẩn (${stmtStats.dupCount})` }] : []),
                     ].map((tab) => (
                       <button
                         key={tab.id}

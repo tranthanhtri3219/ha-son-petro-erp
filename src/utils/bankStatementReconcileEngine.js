@@ -219,7 +219,11 @@ function expandGovAbbreviations(normStr = '') {
     .replace(/\bTRUNG TAM Y TE\b/g, 'TTYT')
     .replace(/\bTRAM Y TE\b/g, 'TYT')
     .replace(/\bPHONG GIAO DICH\b/g, 'PGD')
-    .replace(/\bNGAN HANG CHINH SACH XA HOI\b/g, 'NHCSXH');
+    .replace(/\bNGAN HANG CHINH SACH XA HOI\b/g, 'NHCSXH')
+    .replace(/\bHOP TAC XA\b/g, 'HTX')
+    .replace(/\bNHA BE\b/g, 'NHABE')
+    .replace(/\bPIACOMSB\b/g, 'PIACOM')
+    .replace(/\bTH\s+VTHONG\s+PETROLIMEX\b/g, 'PIACOM TIN HOC VIEN THONG PETROLIMEX');
 }
 
 function extractDistinctiveTokens(orgName) {
@@ -569,21 +573,24 @@ function buildPartnerIndex(partners = [], creditCustomers = []) {
     if (!raw) return;
     const id = raw.partner_id || raw.id || null;
     const name = String(raw.partner_name || raw.full_name || raw.name || raw.company_name || '').trim();
+    const shortName = String(raw.short_name || raw.shortName || '').trim();
     const code = String(raw.partner_code || raw.code || raw.customer_code || '').trim();
     const taxCode = String(raw.tax_code || raw.taxCode || '').replace(/\D/g, '');
     const role = String(raw.partner_type || raw.role_type || defaultRole || 'BOTH').toUpperCase();
     if (!name && !code) return;
     const key = id || `${code.toUpperCase()}_${normalizeBankText(name)}`;
     const existing = map.get(key);
-    const tokens = extractDistinctiveTokens(name);
+    const tokens = extractDistinctiveTokens(`${name} ${shortName}`);
     if (!existing) {
       map.set(key, {
         id,
         name,
+        shortName,
         code,
         taxCode,
         role,
         normName: normalizeBankText(name),
+        normShortName: normalizeBankText(shortName),
         normCode: normalizeBankText(code),
         tokens,
       });
@@ -614,8 +621,21 @@ function scorePartnerMatch(partner, textNorm, digitsOnly) {
   ) {
     return 96;
   }
+  // 2.5 Khớp tên viết tắt (short_name, VD: PIACOM, NGUYEN THI HOA, NH-ACB)
+  if (
+    partner.normShortName &&
+    partner.normShortName.length >= 4 &&
+    new RegExp(`(^|[^A-Z0-9])${partner.normShortName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Z0-9]|$)`).test(expandedText)
+  ) {
+    return 96;
+  }
   // 3. Khớp đầy đủ tên đã chuẩn hóa
   if (expandedPartnerName && expandedPartnerName.length >= 6 && expandedText.includes(expandedPartnerName)) {
+    return 95;
+  }
+  // 3.5 Khớp tên gốc trước dấu ngoặc (VD: "Nguyễn Thị Hoa (Chủ nhà cho thuê văn phòng)" -> "NGUYEN THI HOA")
+  const baseNameNoParens = normalizeBankText(String(partner.name || '').replace(/\(.*?\)/g, ' '));
+  if (baseNameNoParens.length >= 6 && expandedText.includes(baseNameNoParens)) {
     return 95;
   }
   // 4. Khớp từ khóa đặc trưng tên công ty / cơ quan
@@ -982,14 +1002,23 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
     }
 
     // 1.3b Cổ đông (CD-LONG / CD-PHUONG) hoặc Đối tác BCC (BCC-HONGVAN) nộp tiền -> KHÔNG gán 131 KH B2B!
+    // Lưu ý: Cổ đông bắt buộc khớp ĐỦ toàn bộ họ tên (VD: PHAN + THANG + LONG), cấm khớp 1 chữ "THANG" trong "thang 11.2026"!
     const findSpecialPartner = (prefixRe) => {
       for (const p of partnerIndex) {
         if (!prefixRe.test(p.normCode)) continue;
-        // Khớp tên gốc (bỏ phần trong ngoặc như "(Giám đốc - Cổ đông 40%)")
         const cleanBase = normalizeBankText(String(p.name || '').replace(/\(.*?\)/g, ' '));
-        const baseTokens = cleanBase.split(/\s+/).filter((t) => t.length >= 2);
-        const hitAllBase = baseTokens.length >= 2 && baseTokens.every((t) => new RegExp(`(^|[^A-Z0-9])${t}([^A-Z0-9]|$)`).test(combinedNorm));
-        if (hitAllBase || scorePartnerMatch(p, combinedNorm, digitsOnly) >= 85) {
+        const baseTokens = cleanBase.split(/\s+/).filter((t) => t.length >= 2 && !STOP_ORG_WORDS.has(t));
+        const fullNameTokens = cleanBase.split(/\s+/).filter((t) => t.length >= 2);
+        const hitExactCode = p.normCode.length >= 4 && new RegExp(`(^|[^A-Z0-9])${p.normCode}([^A-Z0-9]|$)`).test(combinedNorm);
+        const hitAllFullName = fullNameTokens.length >= 2 && fullNameTokens.every((t) => new RegExp(`(^|[^A-Z0-9])${t}([^A-Z0-9]|$)`).test(combinedNorm));
+        if (prefixRe.source.includes('CD-')) {
+          if (hitExactCode || hitAllFullName) return p;
+        } else if (
+          hitExactCode ||
+          hitAllFullName ||
+          (baseTokens.length >= 2 && baseTokens.every((t) => new RegExp(`(^|[^A-Z0-9])${t}([^A-Z0-9]|$)`).test(combinedNorm))) ||
+          scorePartnerMatch(p, combinedNorm, digitsOnly) >= 85
+        ) {
           return p;
         }
       }
@@ -1348,15 +1377,15 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
     }
 
     // 2.6b Cổ đông (CD-LONG / CD-PHUONG) rút tiền / tạm ứng -> KHÔNG gán 331 NCC!
+    // Bắt buộc khớp ĐỦ toàn bộ họ tên (VD: PHAN + THANG + LONG), tuyệt đối không khớp nhầm chữ "thang" trong "thang 11.2026"!
     const matchedShareholderOut = (() => {
       for (const p of partnerIndex) {
         if (!p.normCode.startsWith('CD-')) continue;
         const cleanBase = normalizeBankText(String(p.name || '').replace(/\(.*?\)/g, ' '));
-        const baseTokens = cleanBase.split(/\s+/).filter((t) => t.length >= 2);
-        if (
-          (baseTokens.length >= 2 && baseTokens.every((t) => new RegExp(`(^|[^A-Z0-9])${t}([^A-Z0-9]|$)`).test(combinedNorm))) ||
-          scorePartnerMatch(p, combinedNorm, digitsOnly) >= 85
-        ) {
+        const fullNameTokens = cleanBase.split(/\s+/).filter((t) => t.length >= 2);
+        const hitExactCode = p.normCode.length >= 4 && new RegExp(`(^|[^A-Z0-9])${p.normCode}([^A-Z0-9]|$)`).test(combinedNorm);
+        const hitAllFullName = fullNameTokens.length >= 2 && fullNameTokens.every((t) => new RegExp(`(^|[^A-Z0-9])${t}([^A-Z0-9]|$)`).test(combinedNorm));
+        if (hitExactCode || hitAllFullName) {
           return p;
         }
       }
@@ -1377,6 +1406,42 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
         matchScore: 94,
         confidence: 'MEDIUM',
         isCashWithdrawReview: true,
+      });
+    }
+
+    // 2.6c Chi phí thuê văn phòng / căn hộ / mặt bằng (TK 6427 — gắn chủ nhà nếu có trong danh mục)
+    const isOfficeRent =
+      descNorm.includes('THUE VAN PHONG') ||
+      descNorm.includes('THUE CAN HO') ||
+      descNorm.includes('THUE C AN HO') ||
+      descNorm.includes('LAM VAN PHONG') ||
+      descNorm.includes('THUE MAT BANG') ||
+      descNorm.includes('TIEN THUE NHA');
+
+    if (isOfficeRent) {
+      let bestLandlord = null;
+      let bestLandlordScore = 0;
+      for (const p of partnerIndex) {
+        if (p.normCode === 'KHACH_LE' || p.normCode.startsWith('CD-') || p.normCode.startsWith('BCC-')) continue;
+        const s = scorePartnerMatch(p, combinedNorm, digitsOnly);
+        if (s > bestLandlordScore) {
+          bestLandlordScore = s;
+          bestLandlord = p;
+        }
+      }
+      const matchedLandlord = bestLandlordScore >= 85 ? bestLandlord : null;
+      return finalize({
+        matchType: 'OFFICE_RENT_6427',
+        matchLabel: matchedLandlord
+          ? `Chi phí thuê văn phòng / mặt bằng: ${matchedLandlord.name} (TK 6427)`
+          : 'Chi phí thuê văn phòng / mặt bằng (TK 6427)',
+        erpRecord: { id: matchedLandlord?.id || 'office-rent-6427', name: matchedLandlord?.name || 'Thuê văn phòng', code: '6427' },
+        partnerId: matchedLandlord?.id || null,
+        partnerName: matchedLandlord?.name || '',
+        suggestedDebit: hintContra || '6427',
+        suggestedCredit: targetBankAccount,
+        matchScore: 95,
+        confidence: 'HIGH',
       });
     }
 
