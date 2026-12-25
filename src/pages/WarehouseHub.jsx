@@ -11,6 +11,7 @@ import {
 } from '../utils/invoiceItemNormalizer';
 import { getTodayVN, formatDateVN } from '../utils/vnDate';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
+import VoucherDetailEditModal from '../components/VoucherDetailEditModal';
 
 const formatVND = (val) => Math.round(Number(val || 0)).toLocaleString('vi-VN');
 const formatLiters = (val) =>
@@ -44,6 +45,7 @@ export default function WarehouseHub({ setActiveTab }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedFuelCode, setSelectedFuelCode] = useState('DO_005S');
   const [previewDoc, setPreviewDoc] = useState(null);
+  const [editVoucherId, setEditVoucherId] = useState(null);
   const [purchaseAllocations, setPurchaseAllocations] = useState([]);
 
   useEffect(() => {
@@ -173,6 +175,7 @@ export default function WarehouseHub({ setActiveTab }) {
             : scaledLines.reduce((s, l) => s + Number(l.raw_qty || 0), 0);
           list.push({
             id: `PI-${inv.id}-SP${spIdx}`,
+            linked_voucher_id: inv.voucher_id || null,
             source: 'HĐ Mua vào 1561 (Xe ghép)',
             voucher_no: `PNK-${String(inv.invoice_no || inv.id).slice(-6)}-${spIdx + 1}`,
             date: (inv.invoice_date || inv.created_at || '').slice(0, 10),
@@ -200,6 +203,7 @@ export default function WarehouseHub({ setActiveTab }) {
 
       list.push({
         id: `PI-${inv.id}`,
+        linked_voucher_id: inv.voucher_id || null,
         source: 'HĐ Mua vào 1561',
         voucher_no: `PNK-${String(inv.invoice_no || inv.id).slice(-6)}`,
         date: (inv.invoice_date || inv.created_at || '').slice(0, 10),
@@ -233,6 +237,7 @@ export default function WarehouseHub({ setActiveTab }) {
 
       list.push({
         id: `TD-${d.id}`,
+        linked_voucher_id: d.voucher_id || null,
         source: 'Nhập xe bồn',
         voucher_no: `PNK-${String(d.invoice_no || d.id).slice(-6)}`,
         date: dDate,
@@ -288,6 +293,7 @@ export default function WarehouseHub({ setActiveTab }) {
 
       list.push({
         id: `SI-${inv.id}`,
+        linked_voucher_id: inv.voucher_id || null,
         source: inv.buyer_tax_code ? 'HĐ Bán ra B2B' : 'HĐ Bán lẻ ngày',
         voucher_no: `PXK-${String(inv.invoice_no || inv.id).slice(-6)}`,
         date: sDate,
@@ -1191,15 +1197,28 @@ export default function WarehouseHub({ setActiveTab }) {
                     <td className="py-3 px-2 text-right tabular-nums font-bold text-slate-800">
                       {formatVND(row.amount)} ₫
                     </td>
-                    <td className="py-3 pl-2 text-right">
-                      <button
-                        type="button"
-                        onClick={() => openPrintPNK(row)}
-                        className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#E8F7F4] text-[#0D9488] hover:bg-teal-100 cursor-pointer"
-                      >
-                        <i className="ph ph-printer mr-1" />
-                        In PNK
-                      </button>
+                    <td className="py-3 pl-2 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        {row.linked_voucher_id && (
+                          <button
+                            type="button"
+                            onClick={() => setEditVoucherId(row.linked_voucher_id)}
+                            title="Xem định khoản, Bỏ ghi & Sửa chứng từ nhập kho kiểu MISA"
+                            className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 cursor-pointer"
+                          >
+                            <i className="ph ph-pencil-simple mr-1" />
+                            Sửa CT
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openPrintPNK(row)}
+                          className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#E8F7F4] text-[#0D9488] hover:bg-teal-100 cursor-pointer"
+                        >
+                          <i className="ph ph-printer mr-1" />
+                          In PNK
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1259,15 +1278,28 @@ export default function WarehouseHub({ setActiveTab }) {
                     <td className="py-3 px-2 text-right tabular-nums font-bold text-slate-800">
                       {formatVND(row.revenue_amount)} ₫
                     </td>
-                    <td className="py-3 pl-2 text-right">
-                      <button
-                        type="button"
-                        onClick={() => openPrintPXK(row)}
-                        className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
-                      >
-                        <i className="ph ph-printer mr-1" />
-                        In PXK
-                      </button>
+                    <td className="py-3 pl-2 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        {row.linked_voucher_id && (
+                          <button
+                            type="button"
+                            onClick={() => setEditVoucherId(row.linked_voucher_id)}
+                            title="Xem định khoản, Bỏ ghi & Sửa chứng từ xuất bán kiểu MISA"
+                            className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 cursor-pointer"
+                          >
+                            <i className="ph ph-pencil-simple mr-1" />
+                            Sửa CT
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openPrintPXK(row)}
+                          className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+                        >
+                          <i className="ph ph-printer mr-1" />
+                          In PXK
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1377,6 +1409,13 @@ export default function WarehouseHub({ setActiveTab }) {
           isOpen={Boolean(previewDoc)}
           voucherData={previewDoc.voucherData}
           onClose={() => setPreviewDoc(null)}
+        />
+      )}
+
+      {editVoucherId && (
+        <VoucherDetailEditModal
+          voucherId={editVoucherId}
+          onClose={() => setEditVoucherId(null)}
         />
       )}
     </div>

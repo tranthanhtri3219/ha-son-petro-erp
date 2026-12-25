@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import { isSupabaseMode } from '../utils/dataMode';
@@ -21,12 +21,13 @@ import {
   getTctStatusMeta,
   isTctStatusBlocked,
 } from '../services/gdtInvoiceService';
-import { reverseVoucherRpc } from '../services/voucherService';
+import { reverseVoucherRpc, unpostAndDeleteVoucherRpc } from '../services/voucherService';
 import { resolveInvoiceItemDisplayName } from '../utils/fuelMatcher';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import GdtOneTouchPostDrawer from './GdtOneTouchPostDrawer';
 import GdtBatchAutoPostModal from './GdtBatchAutoPostModal';
 import GdtBatchPrintModal from './GdtBatchPrintModal';
+import VoucherDetailEditModal from './VoucherDetailEditModal';
 import ExcelImportExportBar from './ExcelImportExportBar';
 
 const fmtVnd = (n) => `${Math.round(Number(n || 0)).toLocaleString('vi-VN')} ₫`;
@@ -55,11 +56,33 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const {
     stations = [],
     gdtInvoices: contextGdtInvoices = [],
+    allJournalEntries = [],
     systemConfig = {},
     selectedAccountingMonth,
     refreshAccountingPeriod,
     refreshStationInfrastructure,
   } = useData();
+
+  const voucherSummaryById = useMemo(() => {
+    const map = new Map();
+    (Array.isArray(allJournalEntries) ? allJournalEntries : []).forEach((je) => {
+      if (!je?.voucher_id) return;
+      const key = String(je.voucher_id);
+      const cur = map.get(key) || {
+        voucher_no: je.voucher_no || '',
+        station_code: je.station_code || '',
+        pairs: [],
+      };
+      if (!cur.voucher_no && je.voucher_no) cur.voucher_no = je.voucher_no;
+      if (!cur.station_code && je.station_code) cur.station_code = je.station_code;
+      const pair = `${je.debit_account}/${je.credit_account}`;
+      if (je.debit_account && je.credit_account && !cur.pairs.includes(pair)) {
+        cur.pairs.push(pair);
+      }
+      map.set(key, cur);
+    });
+    return map;
+  }, [allJournalEntries]);
 
   const activeMonth = selectedAccountingMonth || getCurrentMonthVN();
   const [direction, setDirection] = useState(defaultDirection);
@@ -91,8 +114,9 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState({ type: '', text: '' });
 
-  // Drawer hạch toán 1-chạm & Modal AI Định khoản hàng loạt
+  // Drawer hạch toán 1-chạm, Modal Xem/Sửa/Bỏ ghi MISA & Modal AI Định khoản hàng loạt
   const [postingInvoice, setPostingInvoice] = useState(null);
+  const [editVoucherId, setEditVoucherId] = useState(null);
   const [showBatchAutoPostModal, setShowBatchAutoPostModal] = useState(false);
 
   // Tick chọn nhiều hóa đơn OUTBOUND để ghép / gỡ ghép M16
@@ -736,28 +760,39 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
     }
   };
 
-  const reverseSingleInvoiceSafe = async (row, reasonPrefix = 'Ghi đảo để hạch toán lại HĐ') => {
+  const reverseSingleInvoiceSafe = async (row, reasonPrefix = 'Bỏ ghi để hạch toán lại HĐ') => {
     const reason = `${reasonPrefix} ${row.invoice_series}/${row.invoice_no}`;
-    const idem = `rev-gdt:${row.linked_voucher_id}`;
-    const preferredDate = row.invoice_date || null;
-    let res = await reverseVoucherRpc(row.linked_voucher_id, reason, preferredDate, idem);
-    if (res?.error && String(res.error).includes('PERIOD_LOCKED') && preferredDate) {
-      res = await reverseVoucherRpc(row.linked_voucher_id, reason, null, `${idem}:today`);
+    // Ưu tiên Bỏ ghi & Xóa sạch kiểu MISA khi kỳ ĐANG MỞ (không sinh phiếu đảo NVK)
+    const misaRes = await unpostAndDeleteVoucherRpc(row.linked_voucher_id, reason);
+    if (!misaRes?.error) {
+      return { ...misaRes, unpostMode: 'MISA_UNPOST' };
     }
-    return res;
+    // Nếu kỳ ĐÃ KHÓA SỔ -> tự chuyển sang Ghi đảo chuẩn TT99
+    if (String(misaRes.error).includes('PERIOD_LOCKED')) {
+      const idem = `rev-gdt:${row.linked_voucher_id}`;
+      const preferredDate = row.invoice_date || null;
+      let res = await reverseVoucherRpc(row.linked_voucher_id, reason, preferredDate, idem);
+      if (res?.error && String(res.error).includes('PERIOD_LOCKED') && preferredDate) {
+        res = await reverseVoucherRpc(row.linked_voucher_id, reason, null, `${idem}:today`);
+      }
+      return { ...res, unpostMode: 'TT99_REVERSAL' };
+    }
+    return misaRes;
   };
 
   const handleReverseRow = async (row) => {
     if (!row?.linked_voucher_id) {
       setBanner({
         type: 'error',
-        text: `Hóa đơn ${row?.invoice_series}/${row?.invoice_no} không có mã chứng từ liên kết để ghi đảo.`,
+        text: `Hóa đơn ${row?.invoice_series}/${row?.invoice_no} không có mã chứng từ liên kết để bỏ ghi.`,
       });
       return;
     }
     const ok = window.confirm(
-      `Ghi đảo bút toán của hóa đơn ${row.invoice_series}/${row.invoice_no} (ngày ${row.invoice_date || '—'})?\n\n` +
-        `Hệ thống sẽ lập bút toán đảo NVK theo chuẩn TT99 (ưu tiên cùng ngày hóa đơn nếu kỳ chưa khóa sổ), tự động trừ ngược tồn bồn/công nợ liên quan và đưa hóa đơn về trạng thái "Chưa hạch toán" để bạn hạch toán lại.`
+      `Bỏ ghi & trả hóa đơn ${row.invoice_series}/${row.invoice_no} (ngày ${row.invoice_date || '—'}) về trạng thái "Chưa hạch toán"?\n\n` +
+        `• Kỳ đang mở (chuẩn MISA): Xóa sạch chứng từ đã hạch toán (không sinh dòng đảo NVK) và mở lại hóa đơn về "Chưa hạch toán".\n` +
+        `• Kỳ đã khóa sổ (chuẩn TT99): Lập bút toán đảo NVK.\n` +
+        `(Mẹo: Nếu bạn chỉ muốn sửa TK Nợ/Có, Trạm hoặc Đối tượng mà không xóa, hãy bấm nút "Xem / Sửa CT" bên cạnh!)`
     );
     if (!ok) return;
 
@@ -769,15 +804,22 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         setBanner({ type: 'error', text: res.error });
         return;
       }
-      const revNo = res?.data?.voucher_no || res?.data?.reversed_by || 'NVK';
-      const litersBack = Number(res?.data?.rolled_back_tank_liters || 0);
-      setBanner({
-        type: 'success',
-        text:
-          `Đã ghi đảo chứng từ (${revNo}) cho HĐ ${row.invoice_series}/${row.invoice_no}` +
-          (litersBack > 0 ? ` và hoàn trừ ${litersBack.toLocaleString('vi-VN')} L tồn bồn` : '') +
-          `. Hóa đơn đã mở lại trạng thái "Chưa hạch toán" để bạn hạch toán lại.`,
-      });
+      if (res?.unpostMode === 'MISA_UNPOST') {
+        setBanner({
+          type: 'success',
+          text: `Đã Bỏ ghi & xóa sạch chứng từ (${res?.data?.deleted_voucher_no || 'CT'}) của HĐ ${row.invoice_series}/${row.invoice_no} (không tạo dòng đảo). Hóa đơn đã trở về "Chưa hạch toán".`,
+        });
+      } else {
+        const revNo = res?.data?.voucher_no || res?.data?.reversed_by || 'NVK';
+        const litersBack = Number(res?.data?.rolled_back_tank_liters || 0);
+        setBanner({
+          type: 'success',
+          text:
+            `Kỳ đã khóa — đã ghi đảo chứng từ (${revNo}) cho HĐ ${row.invoice_series}/${row.invoice_no}` +
+            (litersBack > 0 ? ` và hoàn trừ ${litersBack.toLocaleString('vi-VN')} L tồn bồn` : '') +
+            `. Hóa đơn đã mở lại trạng thái "Chưa hạch toán".`,
+        });
+      }
       await loadRows();
       await refreshAccountingPeriod?.({ silent: true });
       await refreshStationInfrastructure?.();
@@ -1739,6 +1781,28 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                         <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-bold ${acct.cls}`}>
                           {acct.label}
                         </span>
+                        {row.accounting_status === 'POSTED' && row.linked_voucher_id && (() => {
+                          const vInfo = voucherSummaryById.get(String(row.linked_voucher_id));
+                          return (
+                            <div className="mt-1 space-y-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditVoucherId(row.linked_voucher_id)}
+                                title="Bấm để xem định khoản chi tiết, Bỏ ghi hoặc Sửa chứng từ kiểu MISA"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200/80 font-mono text-[10px] font-bold cursor-pointer"
+                              >
+                                <i className="ph ph-pencil-simple text-[11px]" />
+                                {vInfo?.voucher_no || 'Xem chứng từ'}
+                                {vInfo?.station_code ? ` • ${vInfo.station_code}` : ''}
+                              </button>
+                              {vInfo?.pairs?.length > 0 && (
+                                <div className="text-[10px] font-mono text-slate-600 truncate max-w-[160px]" title={vInfo.pairs.join(', ')}>
+                                  TK: {vInfo.pairs.slice(0, 2).join(', ')}{vInfo.pairs.length > 2 ? '…' : ''}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                         <div className="text-[10px] text-slate-500 mt-0.5">
                           Nhóm {row.vat_group || 1}
                           {row.is_cit_deductible === false ? ' • Loại trừ B4' : ''}
@@ -1809,15 +1873,26 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                             </>
                           )}
                           {row.accounting_status === 'POSTED' && row.linked_voucher_id && (
-                            <button
-                              type="button"
-                              onClick={() => handleReverseRow(row)}
-                              disabled={reversingId === row.id}
-                              title="Lập bút toán đảo NVK chuẩn TT99 và mở lại hóa đơn về Chưa hạch toán để hạch toán lại"
-                              className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 disabled:opacity-50 cursor-pointer"
-                            >
-                              {reversingId === row.id ? 'Đang đảo...' : 'Ghi đảo'}
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setEditVoucherId(row.linked_voucher_id)}
+                                title="Xem định khoản chi tiết, Bỏ ghi & Sửa TK Nợ/Có, Trạm, Đối tượng kiểu MISA"
+                                className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <i className="ph ph-pencil-simple text-xs" />
+                                Xem / Sửa CT
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleReverseRow(row)}
+                                disabled={reversingId === row.id}
+                                title="Bỏ ghi & trả hóa đơn về Chưa hạch toán (không sinh dòng đảo khi kỳ đang mở)"
+                                className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 disabled:opacity-50 cursor-pointer"
+                              >
+                                {reversingId === row.id ? 'Đang bỏ ghi...' : 'Bỏ ghi'}
+                              </button>
+                            </>
                           )}
                           {row.accounting_status === 'MATCHED_M16' && (
                             <button
@@ -2368,6 +2443,17 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
           loadRows();
         }}
       />
+
+      {/* Modal Xem / Bỏ ghi / Sửa / Xóa chứng từ chuẩn MISA */}
+      {editVoucherId && (
+        <VoucherDetailEditModal
+          voucherId={editVoucherId}
+          onClose={() => setEditVoucherId(null)}
+          onChanged={async () => {
+            await loadRows();
+          }}
+        />
+      )}
 
       {/* Drawer Hạch toán 1-chạm kiểu MISA */}
       {postingInvoice && (

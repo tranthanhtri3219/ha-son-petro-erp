@@ -5,6 +5,7 @@ import { sameStationId } from '../services/stationInfrastructureService';
 import ErpProcessHub from '../components/ErpProcessHub';
 import CurrencyInput from '../components/CurrencyInput';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
+import VoucherDetailEditModal from '../components/VoucherDetailEditModal';
 import PrivateAttachmentPreview from '../components/PrivateAttachmentPreview';
 import Requests from './Requests';
 import { getTodayVN, getCurrentMonthVN } from '../utils/vnDate';
@@ -149,6 +150,7 @@ export default function CashFund({ setActiveTab }) {
   }, [authorizedSafes, authorizedSafeCodes, selectedSafeFilter]);
   const [voucherSearch, setVoucherSearch] = useState('');
   const [previewVoucherData, setPreviewVoucherData] = useState(null);
+  const [editVoucherTarget, setEditVoucherTarget] = useState(null);
   const [actionBanner, setActionBanner] = useState('');
 
   // State Modal lập Phiếu Thu / Chi
@@ -1267,7 +1269,7 @@ export default function CashFund({ setActiveTab }) {
                       <th className="p-3.5">Diễn giải</th>
                       <th className="p-3.5">Định khoản</th>
                       <th className="p-3.5 text-right">Số tiền (VNĐ)</th>
-                      <th className="p-3.5 text-center">In A4</th>
+                      <th className="p-3.5 text-center">Thao tác</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1284,9 +1286,14 @@ export default function CashFund({ setActiveTab }) {
                           <tr key={`${v.voucher_no}_${v.id}`} className="hover:bg-slate-50/70">
                             <td className="p-3.5 font-mono text-slate-600 whitespace-nowrap">{v.voucher_date}</td>
                             <td className="p-3.5 font-mono font-bold text-slate-900 whitespace-nowrap">
-                              <span className={isReceipt ? 'text-emerald-700' : 'text-rose-700'}>
+                              <button
+                                type="button"
+                                onClick={() => setEditVoucherTarget({ id: v.voucher_id || null, no: v.voucher_no })}
+                                title="Bấm để Xem / Bỏ ghi / Sửa chứng từ kiểu MISA"
+                                className={`hover:underline cursor-pointer ${isReceipt ? 'text-emerald-700' : 'text-rose-700'}`}
+                              >
                                 {v.voucher_no}
-                              </span>
+                              </button>
                             </td>
                             <td className="p-3.5 whitespace-nowrap">
                               {v.is_auto ? (
@@ -1314,15 +1321,25 @@ export default function CashFund({ setActiveTab }) {
                             >
                               {isReceipt ? '+' : '-'}{formatVND(v.amount)}
                             </td>
-                            <td className="p-3.5 text-center">
-                              <button
-                                type="button"
-                                onClick={() => setPreviewVoucherData(v)}
-                                className="px-2.5 py-1 rounded-lg bg-slate-50 hover:bg-[#E8F7F4] text-slate-700 hover:text-[#0D9488] font-semibold text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer"
-                                title="Xem & In mẫu A4 pháp lý"
-                              >
-                                <i className="ph ph-printer" /> In A4
-                              </button>
+                            <td className="p-3.5 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditVoucherTarget({ id: v.voucher_id || null, no: v.voucher_no })}
+                                  className="px-2 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200/70 font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                  title="Xem, Bỏ ghi & Sửa chứng từ chuẩn MISA"
+                                >
+                                  <i className="ph ph-pencil-simple" /> Sửa
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewVoucherData(v)}
+                                  className="px-2 py-1 rounded-lg bg-slate-50 hover:bg-[#E8F7F4] text-slate-700 hover:text-[#0D9488] font-semibold text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                  title="Xem & In mẫu A4 pháp lý"
+                                >
+                                  <i className="ph ph-printer" /> In A4
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1851,6 +1868,15 @@ export default function CashFund({ setActiveTab }) {
         onClose={() => setPreviewVoucherData(null)}
         voucherData={previewVoucherData}
       />
+
+      {/* MODAL XEM / BỎ GHI / SỬA CHỨNG TỪ CHUẨN MISA */}
+      {editVoucherTarget && (
+        <VoucherDetailEditModal
+          voucherId={editVoucherTarget.id}
+          voucherNo={editVoucherTarget.no}
+          onClose={() => setEditVoucherTarget(null)}
+        />
+      )}
     </>
   );
 }

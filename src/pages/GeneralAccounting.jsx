@@ -4,6 +4,7 @@ import { useData, TT99_CHART_OF_ACCOUNTS } from '../contexts/DataContext';
 import DocStatusBadge from '../components/DocStatusBadge';
 import DocumentUnlockModal from '../components/DocumentUnlockModal';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
+import VoucherDetailEditModal from '../components/VoucherDetailEditModal';
 import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import AccountingHealthCheckWidget from '../components/AccountingHealthCheckWidget';
 import CurrencyInput, { parseCurrencyString } from '../components/CurrencyInput';
@@ -151,6 +152,7 @@ export default function GeneralAccounting({ setActiveTab }) {
   const [mainTab, setMainTab] = useState('PROCESS'); // 'PROCESS' | 'JOURNALS_AND_EQUITY' | 'OPENING_BALANCES' | 'PERIOD_CLOSING'
   const [openingSubTab, setOpeningSubTab] = useState('ACCOUNTS'); // 'ACCOUNTS' | 'INVENTORY' | 'PARTNERS'
   const [previewVoucherNo, setPreviewVoucherNo] = useState(null);
+  const [editVoucherTarget, setEditVoucherTarget] = useState(null);
 
   // Phân hệ Quyết toán Trạm BCC (NOTE 4) — UUID-safe
   const [bccStationId, setBccStationId] = useState(() => {
@@ -2230,12 +2232,12 @@ export default function GeneralAccounting({ setActiveTab }) {
                   key={`rev-v-${e.voucher_id}-${e.id}`}
                   type="button"
                   disabled={opsPostingId === e.voucher_id}
-                  onClick={() => handleReverseDbVoucher(e.voucher_id, e.voucher_no)}
-                  className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer"
-                  title="Ghi đảo chứng từ (tự động mở lại UNPOSTED cho HĐĐT/chứng từ gốc)"
+                  onClick={() => setEditVoucherTarget({ id: e.voucher_id, no: e.voucher_no })}
+                  className="px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
+                  title="Xem, Bỏ ghi & Sửa hoặc Xóa chứng từ chuẩn MISA"
                 >
-                  <i className="ph ph-arrow-u-up-left mr-1" />
-                  Ghi đảo {e.voucher_no}
+                  <i className="ph ph-pencil-simple mr-1" />
+                  Bỏ ghi / Sửa {e.voucher_no}
                 </button>
               ))}
           </div>
@@ -2769,14 +2771,14 @@ export default function GeneralAccounting({ setActiveTab }) {
                                   >
                                     Xem / In ↗
                                   </button>
-                                  {['ACCOUNTANT', 'DIRECTOR'].includes(userProfile?.role_code) && (
+                                  {['ACCOUNTANT', 'DIRECTOR'].includes(userProfile?.role_code) && (je.voucher_id || je.voucher_no) && (
                                     <button
                                       type="button"
-                                      onClick={() => handleOpenArticle27Modal(je)}
-                                      className="px-1.5 py-0.5 text-amber-700 hover:bg-amber-50 rounded text-[11px] font-bold"
-                                      title="Rollback / Điều chỉnh theo Điều 27"
+                                      onClick={() => setEditVoucherTarget({ id: je.voucher_id || null, no: je.voucher_no })}
+                                      className="px-2 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded text-[11px] font-bold cursor-pointer"
+                                      title="Bỏ ghi, Sửa TK Nợ/Có hoặc Xóa chứng từ chuẩn MISA"
                                     >
-                                      Rollback Đ.27
+                                      Bỏ ghi / Sửa
                                     </button>
                                   )}
                                 </div>
@@ -2800,11 +2802,15 @@ export default function GeneralAccounting({ setActiveTab }) {
                                     <>
                                       <button
                                         type="button"
-                                        onClick={() => handleOpenEditManualModal(je)}
-                                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold"
-                                        title="Chỉnh sửa bút toán thủ công"
+                                        onClick={() =>
+                                          (je.voucher_id || je.voucher_no) && isSupabaseMode()
+                                            ? setEditVoucherTarget({ id: je.voucher_id || null, no: je.voucher_no })
+                                            : handleOpenEditManualModal(je)
+                                        }
+                                        className="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold cursor-pointer"
+                                        title="Bỏ ghi, Sửa hoặc Xóa chứng từ chuẩn MISA"
                                       >
-                                        Sửa
+                                        Bỏ ghi / Sửa
                                       </button>
                                       <button
                                         type="button"
@@ -5903,6 +5909,15 @@ export default function GeneralAccounting({ setActiveTab }) {
         onClose={() => setPreviewVoucherNo(null)}
         voucherNo={previewVoucherNo}
       />
+
+      {/* Modal Xem / Bỏ ghi / Sửa / Xóa chứng từ chuẩn MISA */}
+      {editVoucherTarget && (
+        <VoucherDetailEditModal
+          voucherId={editVoucherTarget.id}
+          voucherNo={editVoucherTarget.no}
+          onClose={() => setEditVoucherTarget(null)}
+        />
+      )}
 
       {/* Modal Mở khóa sửa chứng từ */}
       <DocumentUnlockModal

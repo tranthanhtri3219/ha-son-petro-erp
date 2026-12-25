@@ -11,6 +11,7 @@ import { getTodayVN, toVNDateString } from '../utils/vnDate';
 import CurrencyInput from '../components/CurrencyInput';
 import ErpProcessHub from '../components/ErpProcessHub';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
+import VoucherDetailEditModal from '../components/VoucherDetailEditModal';
 import Requests from './Requests';
 import {
   parseBankStatementFile,
@@ -95,6 +96,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
   const [bankVoucherFilter, setBankVoucherFilter] = useState('ALL');
   const [bankVoucherSearch, setBankVoucherSearch] = useState('');
   const [previewVoucherData, setPreviewVoucherData] = useState(null);
+  const [editVoucherTarget, setEditVoucherTarget] = useState(null);
   const [bankModal, setBankModal] = useState(null);
   const [bankModalError, setBankModalError] = useState('');
   const [isSavingBankVoucher, setIsSavingBankVoucher] = useState(false);
@@ -563,6 +565,16 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     return list;
   }, [partners, creditCustomers]);
 
+  const partnerNameById = useMemo(() => {
+    const m = new Map();
+    (Array.isArray(partners) ? partners : []).forEach((p) => {
+      if (p?.id) {
+        m.set(String(p.id), p.partner_name || p.full_name || p.name || p.company_name || p.partner_code || '');
+      }
+    });
+    return m;
+  }, [partners]);
+
   // Danh sách chứng từ Tiền gửi (1121) hợp nhất từ voucherVault & allJournalEntries
   const bankVouchersList = useMemo(() => {
     const vaultMap = new Map();
@@ -584,14 +596,21 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
         je.source_module !== 'Tiền gửi Ngân hàng (1121)' &&
         je.source_module !== 'Chuyển tiền nội bộ (1111/1121)';
 
+      const resolvedPartner =
+        (je.partner_id && partnerNameById.get(String(je.partner_id))) ||
+        (fromVault?.partner_name && fromVault.partner_name !== 'Giao dịch ngân hàng' ? fromVault.partner_name : '') ||
+        je.partner_name ||
+        '—';
+
       seenNos.add(key);
       rows.push({
         id: fromVault?.id || je.id,
+        voucher_id: je.voucher_id || fromVault?.voucher_id || null,
         voucher_no: fromVault?.voucher_no || je.voucher_no || je.id,
         voucher_type: vType,
         voucher_date: fromVault?.voucher_date || je.entry_date || getTodayVN(),
         station_id: fromVault?.station_id || je.station_code || 'VP',
-        partner_name: fromVault?.partner_name || je.partner_name || 'Giao dịch ngân hàng',
+        partner_name: resolvedPartner,
         partner_tax_code: fromVault?.partner_tax_code || '',
         reason: fromVault?.reason || je.description || '',
         debit_account: je.debit_account,
@@ -607,6 +626,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       if (!seenNos.has(k)) {
         rows.push({
           ...v,
+          voucher_id: v.voucher_id || null,
           voucher_date: v.voucher_date || getTodayVN(),
           is_auto: Boolean(v.source_ref_id && v.source_ref_id !== 'MANUAL_BANK' && v.source_ref_id !== 'INTERNAL_TRANSFER'),
           source_module: 'Kho chứng từ',
@@ -615,7 +635,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     });
 
     return rows.sort((a, b) => String(b.voucher_date || '').localeCompare(String(a.voucher_date || '')));
-  }, [voucherVault, allJournalEntries]);
+  }, [voucherVault, allJournalEntries, partnerNameById]);
 
   const filteredBankVouchers = useMemo(() => {
     const q = bankVoucherSearch.trim().toLowerCase();
@@ -1756,7 +1776,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                     <th className="p-3.5">Diễn giải</th>
                     <th className="p-3.5">Định khoản</th>
                     <th className="p-3.5 text-right">Số tiền (VNĐ)</th>
-                    <th className="p-3.5 text-center">In A4</th>
+                    <th className="p-3.5 text-center">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1773,7 +1793,14 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                         <tr key={`${v.voucher_no}_${v.id}`} className="hover:bg-slate-50/70">
                           <td className="p-3.5 font-mono text-slate-600 whitespace-nowrap">{v.voucher_date}</td>
                           <td className="p-3.5 font-mono font-bold whitespace-nowrap">
-                            <span className={isIn ? 'text-emerald-700' : 'text-rose-700'}>{v.voucher_no}</span>
+                            <button
+                              type="button"
+                              onClick={() => setEditVoucherTarget({ id: v.voucher_id || null, no: v.voucher_no })}
+                              title="Bấm để Xem / Bỏ ghi / Sửa chứng từ kiểu MISA"
+                              className={`hover:underline cursor-pointer ${isIn ? 'text-emerald-700' : 'text-rose-700'}`}
+                            >
+                              {v.voucher_no}
+                            </button>
                           </td>
                           <td className="p-3.5 whitespace-nowrap">
                             {v.is_auto ? (
@@ -1797,14 +1824,24 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                           <td className={`p-3.5 text-right tabular-nums font-mono font-bold whitespace-nowrap ${isIn ? 'text-emerald-700' : 'text-rose-700'}`}>
                             {isIn ? '+' : '-'}{formatVND(v.amount)}
                           </td>
-                          <td className="p-3.5 text-center">
-                            <button
-                              type="button"
-                              onClick={() => setPreviewVoucherData(v)}
-                              className="px-2.5 py-1 rounded-lg bg-slate-50 hover:bg-[#E8F7F4] text-slate-700 hover:text-[#0D9488] font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <i className="ph ph-printer" /> In A4
-                            </button>
+                          <td className="p-3.5 text-center whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditVoucherTarget({ id: v.voucher_id || null, no: v.voucher_no })}
+                                title="Xem, Bỏ ghi & Sửa chứng từ kiểu MISA"
+                                className="px-2 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200/70 font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <i className="ph ph-pencil-simple" /> Sửa
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPreviewVoucherData(v)}
+                                className="px-2 py-1 rounded-lg bg-slate-50 hover:bg-[#E8F7F4] text-slate-700 hover:text-[#0D9488] font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <i className="ph ph-printer" /> In A4
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2709,9 +2746,14 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
 
                           {/* Số chứng từ */}
                           <td className="py-2.5 px-3 whitespace-nowrap">
-                            <span className="font-mono font-semibold text-[11px] text-slate-800 bg-slate-100 px-2 py-0.5 rounded border border-slate-200/60">
+                            <button
+                              type="button"
+                              onClick={() => row.voucher_no && row.voucher_no !== '-' && setEditVoucherTarget({ id: null, no: row.voucher_no })}
+                              title="Bấm để Xem / Bỏ ghi / Sửa chứng từ kiểu MISA"
+                              className="font-mono font-semibold text-[11px] text-teal-800 hover:text-teal-950 bg-teal-50/70 hover:bg-teal-100 px-2 py-0.5 rounded border border-teal-200/70 cursor-pointer"
+                            >
                               {row.voucher_no || '-'}
-                            </span>
+                            </button>
                           </td>
 
                           {/* Nguồn phát sinh */}
@@ -3592,7 +3634,16 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                     tk3411Entries.map((je, idx) => (
                       <tr key={je.id || idx} className="hover:bg-slate-50/70 transition-colors">
                         <td className="py-2.5 px-3 font-mono text-slate-600">{je.entry_date}</td>
-                        <td className="py-2.5 px-3 font-bold text-teal-700 font-mono">{je.voucher_no}</td>
+                        <td className="py-2.5 px-3 font-bold font-mono">
+                          <button
+                            type="button"
+                            onClick={() => setEditVoucherTarget({ id: je.voucher_id || null, no: je.voucher_no })}
+                            title="Bấm để Xem / Bỏ ghi / Sửa chứng từ kiểu MISA"
+                            className="text-teal-700 hover:underline cursor-pointer"
+                          >
+                            {je.voucher_no}
+                          </button>
+                        </td>
                         <td className="py-2.5 px-3 text-slate-500">{je.station_code || 'VP'}</td>
                         <td className="py-2.5 px-3 font-medium text-slate-800">{je.description}</td>
                         <td className="py-2.5 px-3 text-center font-bold font-mono text-slate-900">{je.debit_account}</td>
@@ -3600,7 +3651,9 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                         <td className="py-2.5 px-3 text-right font-bold text-slate-900 tabular-nums">
                           {formatVND(je.amount)} ₫
                         </td>
-                        <td className="py-2.5 px-3 text-slate-600 font-medium">{je.partner_name || je.partner_id || '—'}</td>
+                        <td className="py-2.5 px-3 text-slate-700 font-medium">
+                          {(je.partner_id && partnerNameById.get(String(je.partner_id))) || je.partner_name || '—'}
+                        </td>
                       </tr>
                     ))
                   )}
@@ -4240,6 +4293,14 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
             </div>
           </div>
         </div>
+      )}
+      {/* MODAL XEM / BỎ GHI / SỬA CHỨNG TỪ CHUẨN MISA */}
+      {editVoucherTarget && (
+        <VoucherDetailEditModal
+          voucherId={editVoucherTarget.id}
+          voucherNo={editVoucherTarget.no}
+          onClose={() => setEditVoucherTarget(null)}
+        />
       )}
     </div>
   );

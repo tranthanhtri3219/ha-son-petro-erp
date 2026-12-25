@@ -211,6 +211,7 @@ export const fetchJournalEntriesByPeriod = async ({
   periodTo = null,
   stationId = 'ALL',
   accountCode = null,
+  includeDraft = false,
   page = 1,
   pageSize = 200,
   stationsById = [],
@@ -233,6 +234,7 @@ export const fetchJournalEntriesByPeriod = async ({
       .range(from, to);
 
     if (companyId) query = query.eq('company_id', companyId);
+    if (!includeDraft) query = query.eq('doc_status', 'POSTED');
     if (periodFrom) query = query.gte('entry_date', periodFrom);
     if (periodTo) query = query.lte('entry_date', periodTo);
     if (stationId && stationId !== 'ALL') query = query.eq('station_id', stationId);
@@ -478,6 +480,119 @@ export const reverseVoucherRpc = async (
     invalidateCachePrefix('gdt_invoices:');
   }
   return { data, error: error ? error.message : null, mode: 'supabase' };
+};
+
+/**
+ * Xem chi tiết chứng từ + toàn bộ dòng định khoản + liên kết HĐĐT / kỳ khóa sổ (Migration 033).
+ */
+export const getVoucherDetailRpc = async (voucherId) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { data: null, error: 'Chế độ cục bộ chưa hỗ trợ RPC chi tiết chứng từ.', mode: 'local' };
+  }
+  const { data, error } = await supabase.rpc('get_voucher_detail_rpc', {
+    p_voucher_id: voucherId,
+  });
+  return { data, error: error ? error.message : null, mode: 'supabase' };
+};
+
+/**
+ * Bỏ ghi chứng từ theo chuẩn MISA (POSTED -> DRAFT) khi kỳ kế toán ĐANG MỞ (Migration 033).
+ * Kỳ đã khóa sổ sẽ bị DB chặn và yêu cầu dùng Ghi đảo TT99.
+ */
+export const unpostVoucherRpc = async (
+  voucherId,
+  reason = 'Bỏ ghi chứng từ để chỉnh sửa (MISA)'
+) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { data: { voucher_id: voucherId, status: 'DRAFT' }, error: null, mode: 'local' };
+  }
+  const { data, error } = await supabase.rpc('unpost_voucher_rpc', {
+    p_voucher_id: voucherId,
+    p_reason: reason,
+  });
+  if (!error) {
+    invalidateCachePrefix(VOUCHER_CACHE_PREFIX);
+    invalidateCachePrefix('reports:');
+    invalidateCachePrefix('gdt_invoices:');
+  }
+  return { data, error: error ? error.message : null, mode: 'supabase' };
+};
+
+/**
+ * Sửa thông tin chứng từ & các dòng định khoản khi chứng từ đang ở trạng thái DRAFT (Migration 033).
+ */
+export const updateDraftVoucherRpc = async (voucherId, payload = {}) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { data: { voucher_id: voucherId, status: 'DRAFT' }, error: null, mode: 'local' };
+  }
+  const { data, error } = await supabase.rpc('update_draft_voucher_rpc', {
+    p_voucher_id: voucherId,
+    p_voucher_date: payload.voucher_date || null,
+    p_description: payload.description ?? null,
+    p_partner_id: payload.partner_id || null,
+    p_clear_partner: Boolean(payload.clear_partner),
+    p_station_id: payload.station_id || null,
+    p_clear_station: Boolean(payload.clear_station),
+    p_lines: Array.isArray(payload.lines) && payload.lines.length > 0 ? payload.lines : null,
+  });
+  if (!error) {
+    invalidateCachePrefix(VOUCHER_CACHE_PREFIX);
+    invalidateCachePrefix('reports:');
+    invalidateCachePrefix('gdt_invoices:');
+  }
+  return { data, error: error ? error.message : null, mode: 'supabase' };
+};
+
+/**
+ * Ghi sổ lại chứng từ đang ở trạng thái DRAFT -> POSTED (Migration 033).
+ */
+export const repostDraftVoucherRpc = async (voucherId) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { data: { voucher_id: voucherId, status: 'POSTED' }, error: null, mode: 'local' };
+  }
+  const { data, error } = await supabase.rpc('repost_draft_voucher_rpc', {
+    p_voucher_id: voucherId,
+  });
+  if (!error) {
+    invalidateCachePrefix(VOUCHER_CACHE_PREFIX);
+    invalidateCachePrefix('reports:');
+    invalidateCachePrefix('gdt_invoices:');
+  }
+  return { data, error: error ? error.message : null, mode: 'supabase' };
+};
+
+/**
+ * Xóa chứng từ đang ở trạng thái DRAFT (tự trả hóa đơn GDT & chứng từ nguồn về UNPOSTED) (Migration 033).
+ */
+export const deleteDraftVoucherRpc = async (
+  voucherId,
+  reason = 'Xóa chứng từ chưa ghi sổ (MISA)'
+) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase) {
+    return { data: { deleted_voucher_id: voucherId }, error: null, mode: 'local' };
+  }
+  const { data, error } = await supabase.rpc('delete_draft_voucher_rpc', {
+    p_voucher_id: voucherId,
+    p_reason: reason,
+  });
+  if (!error) {
+    invalidateCachePrefix(VOUCHER_CACHE_PREFIX);
+    invalidateCachePrefix('reports:');
+    invalidateCachePrefix('gdt_invoices:');
+  }
+  return { data, error: error ? error.message : null, mode: 'supabase' };
+};
+
+/**
+ * Tiện ích 1 chạm cho HĐĐT / chứng từ kỳ mở: Bỏ ghi -> Xóa nháp (trả nguồn về UNPOSTED sạch sẽ, không sinh phiếu NVK đảo).
+ */
+export const unpostAndDeleteVoucherRpc = async (
+  voucherId,
+  reason = 'Bỏ ghi & trả chứng từ về trạng thái chưa hạch toán (MISA)'
+) => {
+  const unpostRes = await unpostVoucherRpc(voucherId, reason);
+  if (unpostRes.error) return unpostRes;
+  return deleteDraftVoucherRpc(voucherId, reason);
 };
 
 /**
