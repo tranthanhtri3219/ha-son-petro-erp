@@ -297,6 +297,119 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     });
   }, [bankLoans, searchQuery, selectedBankFilter, selectedStatusFilter, dueTermFilter]);
 
+  // 2.5 SỔ DÒNG TIỀN REAL-TIME TỪ SỔ CÁI (allJournalEntries + openingBalances) — KHÔNG BỊ TREO SỐ DƯ ĐẦU KỲ
+  const liveCashflowLedger = useMemo(() => {
+    const accountsArr = Array.isArray(openingBalances?.accounts) ? openingBalances.accounts : [];
+    const safeEntries = (Array.isArray(allJournalEntries) ? allJournalEntries : []).filter(
+      (je) => je && je.status !== 'CANCELLED' && je.is_cancelled !== true
+    );
+
+    if (accountsArr.length === 0 && safeEntries.length === 0 && unifiedCashflow) {
+      return unifiedCashflow;
+    }
+
+    let open111 = 0;
+    let open112 = 0;
+    let open131Pos = 0;
+    accountsArr.forEach((a) => {
+      const code = String(a?.account_code || a?.accountCode || '').trim().toUpperCase();
+      const net = Number(a?.opening_debit ?? a?.debitOpening ?? 0) - Number(a?.opening_credit ?? a?.creditOpening ?? 0);
+      if (code.startsWith('111')) open111 += net;
+      else if (code.startsWith('112')) open112 += net;
+      else if (code === '131-POS' || code === '131.POS') open131Pos += net;
+    });
+
+    const sortedEntries = [...safeEntries].sort((a, b) => {
+      const d = String(a?.entry_date || a?.date || '').localeCompare(String(b?.entry_date || b?.date || ''));
+      if (d !== 0) return d;
+      const v = String(a?.voucher_no || '').localeCompare(String(b?.voucher_no || ''));
+      if (v !== 0) return v;
+      return String(a?.id || '').localeCompare(String(b?.id || ''));
+    });
+
+    let running111 = open111;
+    let running112 = open112;
+    let running131Pos = open131Pos;
+    const chronoTxs = [];
+
+    const classifySource = (je, dr, cr) => {
+      const src = String(je?.source_module || '').toUpperCase();
+      const vNo = String(je?.voucher_no || '').toUpperCase();
+      if (dr.startsWith('341') || cr.startsWith('341') || dr.startsWith('635') || cr.startsWith('515')) {
+        return { source_module: 'BANK_LOAN', source_label: 'Vay & Tài chính NH' };
+      }
+      if (dr.startsWith('131') || cr.startsWith('131')) {
+        return { source_module: 'CREDIT_B2B', source_label: 'Thu nợ B2B / Khách hàng' };
+      }
+      if (src.includes('M16') || vNo.includes('M16') || cr.startsWith('511')) {
+        return { source_module: 'SHIFT_M16', source_label: 'Bán hàng M16' };
+      }
+      return { source_module: 'EXPENSE_OP', source_label: je?.source_module || 'Thu chi vận hành' };
+    };
+
+    sortedEntries.forEach((je, idx) => {
+      const dr = String(je?.debit_account || '').trim();
+      const cr = String(je?.credit_account || '').trim();
+      const amt = Number(je?.amount || 0);
+      if (!amt) return;
+
+      const drUp = dr.toUpperCase();
+      const crUp = cr.toUpperCase();
+      if (drUp === '131-POS' || drUp === '131.POS') running131Pos += amt;
+      if (crUp === '131-POS' || crUp === '131.POS') running131Pos -= amt;
+
+      const meta = classifySource(je, dr, cr);
+      const baseRow = {
+        date: je?.entry_date || je?.date || '',
+        voucher_no: je?.voucher_no || '-',
+        description: je?.description || je?.reason || '',
+        station_code: je?.station_code || 'VP',
+        ...meta,
+      };
+
+      if (dr.startsWith('111') || dr.startsWith('112')) {
+        if (dr.startsWith('111')) running111 += amt;
+        else running112 += amt;
+        chronoTxs.push({
+          ...baseRow,
+          id: `${je?.id || idx}-in`,
+          account_code: dr,
+          contra_account: cr,
+          inflow: amt,
+          outflow: 0,
+          running111,
+          running112,
+          runningTotal: running111 + running112,
+        });
+      }
+
+      if (cr.startsWith('111') || cr.startsWith('112')) {
+        if (cr.startsWith('111')) running111 -= amt;
+        else running112 -= amt;
+        chronoTxs.push({
+          ...baseRow,
+          id: `${je?.id || idx}-out`,
+          account_code: cr,
+          contra_account: dr,
+          inflow: 0,
+          outflow: amt,
+          running111,
+          running112,
+          runningTotal: running111 + running112,
+        });
+      }
+    });
+
+    return {
+      balance111: running111,
+      balance112: running112,
+      balance131Pos: running131Pos,
+      opening111: open111,
+      opening112: open112,
+      transactions: chronoTxs.reverse(),
+    };
+  }, [openingBalances, allJournalEntries, unifiedCashflow]);
+
   // 3. TÍNH TOÁN DỰ BÁO DÒNG TIỀN 14 NGÀY TỚI (CASHFLOW FORECAST - DEFENSIVE)
   const cashflowForecast = useMemo(() => {
     const safeJournalEntries = Array.isArray(allJournalEntries) ? allJournalEntries : [];
@@ -304,8 +417,8 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     const safeShiftLogs = Array.isArray(shiftLogs) ? shiftLogs : [];
     const safeBankLoans = Array.isArray(bankLoans) ? bankLoans : [];
 
-    // 3.1 Nguồn Tiền Hiện Tại (Đồng bộ trực tiếp từ unifiedCashflow — KHÔNG gán số giả):
-    const cashStart = computeCashflowStartingCash(unifiedCashflow);
+    // 3.1 Nguồn Tiền Hiện Tại (Đồng bộ trực tiếp từ liveCashflowLedger — KHÔNG gán số giả):
+    const cashStart = computeCashflowStartingCash(liveCashflowLedger);
     const cashInSafe1111 = cashStart.balance111;
     const bankCash1121 = cashStart.balance112;
     const startingCash = cashStart.startingCash ?? 0;
@@ -353,7 +466,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       totalAvailableResources,
       ...outflowForecast,
     };
-  }, [bankLoans, creditCustomers, shiftLogs, allJournalEntries, purchaseInvoices, openingBalances, unifiedCashflow]);
+  }, [bankLoans, creditCustomers, shiftLogs, allJournalEntries, purchaseInvoices, openingBalances, liveCashflowLedger]);
 
   // 4. DANH SÁCH BÚT TOÁN KẾ TOÁN NHÓM TK 341 (341 / 3411 / 3412) TỪ SỔ CÁI (DEFENSIVE)
   const tk3411Entries = useMemo(() => {
@@ -367,7 +480,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
 
   // Lọc danh sách giao dịch Sổ Dòng Tiền Hợp Nhất (TK 111, 112)
   const filteredCashflowTxs = useMemo(() => {
-    const list = Array.isArray(unifiedCashflow?.transactions) ? unifiedCashflow.transactions : [];
+    const list = Array.isArray(liveCashflowLedger?.transactions) ? liveCashflowLedger.transactions : [];
     const term = (cashflowSearch || searchQuery || '').trim().toLowerCase();
 
     return list.filter((t) => {
@@ -392,7 +505,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       }
       return true;
     });
-  }, [unifiedCashflow?.transactions, cashflowAccountFilter, cashflowSourceFilter, cashflowSearch, searchQuery]);
+  }, [liveCashflowLedger?.transactions, cashflowAccountFilter, cashflowSourceFilter, cashflowSearch, searchQuery]);
 
   // Thống kê nhanh theo bộ lọc Sổ Dòng Tiền
   const cashflowStats = useMemo(() => {
@@ -533,6 +646,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       let inAmt = 0;
       let outAmt = 0;
       (Array.isArray(allJournalEntries) ? allJournalEntries : []).forEach((e) => {
+        if (!e || e.status === 'CANCELLED' || e.is_cancelled === true) return;
         if (e.debit_account === b.code) inAmt += Number(e.amount || 0);
         if (e.credit_account === b.code) outAmt += Number(e.amount || 0);
       });
@@ -758,6 +872,47 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     setTransferModal(null);
     setActiveSubTab('bank_vouchers');
   };
+
+  const stmtAccountOptions = useMemo(() => {
+    const baseAccounts = [
+      ...bankAccountsList.map((b) => ({ code: b.code, label: `${b.code} — ${b.bank_name || 'Ngân hàng'}` })),
+      ...cashSafesList.map((c) => ({ code: c.code, label: c.label })),
+      { code: '113', label: '113 — Tiền đang chuyển (Nội bộ)' },
+      { code: '131', label: '131 — Phải thu khách hàng' },
+      { code: '131-POS', label: '131-POS — Quẹt thẻ POS chờ về' },
+      { code: '331', label: '331 — Phải trả nhà cung cấp' },
+      { code: '1388', label: '1388 — Phải thu khác / Cổ đông rút / BCC' },
+      { code: '3388', label: '3388 — Phải trả khác / Cổ đông nộp / BCC' },
+      { code: '141', label: '141 — Tạm ứng nhân viên' },
+      { code: '334', label: '334 — Phải trả người lao động (Lương/Thưởng)' },
+      { code: '3331', label: '3331 — Thuế GTGT phải nộp' },
+      { code: '3334', label: '3334 — Thuế TNDN phải nộp' },
+      { code: '3338', label: '3338 — Thuế BVMT / Thuế khác' },
+      { code: '3339', label: '3339 — Phí, lệ phí & nộp NSNN' },
+      { code: '3383', label: '3383 — Bảo hiểm xã hội (BHXH)' },
+      { code: '3384', label: '3384 — Bảo hiểm y tế (BHYT)' },
+      { code: '3386', label: '3386 — Bảo hiểm thất nghiệp (BHTN)' },
+      { code: '3411', label: '3411 — Vay ngân hàng (Gốc vay)' },
+      { code: '515', label: '515 — Doanh thu tài chính (Lãi tiền gửi)' },
+      { code: '635', label: '635 — Chi phí tài chính (Lãi vay NH)' },
+      { code: '641', label: '641 — Chi phí bán hàng' },
+      { code: '6427', label: '6427 — Chi phí dịch vụ mua ngoài (Phí NH, điện...)' },
+      { code: '6428', label: '6428 — Chi phí bằng tiền khác' },
+      { code: '1281', label: '1281 — Tiền gửi có kỳ hạn / Sổ tiết kiệm' },
+      { code: '1561', label: '1561 — Hàng hóa (Xăng dầu)' },
+      { code: '211', label: '211 — Tài sản cố định hữu hình' },
+      { code: '242', label: '242 — Chi phí trả trước' },
+      { code: '4111', label: '4111 — Vốn góp chủ sở hữu' },
+      { code: '711', label: '711 — Thu nhập khác' },
+      { code: '811', label: '811 — Chi phí khác' },
+    ];
+    const seen = new Set();
+    return baseAccounts.filter((item) => {
+      if (!item.code || seen.has(item.code)) return false;
+      seen.add(item.code);
+      return true;
+    });
+  }, [bankAccountsList, cashSafesList]);
 
   const partnerSelectOptions = useMemo(() => {
     const list = (Array.isArray(partners) ? partners : [])
@@ -1345,7 +1500,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
         title="Tiền gửi ngân hàng & Khế ước vay"
         headerBadge={
           <Badge tone="teal" variant="soft" className="tabular-nums">
-            Số dư 1121: {formatVND(unifiedCashflow?.balance112 || 0)} ₫
+            Số dư 1121: {formatVND(liveCashflowLedger?.balance112 || 0)} ₫
           </Badge>
         }
         headerRight={
@@ -1389,7 +1544,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
           </div>
           <div className="my-2">
             <div className="text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-              {formatVND(unifiedCashflow?.balance111 || 0)}{' '}
+              {formatVND(liveCashflowLedger?.balance111 || 0)}{' '}
               <span className="text-xs font-normal text-slate-500">₫</span>
             </div>
             <p className="text-[11px] text-slate-500 mt-0.5">Tiền mặt tại két các trạm xăng & VP</p>
@@ -1423,7 +1578,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
           </div>
           <div className="my-2">
             <div className="text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-              {formatVND(unifiedCashflow?.balance112 || 0)}{' '}
+              {formatVND(liveCashflowLedger?.balance112 || 0)}{' '}
               <span className="text-xs font-normal text-slate-500">₫</span>
             </div>
             <p className="text-[11px] text-slate-500 mt-0.5">Tài khoản 1121 đã hạch toán</p>
@@ -1457,7 +1612,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
           </div>
           <div className="my-2">
             <div className="text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-              {formatVND(unifiedCashflow?.balance131Pos || 0)}{' '}
+              {formatVND(liveCashflowLedger?.balance131Pos || 0)}{' '}
               <span className="text-xs font-normal text-slate-500">₫</span>
             </div>
             <p className="text-[11px] text-slate-500 mt-0.5">Tiền quẹt POS tại trạm chờ quyết toán T+1</p>
@@ -2070,8 +2225,8 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                         <th className="p-2.5 w-24">Ngày GD</th>
                         <th className="p-2.5 min-w-[260px]">Diễn giải & Trạng thái đối chiếu</th>
                         <th className="p-2.5 w-52">Đối tượng (131 / 331)</th>
-                        <th className="p-2.5 w-28">TK Nợ</th>
-                        <th className="p-2.5 w-28">TK Có</th>
+                        <th className="p-2.5 w-36">TK Nợ</th>
+                        <th className="p-2.5 w-36">TK Có</th>
                         <th className="p-2.5 w-32 text-right">Số tiền</th>
                       </tr>
                     </thead>
@@ -2167,6 +2322,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                                   <div className="flex flex-wrap items-center gap-1 mt-1.5 px-2">
                                     <span className="text-[10px] text-slate-500 mr-0.5">Chọn nhanh TK Nợ:</span>
                                     {[
+                                      { acc: '1388', label: '1388 (Cổ đông rút)' },
                                       { acc: '1111-VP', label: '1111-VP (Nhập quỹ)' },
                                       { acc: '141', label: '141 (Tạm ứng)' },
                                       { acc: '3388', label: '3388 (Trả mượn/Chi hộ)' },
@@ -2220,26 +2376,42 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                                 </select>
                               </td>
                               <td className="p-2 align-top">
-                                <input
-                                  type="text"
-                                  list="bank-stmt-accounts-datalist"
+                                <select
                                   value={row.suggestedDebit || ''}
                                   onChange={(e) =>
-                                    handleUpdateImportedStmtField(row.id, { suggestedDebit: e.target.value.trim() })
+                                    handleUpdateImportedStmtField(row.id, { suggestedDebit: e.target.value })
                                   }
-                                  className="w-full px-2 py-1.5 border border-slate-200 focus:border-teal-500 rounded font-mono text-xs font-semibold text-slate-800 bg-white outline-none"
-                                />
+                                  className="w-full px-1.5 py-1.5 border border-slate-200 focus:border-teal-500 rounded font-mono text-[11px] font-semibold text-slate-800 bg-white outline-none cursor-pointer"
+                                >
+                                  {row.suggestedDebit &&
+                                    !stmtAccountOptions.some((o) => o.code === row.suggestedDebit) && (
+                                      <option value={row.suggestedDebit}>{row.suggestedDebit}</option>
+                                    )}
+                                  {stmtAccountOptions.map((opt) => (
+                                    <option key={`dr-${opt.code}`} value={opt.code}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
                               </td>
                               <td className="p-2 align-top">
-                                <input
-                                  type="text"
-                                  list="bank-stmt-accounts-datalist"
+                                <select
                                   value={row.suggestedCredit || ''}
                                   onChange={(e) =>
-                                    handleUpdateImportedStmtField(row.id, { suggestedCredit: e.target.value.trim() })
+                                    handleUpdateImportedStmtField(row.id, { suggestedCredit: e.target.value })
                                   }
-                                  className="w-full px-2 py-1.5 border border-slate-200 focus:border-teal-500 rounded font-mono text-xs font-semibold text-slate-800 bg-white outline-none"
-                                />
+                                  className="w-full px-1.5 py-1.5 border border-slate-200 focus:border-teal-500 rounded font-mono text-[11px] font-semibold text-slate-800 bg-white outline-none cursor-pointer"
+                                >
+                                  {row.suggestedCredit &&
+                                    !stmtAccountOptions.some((o) => o.code === row.suggestedCredit) && (
+                                      <option value={row.suggestedCredit}>{row.suggestedCredit}</option>
+                                    )}
+                                  {stmtAccountOptions.map((opt) => (
+                                    <option key={`cr-${opt.code}`} value={opt.code}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
                               </td>
                               <td
                                 className={`p-2.5 align-top pt-3 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
@@ -2404,7 +2576,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Tất cả nguồn ({unifiedCashflow?.transactions?.length || 0})
+                  Tất cả nguồn ({liveCashflowLedger?.transactions?.length || 0})
                 </button>
                 <button
                   type="button"

@@ -199,16 +199,40 @@ const STOP_ORG_WORDS = new Set([
   'CONG', 'TY', 'CTY', 'TNHH', 'MTV', 'CP', 'CO', 'PHAN', 'TRACH', 'NHIEM', 'HUU', 'HAN',
   'MOT', 'THANH', 'VIEN', 'DOANH', 'NGHIEP', 'TU', 'NHAN', 'DNTN', 'THUONG', 'MAI', 'DICH',
   'VU', 'SAN', 'XUAT', 'XAY', 'DUNG', 'VAN', 'TAI', 'TM', 'DV', 'SX', 'XD', 'VT', 'TMDV',
-  'CHI', 'NHANH', 'CN', 'VP', 'VAN', 'PHONG', 'DAI', 'DIEN', 'VIET', 'NAM', 'VN', 'THE',
-  'AND', 'LTD', 'CO', 'JSC', 'CORP', 'COMPANY', 'LIMITED', 'BANK', 'NGAN', 'HANG', 'TMCP',
+  'CHI', 'NHANH', 'CN', 'VP', 'DAI', 'DIEN', 'VN', 'THE', 'VA',
+  'AND', 'LTD', 'JSC', 'CORP', 'COMPANY', 'LIMITED', 'BANK', 'NGAN', 'HANG', 'TMCP',
   'DAU', 'TU', 'PHAT', 'TRIEN', 'KINH', 'DOANH', 'TONG', 'CUA', 'TRAM', 'XANG', 'DAU',
+  'GIAM', 'DOC', 'CO', 'DONG', 'HOP', 'TAC', 'KD',
 ]);
 
+// Từ phổ thông (họ người Việt, địa danh, cơ quan chung) — KHÔNG được phép tự mình đủ điểm khớp đối tác
+const GENERIC_PLACE_OR_SURNAME_WORDS = new Set([
+  'NGUYEN', 'TRAN', 'LE', 'PHAM', 'HOANG', 'PHAN', 'VU', 'VO', 'DANG', 'BUI', 'DO', 'HO', 'NGO', 'DUONG', 'LY', 'TRINH', 'HA', 'THI', 'MINH', 'VAN',
+  'XUYEN', 'MOC', 'TRAM', 'HOA', 'HOI', 'BINH', 'CHAU', 'BA', 'RIA', 'VUNG', 'TAU', 'DONG', 'NAI', 'SAI', 'GON', 'HCM', 'TPHCM', 'LONG', 'AN', 'PHU', 'MY',
+  'XA', 'PHUONG', 'HUYEN', 'TINH', 'KHU', 'VUC', 'PHONG', 'GIAO', 'DICH', 'TRUNG', 'TAM', 'MUA', 'SAM', 'NHAN', 'DAN', 'VIET', 'NAM',
+]);
+
+function expandGovAbbreviations(normStr = '') {
+  return String(normStr || '')
+    .replace(/\bHOI DONG NHAN DAN\b/g, 'HDND')
+    .replace(/\bUY BAN NHAN DAN\b/g, 'UBND')
+    .replace(/\bTRUNG TAM Y TE\b/g, 'TTYT')
+    .replace(/\bTRAM Y TE\b/g, 'TYT')
+    .replace(/\bPHONG GIAO DICH\b/g, 'PGD')
+    .replace(/\bNGAN HANG CHINH SACH XA HOI\b/g, 'NHCSXH');
+}
+
 function extractDistinctiveTokens(orgName) {
-  const norm = normalizeBankText(orgName).replace(/[./-]/g, ' ');
-  return norm
-    .split(/\s+/)
-    .filter((tok) => tok.length >= 2 && !STOP_ORG_WORDS.has(tok) && !/^\d+$/.test(tok));
+  let norm = expandGovAbbreviations(normalizeBankText(orgName).replace(/[./()-]/g, ' '));
+  // Chỉ loại cụm từ "VAN PHONG", "VIET NAM", không loại chữ "PHONG" (Cao Phong) hay "VIET" (Toàn Việt) đứng riêng
+  norm = norm.replace(/\bVAN PHONG\b/g, ' ').replace(/\bVIET NAM\b/g, ' ');
+  return Array.from(
+    new Set(
+      norm
+        .split(/\s+/)
+        .filter((tok) => tok.length >= 2 && !STOP_ORG_WORDS.has(tok) && !/^\d+$/.test(tok))
+    )
+  );
 }
 
 /**
@@ -574,6 +598,9 @@ function buildPartnerIndex(partners = [], creditCustomers = []) {
 
 function scorePartnerMatch(partner, textNorm, digitsOnly) {
   if (!partner) return 0;
+  const expandedText = expandGovAbbreviations(textNorm);
+  const expandedPartnerName = expandGovAbbreviations(partner.normName || '');
+
   // 1. Khớp MST 10–13 chữ số
   if (partner.taxCode && partner.taxCode.length >= 10 && digitsOnly.includes(partner.taxCode)) {
     return 100;
@@ -583,37 +610,48 @@ function scorePartnerMatch(partner, textNorm, digitsOnly) {
     partner.normCode &&
     partner.normCode.length >= 4 &&
     partner.normCode !== 'KHACH_LE' &&
-    new RegExp(`(^|[^A-Z0-9])${partner.normCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Z0-9]|$)`).test(textNorm)
+    new RegExp(`(^|[^A-Z0-9])${partner.normCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Z0-9]|$)`).test(expandedText)
   ) {
     return 96;
   }
   // 3. Khớp đầy đủ tên đã chuẩn hóa
-  if (partner.normName && partner.normName.length >= 6 && textNorm.includes(partner.normName)) {
+  if (expandedPartnerName && expandedPartnerName.length >= 6 && expandedText.includes(expandedPartnerName)) {
     return 95;
   }
-  // 4. Khớp từ khóa đặc trưng tên công ty
+  // 4. Khớp từ khóa đặc trưng tên công ty / cơ quan
   const tokens = partner.tokens || [];
   if (tokens.length === 0) return 0;
   const matchedTokens = tokens.filter((tok) => {
     if (tok.length <= 2) return false;
-    return new RegExp(`(^|[^A-Z0-9])${tok}([^A-Z0-9]|$)`).test(textNorm);
+    return new RegExp(`(^|[^A-Z0-9])${tok}([^A-Z0-9]|$)`).test(expandedText);
   });
   if (matchedTokens.length === 0) return 0;
 
-  const ratio = matchedTokens.length / tokens.length;
-  const longestMatch = Math.max(...matchedTokens.map((t) => t.length));
+  // Chặn khớp nhầm chỉ vì trùng 1 họ người Việt ("NGUYEN" -> Nguyễn Kim) hoặc địa danh ("XUYEN MOC" -> NHCSXH Xuyên Mộc)
+  const specificMatched = matchedTokens.filter((tok) => !GENERIC_PLACE_OR_SURNAME_WORDS.has(tok));
+  const specificTotal = tokens.filter((tok) => !GENERIC_PLACE_OR_SURNAME_WORDS.has(tok));
+  if (specificTotal.length > 0 && specificMatched.length === 0) {
+    return 0;
+  }
 
-  if (matchedTokens.length >= 3 || (matchedTokens.length >= 2 && ratio >= 0.6)) {
+  const ratio = matchedTokens.length / tokens.length;
+  const specificRatio = specificTotal.length > 0 ? specificMatched.length / specificTotal.length : ratio;
+  const longestSpecific = specificMatched.length > 0 ? Math.max(...specificMatched.map((t) => t.length)) : 0;
+
+  if (matchedTokens.length >= 3 && specificMatched.length >= 1) {
+    return 93;
+  }
+  if (matchedTokens.length >= 2 && (ratio >= 0.6 || specificMatched.length >= 2)) {
     return 92;
   }
-  if (matchedTokens.length === 2 && longestMatch >= 4) {
+  if (matchedTokens.length === 2 && specificMatched.length >= 1 && longestSpecific >= 4 && specificRatio >= 0.5) {
     return 86;
   }
-  if (matchedTokens.length === 1 && tokens.length === 1 && longestMatch >= 5) {
+  if (specificMatched.length === 1 && specificTotal.length === 1 && longestSpecific >= 5) {
     return 88;
   }
-  if (matchedTokens.length === 1 && longestMatch >= 7) {
-    return 80;
+  if (specificMatched.length === 1 && longestSpecific >= 7 && specificRatio >= 0.5) {
+    return 82;
   }
   return 0;
 }
@@ -943,11 +981,56 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
       });
     }
 
-    // 1.4 Đối chiếu Khách hàng B2B & Hóa đơn bán ra (TK 131)
+    // 1.3b Cổ đông (CD-LONG / CD-PHUONG) hoặc Đối tác BCC (BCC-HONGVAN) nộp tiền -> KHÔNG gán 131 KH B2B!
+    const findSpecialPartner = (prefixRe) => {
+      for (const p of partnerIndex) {
+        if (!prefixRe.test(p.normCode)) continue;
+        // Khớp tên gốc (bỏ phần trong ngoặc như "(Giám đốc - Cổ đông 40%)")
+        const cleanBase = normalizeBankText(String(p.name || '').replace(/\(.*?\)/g, ' '));
+        const baseTokens = cleanBase.split(/\s+/).filter((t) => t.length >= 2);
+        const hitAllBase = baseTokens.length >= 2 && baseTokens.every((t) => new RegExp(`(^|[^A-Z0-9])${t}([^A-Z0-9]|$)`).test(combinedNorm));
+        if (hitAllBase || scorePartnerMatch(p, combinedNorm, digitsOnly) >= 85) {
+          return p;
+        }
+      }
+      return null;
+    };
+
+    const matchedShareholderIn = findSpecialPartner(/^CD-/);
+    if (matchedShareholderIn) {
+      return finalize({
+        matchType: 'SHAREHOLDER_IN_3388',
+        matchLabel: `Cổ đông ${matchedShareholderIn.name} nộp tiền vào công ty (Có 3388 — hoặc đổi Có 1111-VP nếu nộp tiền mặt quỹ)`,
+        erpRecord: { id: matchedShareholderIn.id || matchedShareholderIn.code, name: matchedShareholderIn.name, code: matchedShareholderIn.code },
+        partnerId: matchedShareholderIn.id || null,
+        partnerName: matchedShareholderIn.name,
+        suggestedDebit: targetBankAccount,
+        suggestedCredit: hintContra || '3388',
+        matchScore: 95,
+        confidence: 'MEDIUM',
+      });
+    }
+
+    const matchedBccIn = findSpecialPartner(/^BCC-/);
+    if (matchedBccIn) {
+      return finalize({
+        matchType: 'BCC_RETURN_1388',
+        matchLabel: `Thu hồi vốn / quyết toán Hợp tác KD BCC: ${matchedBccIn.name} (Có 1388)`,
+        erpRecord: { id: matchedBccIn.id || matchedBccIn.code, name: matchedBccIn.name, code: matchedBccIn.code },
+        partnerId: matchedBccIn.id || null,
+        partnerName: matchedBccIn.name,
+        suggestedDebit: targetBankAccount,
+        suggestedCredit: hintContra || '1388',
+        matchScore: 95,
+        confidence: 'HIGH',
+      });
+    }
+
+    // 1.4 Đối chiếu Khách hàng B2B & Hóa đơn bán ra (TK 131) — loại trừ Cổ đông (CD-) & BCC (BCC-)
     let bestCust = null;
     let bestCustScore = 0;
     for (const p of partnerIndex) {
-      if (p.normCode === 'KHACH_LE') continue;
+      if (p.normCode === 'KHACH_LE' || p.normCode.startsWith('CD-') || p.normCode.startsWith('BCC-')) continue;
       if (p.role === 'SUPPLIER') continue;
       const s = scorePartnerMatch(p, combinedNorm, digitsOnly);
       if (s > bestCustScore) {
@@ -1092,17 +1175,33 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
     }
 
     // 2.2b Chuyển vốn lưu động Hợp tác kinh doanh (BCC / HDHTKD) -> treo Phải thu khác TK 1388
+    const matchedBccOut = (() => {
+      for (const p of partnerIndex) {
+        if (!p.normCode.startsWith('BCC-')) continue;
+        const cleanBase = normalizeBankText(String(p.name || '').replace(/\(.*?\)/g, ' '));
+        const baseTokens = cleanBase.split(/\s+/).filter((t) => t.length >= 2 && !STOP_ORG_WORDS.has(t));
+        if (
+          (baseTokens.length >= 2 && baseTokens.every((t) => new RegExp(`(^|[^A-Z0-9])${t}([^A-Z0-9]|$)`).test(combinedNorm))) ||
+          scorePartnerMatch(p, combinedNorm, digitsOnly) >= 85
+        ) {
+          return p;
+        }
+      }
+      return null;
+    })();
+
     if (
+      matchedBccOut ||
       descNorm.includes('HDHTKD') ||
       descNorm.includes('HOP TAC KINH DOANH') ||
       (descNorm.includes('CHUYEN VON') && descNorm.includes('LUU DONG'))
     ) {
       return finalize({
         matchType: 'BCC_ADVANCE_1388',
-        matchLabel: `Chuyển vốn lưu động Hợp tác KD (BCC) — treo Phải thu khác TK 1388 (${cparty || 'Đối tác BCC'})`,
-        erpRecord: { id: 'bcc-advance-1388', name: cparty || 'Đối tác Hợp tác kinh doanh (BCC)', code: '1388' },
-        partnerId: null,
-        partnerName: cparty || '',
+        matchLabel: `Chuyển vốn lưu động Hợp tác KD (BCC) — treo Phải thu khác TK 1388 (${matchedBccOut?.name || cparty || 'Đối tác BCC'})`,
+        erpRecord: { id: matchedBccOut?.id || 'bcc-advance-1388', name: matchedBccOut?.name || cparty || 'Đối tác Hợp tác kinh doanh (BCC)', code: matchedBccOut?.code || '1388' },
+        partnerId: matchedBccOut?.id || null,
+        partnerName: matchedBccOut?.name || cparty || '',
         suggestedDebit: '1388',
         suggestedCredit: targetBankAccount,
         matchScore: 96,
@@ -1165,21 +1264,28 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
       });
     }
 
-    // 2.4 Chi lương CBNV (TK 334)
+    // 2.4 Chi lương / thưởng / trực Tết CBNV (TK 334)
     if (
       descNorm.includes('#UNC-LUONG') ||
       descNorm.includes('TRA LUONG') ||
       descNorm.includes('CHI LUONG') ||
       descNorm.includes('TIEN LUONG') ||
       descNorm.includes('THANH TOAN LUONG') ||
+      descNorm.includes('TRUC TET') ||
+      descNorm.includes('THUONG TET') ||
+      descNorm.includes('TIEN THUONG') ||
+      descNorm.includes('PHU CAP') ||
+      descNorm.includes('TANG CA') ||
       descNorm.includes('PAYROLL') ||
       descNorm.includes('SALARY') ||
       hintContra === '334'
     ) {
       return finalize({
         matchType: 'PAYROLL_334',
-        matchLabel: 'Chi trả lương cán bộ nhân viên (TK 334)',
-        erpRecord: { id: 'payroll-334', name: 'Thanh toán lương CBNV', code: '334' },
+        matchLabel: descNorm.includes('TRUC TET') || descNorm.includes('THUONG')
+          ? 'Chi tiền trực Tết / thưởng nhân viên (TK 334)'
+          : 'Chi trả lương cán bộ nhân viên (TK 334)',
+        erpRecord: { id: 'payroll-334', name: 'Thanh toán lương / thưởng CBNV', code: '334' },
         suggestedDebit: '334',
         suggestedCredit: targetBankAccount,
         matchScore: 96,
@@ -1241,11 +1347,44 @@ export function matchBankStatementRow(rawRow, targetBankAccount = '1121.ACB', co
       });
     }
 
-    // 2.7 Đối chiếu Nhà cung cấp & Hóa đơn đầu vào (TK 331)
+    // 2.6b Cổ đông (CD-LONG / CD-PHUONG) rút tiền / tạm ứng -> KHÔNG gán 331 NCC!
+    const matchedShareholderOut = (() => {
+      for (const p of partnerIndex) {
+        if (!p.normCode.startsWith('CD-')) continue;
+        const cleanBase = normalizeBankText(String(p.name || '').replace(/\(.*?\)/g, ' '));
+        const baseTokens = cleanBase.split(/\s+/).filter((t) => t.length >= 2);
+        if (
+          (baseTokens.length >= 2 && baseTokens.every((t) => new RegExp(`(^|[^A-Z0-9])${t}([^A-Z0-9]|$)`).test(combinedNorm))) ||
+          scorePartnerMatch(p, combinedNorm, digitsOnly) >= 85
+        ) {
+          return p;
+        }
+      }
+      return null;
+    })();
+
+    if (matchedShareholderOut) {
+      const isAdvance = descNorm.includes('TAM UNG');
+      const suggestedDr = hintContra || (isAdvance ? '141' : '1388');
+      return finalize({
+        matchType: 'SHAREHOLDER_OUT_1388',
+        matchLabel: `Cổ đông ${matchedShareholderOut.name} rút / tạm ứng (Chọn: 1388 cổ đông rút | 1111-VP nhập quỹ | 141 tạm ứng | 3388 trả mượn)`,
+        erpRecord: { id: matchedShareholderOut.id || matchedShareholderOut.code, name: matchedShareholderOut.name, code: matchedShareholderOut.code },
+        partnerId: matchedShareholderOut.id || null,
+        partnerName: matchedShareholderOut.name,
+        suggestedDebit: suggestedDr,
+        suggestedCredit: targetBankAccount,
+        matchScore: 94,
+        confidence: 'MEDIUM',
+        isCashWithdrawReview: true,
+      });
+    }
+
+    // 2.7 Đối chiếu Nhà cung cấp & Hóa đơn đầu vào (TK 331) — loại trừ Cổ đông (CD-) & BCC (BCC-)
     let bestSupp = null;
     let bestSuppScore = 0;
     for (const p of partnerIndex) {
-      if (p.normCode === 'KHACH_LE') continue;
+      if (p.normCode === 'KHACH_LE' || p.normCode.startsWith('CD-') || p.normCode.startsWith('BCC-')) continue;
       if (p.role === 'CUSTOMER') continue;
       const s = scorePartnerMatch(p, combinedNorm, digitsOnly);
       if (s > bestSuppScore) {
