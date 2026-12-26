@@ -60,6 +60,8 @@ export const REQUEST_COLUMNS = [
   'due_date',
   'beneficiary_bank_account',
   'beneficiary_bank_name',
+  'approval_channel',
+  'approval_proof_path',
   'created_by',
   'created_at',
   'updated_at',
@@ -191,6 +193,8 @@ export const normalizeRequestRow = (row, stationsOrMap = null) => {
     due_date: row.due_date || null,
     beneficiary_bank_account: row.beneficiary_bank_account || '',
     beneficiary_bank_name: row.beneficiary_bank_name || '',
+    approval_channel: row.approval_channel || 'APP',
+    approval_proof_path: sanitizePathOrNull(row.approval_proof_path),
     version: Number(row.version ?? 1),
   };
 };
@@ -503,6 +507,14 @@ export const createRequestRemote = async ({
       is_tax_valid: payload.is_tax_valid !== undefined ? Boolean(payload.is_tax_valid) : true,
       attachment_path: attachPath,
       attachment_name: attachName,
+      purchase_order_id: payload.purchase_order_id || null,
+      purchase_order_no: payload.purchase_order_no || null,
+      linked_invoice_ids: Array.isArray(payload.linked_invoice_ids) ? payload.linked_invoice_ids : [],
+      payment_line_items: Array.isArray(payload.payment_line_items) ? payload.payment_line_items : [],
+      payment_method: payload.payment_method || 'BANK_TRANSFER',
+      due_date: payload.due_date || null,
+      beneficiary_bank_account: payload.beneficiary_bank_account || null,
+      beneficiary_bank_name: payload.beneficiary_bank_name || null,
       idempotency_key: payload.idempotency_key || generateIdempotencyKey('req'),
     };
 

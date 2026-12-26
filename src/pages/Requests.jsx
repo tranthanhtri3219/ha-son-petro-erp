@@ -7,7 +7,13 @@ import DocumentUnlockModal from '../components/DocumentUnlockModal';
 import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import ProcurementPrintModal from '../components/ProcurementPrintTemplates';
+import PaymentPackagePrintModal from '../components/PaymentPackagePrintModal';
 import PaymentRemindersPanel from '../components/PaymentRemindersPanel';
+import {
+  fetchPayableInboundInvoices,
+  confirmOfflineDirectorApproval,
+  linkExistingVoucherToRequest,
+} from '../services/paymentRequestService';
 import CurrencyInput from '../components/CurrencyInput';
 import PrivateAttachmentPreview from '../components/PrivateAttachmentPreview';
 import { Badge, Button } from '../components/ui/IndustrialUI';
@@ -83,10 +89,13 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
   const {
     requests,
     stations,
+    partners = [],
+    allJournalEntries = [],
     actOnRequest,
     createRequest,
     markRequestPrinted,
     loadMoreCashAndRequests,
+    refreshAccountingPeriod,
     unlockDocument,
     lockDocument,
     isPeriodLocked,
@@ -100,10 +109,17 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [selectedRequest, setSelectedRequest] = useState(null);
   const [dnttPrintRequest, setDnttPrintRequest] = useState(null);
+  const [packagePrintRequest, setPackagePrintRequest] = useState(null);
   const [printVoucherRequest, setPrintVoucherRequest] = useState(null);
   const [printMau04TTRequest, setPrintMau04TTRequest] = useState(null);
   const [previewVoucherNo, setPreviewVoucherNo] = useState(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [payableInvoices, setPayableInvoices] = useState([]);
+  const [payableLoading, setPayableLoading] = useState(false);
+  const [invoicePickerSearch, setInvoicePickerSearch] = useState('');
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState([]);
+  const [offlineApproveModal, setOfflineApproveModal] = useState(null);
+  const [linkVoucherModal, setLinkVoucherModal] = useState(null);
   const [approvalNote, setApprovalNote] = useState('');
   const [unlockingDoc, setUnlockingDoc] = useState(null);
   const [rejectingId, setRejectingId] = useState(null);
@@ -133,14 +149,119 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
     request_type: 'PAYMENT',
     prefix: '#DNTT',
     station_id: userProfile.station_id || '',
+    partner_id: '',
     title: '',
     amount: '',
     beneficiary_info: '',
+    beneficiary_bank_account: '',
+    beneficiary_bank_name: '',
+    payment_method: 'BANK_TRANSFER',
+    due_date: '',
     reason: '',
     is_tax_valid: true,
+    linked_invoice_ids: [],
+    payment_line_items: [],
   });
   const [selectedFile, setSelectedFile] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Tải danh sách Hóa đơn đầu vào khi mở modal Tạo Đề nghị thanh toán
+  useEffect(() => {
+    if (!showCreateModal || newForm.request_type !== 'PAYMENT' || !userProfile?.company_id) return;
+    let cancelled = false;
+    setPayableLoading(true);
+    fetchPayableInboundInvoices({
+      companyId: userProfile.company_id,
+      existingRequests: requests,
+      limit: 300,
+    }).then((res) => {
+      if (cancelled) return;
+      setPayableInvoices(Array.isArray(res?.items) ? res.items : []);
+      setPayableLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [showCreateModal, newForm.request_type, userProfile?.company_id]);
+
+  const filteredPayableInvoices = useMemo(() => {
+    const q = invoicePickerSearch.trim().toLowerCase();
+    return (Array.isArray(payableInvoices) ? payableInvoices : []).filter((inv) => {
+      if (!q) return true;
+      const hay = `${inv.invoice_ref} ${inv.seller_name} ${inv.seller_tax_code} ${inv.invoice_date}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [payableInvoices, invoicePickerSearch]);
+
+  const toggleSelectInvoiceForDntt = (inv) => {
+    const nextIds = selectedInvoiceIds.includes(inv.id)
+      ? selectedInvoiceIds.filter((id) => id !== inv.id)
+      : [...selectedInvoiceIds, inv.id];
+    setSelectedInvoiceIds(nextIds);
+
+    const chosen = payableInvoices.filter((it) => nextIds.includes(it.id));
+    if (chosen.length === 0) {
+      setNewForm((prev) => ({
+        ...prev,
+        linked_invoice_ids: [],
+        payment_line_items: [],
+      }));
+      return;
+    }
+
+    const totalAmt = chosen.reduce((s, it) => s + Number(it.remaining_amount || it.total_amount || 0), 0);
+    const first = chosen[0];
+    const matchedPartner = (Array.isArray(partners) ? partners : []).find(
+      (p) =>
+        (first.supplier_id && String(p.id) === String(first.supplier_id)) ||
+        (first.seller_tax_code && String(p.tax_code || '').trim() === String(first.seller_tax_code).trim())
+    );
+    const invRefs = chosen.map((it) => `${it.invoice_ref} (${it.invoice_date})`).join(', ');
+    const autoTitle =
+      chosen.length === 1
+        ? `Thanh toán HĐ ${first.invoice_ref} — ${first.seller_name}`
+        : `Thanh toán ${chosen.length} hóa đơn — ${first.seller_name}`;
+    const autoReason = `Đề nghị thanh toán tiền hàng/dịch vụ cho ${first.seller_name} theo hóa đơn: ${invRefs}.`;
+    const lineItems = chosen.map((it) => ({
+      invoice_id: it.id,
+      invoice_ref: it.invoice_ref,
+      invoice_date: it.invoice_date,
+      description: `HĐ ${it.invoice_ref} ngày ${it.invoice_date} — ${it.seller_name}`,
+      qty_label: Array.isArray(it.items) && it.items.length > 0 ? `${it.items.length} mặt hàng` : '1 HĐ',
+      amount: Math.round(Number(it.remaining_amount || it.total_amount || 0)),
+      line_total: Math.round(Number(it.remaining_amount || it.total_amount || 0)),
+    }));
+
+    setNewForm((prev) => ({
+      ...prev,
+      station_id: prev.station_id || first.station_id || '',
+      partner_id: matchedPartner?.id || first.supplier_id || '',
+      title: autoTitle,
+      amount: totalAmt,
+      beneficiary_info: first.seller_name || prev.beneficiary_info,
+      reason: autoReason,
+      is_tax_valid: true,
+      linked_invoice_ids: nextIds,
+      payment_line_items: lineItems,
+    }));
+  };
+
+  const recentOutflowVouchers = useMemo(() => {
+    const seen = new Set();
+    return (Array.isArray(allJournalEntries) ? allJournalEntries : [])
+      .filter((je) => {
+        const cr = String(je?.credit_account || '').trim();
+        return cr.startsWith('112') || cr.startsWith('111');
+      })
+      .filter((je) => {
+        const vNo = String(je?.voucher_no || '').trim();
+        if (!vNo || seen.has(vNo)) return false;
+        seen.add(vNo);
+        return true;
+      })
+      .sort((a, b) => String(b.entry_date || '').localeCompare(String(a.entry_date || '')))
+      .slice(0, 80);
+  }, [allJournalEntries]);
 
   const formatVND = (num) => {
     if (!num || Number(num) === 0) return '-';
@@ -201,24 +322,73 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
     try {
       await createRequest(newForm, selectedFile);
       setShowCreateModal(false);
+      setSelectedInvoiceIds([]);
+      setInvoicePickerSearch('');
       setNewForm({
         request_type: 'PAYMENT',
         prefix: '#DNTT',
         station_id: userProfile.station_id || '',
+        partner_id: '',
         title: '',
         amount: '',
         beneficiary_info: '',
+        beneficiary_bank_account: '',
+        beneficiary_bank_name: '',
+        payment_method: 'BANK_TRANSFER',
+        due_date: '',
         reason: '',
         is_tax_valid: true,
+        linked_invoice_ids: [],
+        payment_line_items: [],
       });
       setSelectedFile(null);
-      setUiSuccessBanner('Đã lập phiếu đề nghị thành công!');
-      setTimeout(() => setUiSuccessBanner(''), 5000);
+      setUiSuccessBanner('Đã lập phiếu Đề nghị thanh toán thành công! Bạn có thể bấm "In bộ A4" để in trọn bộ trình Sếp ký.');
+      setTimeout(() => setUiSuccessBanner(''), 6000);
     } catch (err) {
       notifyUiError(err?.message || 'Không thể tạo phiếu đề nghị. Vui lòng kiểm tra lại dữ liệu.');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleConfirmOfflineApprove = async (e) => {
+    e.preventDefault();
+    if (!offlineApproveModal?.request) return;
+    setOfflineApproveModal((prev) => (prev ? { ...prev, busy: true } : null));
+    const res = await confirmOfflineDirectorApproval({
+      requestId: offlineApproveModal.request.id,
+      channel: offlineApproveModal.channel || 'PAPER_SIGNED',
+      proofFile: offlineApproveModal.proofFile || null,
+      note: offlineApproveModal.note || '',
+      companyId: userProfile?.company_id || null,
+      stationId: offlineApproveModal.request.station_id || null,
+    });
+    if (res.error) {
+      setOfflineApproveModal((prev) => (prev ? { ...prev, busy: false } : null));
+      notifyUiError(res.error);
+      return;
+    }
+    setOfflineApproveModal(null);
+    await refreshAccountingPeriod?.({ silent: true });
+    notifyUiSuccess(`Đã xác nhận Sếp duyệt (${offlineApproveModal.channel === 'ZALO_APPROVED' ? 'Zalo' : 'Ký giấy A4'}) cho phiếu ${offlineApproveModal.request.request_code}!`);
+  };
+
+  const handleConfirmLinkVoucher = async (e) => {
+    e.preventDefault();
+    if (!linkVoucherModal?.request || !linkVoucherModal.voucherNo.trim()) return;
+    setLinkVoucherModal((prev) => (prev ? { ...prev, busy: true } : null));
+    const res = await linkExistingVoucherToRequest(
+      linkVoucherModal.request.id,
+      linkVoucherModal.voucherNo.trim()
+    );
+    if (res.error) {
+      setLinkVoucherModal((prev) => (prev ? { ...prev, busy: false } : null));
+      notifyUiError(res.error);
+      return;
+    }
+    setLinkVoucherModal(null);
+    await refreshAccountingPeriod?.({ silent: true });
+    notifyUiSuccess(`Đã gắn chứng từ ${res.data?.disbursed_voucher_no || linkVoucherModal.voucherNo} vào ĐNTT (đã đóng trạng thái PAID & không ghi trùng bút toán)!`);
   };
 
   // Xử lý bấm Kiểm tra (Kế toán) hoặc Phê duyệt (Giám đốc) có kiểm tra 2 cấp & Maker-Checker
@@ -739,6 +909,21 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
                               <i className="ph ph-printer"></i> Đã in trình ký
                             </span>
                           )}
+                          {req.approval_channel === 'PAPER_SIGNED' && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 w-fit">
+                              <i className="ph ph-signature"></i> Sếp ký giấy A4
+                            </span>
+                          )}
+                          {req.approval_channel === 'ZALO_APPROVED' && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 w-fit">
+                              <i className="ph ph-chat-circle-dots"></i> Sếp duyệt Zalo
+                            </span>
+                          )}
+                          {Array.isArray(req.linked_invoice_ids) && req.linked_invoice_ids.length > 0 && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 w-fit">
+                              <i className="ph ph-receipt"></i> Kèm {req.linked_invoice_ids.length} HĐ GTGT
+                            </span>
+                          )}
                           {isAdvance && (req.status === 'APPROVED' || req.status === 'PAID') && (
                             <div className="mt-0.5">
                               {isSettled ? (
@@ -760,15 +945,52 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
                             <button
                               type="button"
                               onClick={() => {
-                                setDnttPrintRequest(req);
+                                setPackagePrintRequest(req);
                                 if (typeof markRequestPrinted === 'function') markRequestPrinted(req.id);
                               }}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white text-slate-800 hover:bg-slate-50 border border-slate-200 transition-colors cursor-pointer"
-                              title="In Giấy Đề Nghị Thanh Toán (Mẫu riêng chuẩn công ty A4)"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-teal-50 text-teal-800 hover:bg-teal-100 border border-teal-200 transition-colors cursor-pointer"
+                              title="In trọn bộ hồ sơ trình ký A4: Giấy ĐNTT + Hóa đơn GTGT + Đơn đặt hàng + Phiếu Nhập Kho"
                             >
-                              <i className="ph ph-printer text-sm"></i> In ĐNTT
+                              <i className="ph ph-printer text-sm"></i> In bộ A4
                             </button>
                           )}
+                          {['PENDING', 'CHECKED'].includes(req.status) &&
+                            ['ACCOUNTANT', 'DIRECTOR'].includes(userProfile?.role_code) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOfflineApproveModal({
+                                    request: req,
+                                    channel: 'PAPER_SIGNED',
+                                    note: '',
+                                    proofFile: null,
+                                    busy: false,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 transition-colors cursor-pointer"
+                                title="Xác nhận Sếp đã ký giấy A4 hoặc nhắn duyệt qua Zalo (mở nút Chi tiền ngay không cần đợi Sếp bấm app)"
+                              >
+                                <i className="ph ph-signature text-xs"></i> Ký giấy / Zalo
+                              </button>
+                            )}
+                          {['APPROVED', 'PENDING', 'CHECKED'].includes(req.status) &&
+                            !req.disbursed_voucher_no &&
+                            ['ACCOUNTANT', 'DIRECTOR'].includes(userProfile?.role_code) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLinkVoucherModal({
+                                    request: req,
+                                    voucherNo: '',
+                                    busy: false,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 transition-colors cursor-pointer"
+                                title="Gắn số chứng từ BN/PC đã nạp từ Sao kê ngân hàng vào ĐNTT này (tránh hạch toán trùng 2 lần)"
+                              >
+                                <i className="ph ph-link text-xs"></i> Gắn CT chi
+                              </button>
+                            )}
                           {req.request_type !== 'PAYMENT' && req.status === 'APPROVED' && req.amount > 0 && (
                             <button
                               onClick={() => setPrintVoucherRequest(req)}
@@ -978,6 +1200,86 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
                   </select>
                 </div>
               </div>
+
+              {/* CHỌN HÓA ĐƠN ĐẦU VÀO ĐỂ SINH ĐỀ NGHỊ THANH TOÁN (TỰ ĐIỀN SẴN THÔNG TIN + IN KÈM BỘ HỒ SƠ A4) */}
+              {newForm.request_type === 'PAYMENT' && isSupabaseMode() && (
+                <div className="p-3.5 rounded-xl bg-teal-50/40 border border-teal-200/80 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-bold text-teal-900 flex items-center gap-1.5">
+                        <i className="ph ph-receipt text-base text-teal-700" />
+                        Chọn Hóa đơn đầu vào cần thanh toán (tùy chọn — tự điền sẵn &amp; in kèm A4)
+                      </span>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Tick chọn 1 hoặc nhiều hóa đơn cùng NCC để tự điền số tiền, tên NCC, danh sách HĐ và in liền bộ hồ sơ trình ký.
+                      </p>
+                    </div>
+                    {selectedInvoiceIds.length > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-teal-700 text-white text-[11px] font-bold">
+                        Đã chọn {selectedInvoiceIds.length} HĐ
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={invoicePickerSearch}
+                    onChange={(e) => setInvoicePickerSearch(e.target.value)}
+                    placeholder="Tìm nhanh theo số HĐ, tên NCC, MST, ngày..."
+                    className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs outline-none focus:border-teal-500"
+                  />
+                  <div className="max-h-44 overflow-y-auto border border-slate-200/80 rounded-lg bg-white divide-y divide-slate-100">
+                    {payableLoading ? (
+                      <div className="p-4 text-center text-xs text-slate-400">Đang tải danh sách hóa đơn đầu vào...</div>
+                    ) : filteredPayableInvoices.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-slate-400">Không tìm thấy hóa đơn đầu vào khớp từ khóa.</div>
+                    ) : (
+                      filteredPayableInvoices.slice(0, 60).map((inv) => {
+                        const checked = selectedInvoiceIds.includes(inv.id);
+                        const isPaid = inv.payment_status === 'PAID';
+                        return (
+                          <label
+                            key={inv.id}
+                            className={`flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer hover:bg-teal-50/50 ${
+                              checked ? 'bg-teal-50/70' : ''
+                            }`}
+                          >
+                            <div className="flex items-start gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleSelectInvoiceForDntt(inv)}
+                                className="mt-0.5 accent-teal-700 cursor-pointer"
+                              />
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-800 truncate">
+                                  <span className="font-mono text-teal-800">{inv.invoice_ref}</span> • {inv.invoice_date} • {inv.seller_name}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px]">
+                                  {isPaid ? (
+                                    <span className="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-700 font-bold">
+                                      Đã TT {inv.paid_voucher_no ? `(${inv.paid_voucher_no})` : ''}
+                                    </span>
+                                  ) : (
+                                    <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-semibold">Chưa TT</span>
+                                  )}
+                                  {inv.existing_request && (
+                                    <span className="px-1.5 py-0.2 rounded bg-sky-100 text-sky-800 font-semibold">
+                                      Đã có ĐNTT {inv.existing_request.request_code}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                            <span className="font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                              {formatVND(inv.remaining_amount || inv.total_amount)} ₫
+                            </span>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Công tắc chọn "Có hóa đơn GTGT hợp lệ thuế?" */}
               <div className="p-3 bg-[var(--teal-soft)]/50 border border-[var(--teal)]/30 rounded-lg">
@@ -2080,6 +2382,150 @@ export default function Requests({ searchQuery = '', embedded = false, onCreateV
           companyLegal={systemConfig?.companyLegal}
           onClose={() => setDnttPrintRequest(null)}
         />
+      )}
+
+      {/* MODAL IN TRỌN BỘ HỒ SƠ TRÌNH KÝ A4 (ĐNTT + HÓA ĐƠN GTGT + PO + PNK + ẢNH) */}
+      {packagePrintRequest && (
+        <PaymentPackagePrintModal
+          isOpen={Boolean(packagePrintRequest)}
+          onClose={() => setPackagePrintRequest(null)}
+          request={packagePrintRequest}
+          companyLegal={systemConfig?.companyLegal}
+          companyId={userProfile?.company_id || null}
+          onPrinted={(reqId) => {
+            if (typeof markRequestPrinted === 'function') markRequestPrinted(reqId);
+          }}
+        />
+      )}
+
+      {/* MODAL XÁC NHẬN SẾP ĐÃ KÝ GIẤY A4 / DUYỆT QUA ZALO */}
+      {offlineApproveModal && (
+        <div className="fixed inset-0 z-[90] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-amber-50/60">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Xác nhận Sếp đã ký giấy / duyệt Zalo</h3>
+                <p className="text-[11px] text-slate-500">{offlineApproveModal.request.request_code} — {formatVND(offlineApproveModal.request.amount)} ₫</p>
+              </div>
+              <button type="button" onClick={() => setOfflineApproveModal(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                <i className="ph ph-x text-lg" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmOfflineApprove} className="p-5 space-y-3.5 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">Hình thức Giám đốc đã duyệt:</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: 'PAPER_SIGNED', label: 'Ký giấy bản A4', icon: 'ph-signature' },
+                    { id: 'ZALO_APPROVED', label: 'Duyệt qua Zalo', icon: 'ph-chat-circle-dots' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setOfflineApproveModal((p) => ({ ...p, channel: opt.id }))}
+                      className={`px-3 py-2 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                        offlineApproveModal.channel === opt.id
+                          ? 'bg-teal-700 text-white border-teal-700'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-teal-400'
+                      }`}
+                    >
+                      <i className={`ph ${opt.icon} text-sm`} />
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ảnh bản ký giấy / Chụp màn hình Zalo (tùy chọn):</label>
+                <input
+                  type="file"
+                  accept="image/*,.pdf"
+                  onChange={(e) => setOfflineApproveModal((p) => ({ ...p, proofFile: e.target.files?.[0] || null }))}
+                  className="w-full text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-teal-50 file:text-teal-800 hover:file:bg-teal-100"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ghi chú xác nhận:</label>
+                <input
+                  type="text"
+                  value={offlineApproveModal.note}
+                  onChange={(e) => setOfflineApproveModal((p) => ({ ...p, note: e.target.value }))}
+                  placeholder="VD: Giám đốc đã ký bản giấy A4 ngày 27/12/2026..."
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg outline-none focus:border-teal-500"
+                />
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button type="button" onClick={() => setOfflineApproveModal(null)} className="px-3.5 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold cursor-pointer">
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={offlineApproveModal.busy}
+                  className="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-bold cursor-pointer"
+                >
+                  {offlineApproveModal.busy ? 'Đang xác nhận...' : 'Xác nhận Đã duyệt'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL GẮN SỐ CHỨNG TỪ ĐÃ CHI (TỪ SAO KÊ NH / PHIẾU CHI) ĐỂ ĐÓNG ĐNTT KHÔNG GHI TRÙNG */}
+      {linkVoucherModal && (
+        <div className="fixed inset-0 z-[90] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Gắn chứng từ đã chi (từ Sao kê / Quỹ)</h3>
+                <p className="text-[11px] text-slate-500">Đóng trạng thái Đã thanh toán cho {linkVoucherModal.request.request_code} mà KHÔNG sinh trùng bút toán</p>
+              </div>
+              <button type="button" onClick={() => setLinkVoucherModal(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                <i className="ph ph-x text-lg" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmLinkVoucher} className="p-5 space-y-3.5 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Chọn chứng từ chi (BN / PC) gần đây:</label>
+                <select
+                  value={linkVoucherModal.voucherNo}
+                  onChange={(e) => setLinkVoucherModal((p) => ({ ...p, voucherNo: e.target.value }))}
+                  className="w-full px-2.5 py-2 border border-slate-200 rounded-lg bg-white outline-none focus:border-teal-500"
+                >
+                  <option value="">-- Chọn từ danh sách chứng từ đã ghi sổ --</option>
+                  {recentOutflowVouchers.map((v) => (
+                    <option key={v.voucher_no} value={v.voucher_no}>
+                      {v.voucher_no} | {v.entry_date} | {formatVND(v.amount)} ₫ — {String(v.description || '').slice(0, 45)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Hoặc nhập trực tiếp số chứng từ:</label>
+                <input
+                  type="text"
+                  required
+                  value={linkVoucherModal.voucherNo}
+                  onChange={(e) => setLinkVoucherModal((p) => ({ ...p, voucherNo: e.target.value }))}
+                  placeholder="VD: BN-2612-0015 hoặc PC-2612-0003"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono outline-none focus:border-teal-500"
+                />
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button type="button" onClick={() => setLinkVoucherModal(null)} className="px-3.5 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold cursor-pointer">
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={linkVoucherModal.busy || !linkVoucherModal.voucherNo.trim()}
+                  className="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-bold cursor-pointer"
+                >
+                  {linkVoucherModal.busy ? 'Đang gắn...' : 'Xác nhận Đã chi'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

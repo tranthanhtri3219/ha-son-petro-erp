@@ -28,6 +28,7 @@ import GdtOneTouchPostDrawer from './GdtOneTouchPostDrawer';
 import GdtBatchAutoPostModal from './GdtBatchAutoPostModal';
 import GdtBatchPrintModal from './GdtBatchPrintModal';
 import VoucherDetailEditModal from './VoucherDetailEditModal';
+import PaymentPackagePrintModal from './PaymentPackagePrintModal';
 import ExcelImportExportBar from './ExcelImportExportBar';
 
 const fmtVnd = (n) => `${Math.round(Number(n || 0)).toLocaleString('vi-VN')} ₫`;
@@ -55,12 +56,14 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const { userProfile } = useAuth();
   const {
     stations = [],
+    partners = [],
     gdtInvoices: contextGdtInvoices = [],
     allJournalEntries = [],
     systemConfig = {},
     selectedAccountingMonth,
     refreshAccountingPeriod,
     refreshStationInfrastructure,
+    createRequest,
   } = useData();
 
   const voucherSummaryById = useMemo(() => {
@@ -114,10 +117,96 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState({ type: '', text: '' });
 
-  // Drawer hạch toán 1-chạm, Modal Xem/Sửa/Bỏ ghi MISA & Modal AI Định khoản hàng loạt
+  // Drawer hạch toán 1-chạm, Modal Xem/Sửa/Bỏ ghi MISA, Lập ĐNTT 1 chạm & Modal AI Định khoản hàng loạt
   const [postingInvoice, setPostingInvoice] = useState(null);
   const [editVoucherId, setEditVoucherId] = useState(null);
+  const [quickDnttForm, setQuickDnttForm] = useState(null);
+  const [quickDnttPackage, setQuickDnttPackage] = useState(null);
+  const [quickDnttBusy, setQuickDnttBusy] = useState(false);
   const [showBatchAutoPostModal, setShowBatchAutoPostModal] = useState(false);
+
+  const openQuickDnttForInvoices = (invList = []) => {
+    const valid = invList.filter(Boolean);
+    if (valid.length === 0) return;
+    const first = valid[0];
+    const totalAmt = valid.reduce((s, it) => s + Math.round(Number(it.total_amount || 0)), 0);
+    const refs = valid.map((it) => `${it.invoice_series ? `${it.invoice_series}/` : ''}${it.invoice_no} (${it.invoice_date || ''})`).join(', ');
+    const matchedPartner = (Array.isArray(partners) ? partners : []).find(
+      (p) => first.seller_tax_code && String(p.tax_code || '').trim() === String(first.seller_tax_code).trim()
+    );
+    setQuickDnttForm({
+      invoices: valid,
+      partner_id: matchedPartner?.id || null,
+      station_id: first.station_id || '',
+      title:
+        valid.length === 1
+          ? `Thanh toán HĐ ${first.invoice_series ? `${first.invoice_series}/` : ''}${first.invoice_no} — ${first.seller_name}`
+          : `Thanh toán ${valid.length} hóa đơn — ${first.seller_name}`,
+      beneficiary_info: first.seller_name || '',
+      amount: totalAmt,
+      payment_method: 'BANK_TRANSFER',
+      due_date: '',
+      reason: `Đề nghị thanh toán tiền hàng/dịch vụ cho ${first.seller_name} theo hóa đơn: ${refs}.`,
+    });
+  };
+
+  const handleSubmitQuickDntt = async (e) => {
+    e.preventDefault();
+    if (!quickDnttForm || typeof createRequest !== 'function') return;
+    setQuickDnttBusy(true);
+    try {
+      const invs = quickDnttForm.invoices || [];
+      const lineItems = invs.map((it) => ({
+        invoice_id: it.id,
+        invoice_ref: `${it.invoice_series ? `${it.invoice_series}/` : ''}${it.invoice_no}`,
+        invoice_date: it.invoice_date || '',
+        description: `HĐ ${it.invoice_series ? `${it.invoice_series}/` : ''}${it.invoice_no} ngày ${it.invoice_date || ''} — ${it.seller_name || ''}`,
+        qty_label: Array.isArray(it.items) && it.items.length > 0 ? `${it.items.length} mặt hàng` : '1 HĐ',
+        amount: Math.round(Number(it.total_amount || 0)),
+        line_total: Math.round(Number(it.total_amount || 0)),
+      }));
+      const created = await createRequest({
+        request_type: 'PAYMENT',
+        prefix: '#DNTT',
+        station_id: quickDnttForm.station_id || null,
+        partner_id: quickDnttForm.partner_id || null,
+        title: quickDnttForm.title,
+        amount: Math.round(Number(quickDnttForm.amount || 0)),
+        beneficiary_info: quickDnttForm.beneficiary_info,
+        reason: quickDnttForm.reason,
+        payment_method: quickDnttForm.payment_method || 'BANK_TRANSFER',
+        due_date: quickDnttForm.due_date || null,
+        is_tax_valid: true,
+        linked_invoice_ids: invs.map((it) => it.id),
+        payment_line_items: lineItems,
+      });
+      const printObj = {
+        id: created?.id || created?.request_id || `dntt-${Date.now()}`,
+        request_code: created?.request_code || '#DNTT',
+        request_type: 'PAYMENT',
+        title: quickDnttForm.title,
+        amount: Math.round(Number(quickDnttForm.amount || 0)),
+        beneficiary_info: quickDnttForm.beneficiary_info,
+        reason: quickDnttForm.reason,
+        payment_method: quickDnttForm.payment_method || 'BANK_TRANSFER',
+        due_date: quickDnttForm.due_date || null,
+        requester_name: userProfile?.full_name || 'Kế toán',
+        linked_invoice_ids: invs.map((it) => it.id),
+        payment_line_items: lineItems,
+        created_at: new Date().toISOString(),
+      };
+      setQuickDnttForm(null);
+      setBanner({
+        type: 'success',
+        text: `Đã tạo Đề nghị thanh toán ${printObj.request_code} cho ${invs.length} hóa đơn! Đang mở bản in trọn bộ hồ sơ A4 để Sếp ký.`,
+      });
+      setQuickDnttPackage(printObj);
+    } catch (err) {
+      setBanner({ type: 'error', text: err?.message || 'Không thể lập Đề nghị thanh toán.' });
+    } finally {
+      setQuickDnttBusy(false);
+    }
+  };
 
   // Tick chọn nhiều hóa đơn OUTBOUND để ghép / gỡ ghép M16
   const [selectedIds, setSelectedIds] = useState([]);
@@ -1171,6 +1260,17 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
               <span>Tải chi tiết &amp; XML ({missingOriginalOnPage})</span>
             </button>
           )}
+          {direction === 'INBOUND' && selectedIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openQuickDnttForInvoices(rows.filter((r) => selectedIds.includes(r.id)))}
+              title="Gộp các hóa đơn mua vào đang tích chọn thành 1 Đề nghị thanh toán & In trọn bộ hồ sơ A4"
+              className="px-3 py-2 rounded-lg text-xs font-bold border border-sky-400 bg-sky-600 hover:bg-sky-700 text-white flex items-center gap-1.5 cursor-pointer"
+            >
+              <i className="ph ph-file-plus text-sm" />
+              <span>Lập ĐNTT gộp ({selectedIds.length})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => handleOpenSyncModal('FULL')}
@@ -1819,6 +1919,17 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                             <i className="ph ph-eye text-xs" />
                             Xem HĐ
                           </button>
+                          {direction === 'INBOUND' && !blocked && (
+                            <button
+                              type="button"
+                              onClick={() => openQuickDnttForInvoices([row])}
+                              title="Tạo Đề nghị thanh toán từ hóa đơn này & In trọn bộ hồ sơ trình Sếp ký A4"
+                              className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800 cursor-pointer inline-flex items-center gap-1"
+                            >
+                              <i className="ph ph-file-plus text-xs" />
+                              Lập ĐNTT
+                            </button>
+                          )}
                           {row.pdf_storage_path && (
                             <PrivateAttachmentPreview
                               storagePath={row.pdf_storage_path}
@@ -2443,6 +2554,103 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
           loadRows();
         }}
       />
+
+      {/* Modal Tạo nhanh Đề nghị thanh toán từ Hóa đơn & mở In trọn bộ A4 */}
+      {quickDnttForm && (
+        <div className="fixed inset-0 z-[90] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-teal-50/50">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Lập Đề nghị thanh toán từ Hóa đơn</h3>
+                <p className="text-[11px] text-slate-500">
+                  Đã chọn {quickDnttForm.invoices.length} hóa đơn — tạo xong tự mở bản In trọn bộ A4 (ĐNTT + Hóa đơn + PNK)
+                </p>
+              </div>
+              <button type="button" onClick={() => setQuickDnttForm(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                <i className="ph ph-x text-lg" />
+              </button>
+            </div>
+            <form onSubmit={handleSubmitQuickDntt} className="p-5 space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Tiêu đề đề nghị *</label>
+                <input
+                  type="text"
+                  required
+                  value={quickDnttForm.title}
+                  onChange={(e) => setQuickDnttForm((p) => ({ ...p, title: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg outline-none focus:border-teal-500"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Số tiền đề nghị (VNĐ) *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={quickDnttForm.amount}
+                    onChange={(e) => setQuickDnttForm((p) => ({ ...p, amount: Number(e.target.value || 0) }))}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono font-bold outline-none focus:border-teal-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Hình thức thanh toán</label>
+                  <select
+                    value={quickDnttForm.payment_method}
+                    onChange={(e) => setQuickDnttForm((p) => ({ ...p, payment_method: e.target.value }))}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white outline-none focus:border-teal-500"
+                  >
+                    <option value="BANK_TRANSFER">Chuyển khoản NH (UNC)</option>
+                    <option value="CASH">Tiền mặt (Phiếu chi)</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Đơn vị thụ hưởng (NCC)</label>
+                <input
+                  type="text"
+                  value={quickDnttForm.beneficiary_info}
+                  onChange={(e) => setQuickDnttForm((p) => ({ ...p, beneficiary_info: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg outline-none focus:border-teal-500"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Nội dung / Lý do thanh toán *</label>
+                <textarea
+                  rows={3}
+                  required
+                  value={quickDnttForm.reason}
+                  onChange={(e) => setQuickDnttForm((p) => ({ ...p, reason: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg outline-none focus:border-teal-500"
+                />
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button type="button" onClick={() => setQuickDnttForm(null)} className="px-3.5 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold cursor-pointer">
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={quickDnttBusy}
+                  className="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <i className="ph ph-printer text-sm" />
+                  {quickDnttBusy ? 'Đang tạo...' : 'Lưu ĐNTT & In trọn bộ A4'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {quickDnttPackage && (
+        <PaymentPackagePrintModal
+          isOpen={Boolean(quickDnttPackage)}
+          onClose={() => setQuickDnttPackage(null)}
+          request={quickDnttPackage}
+          companyLegal={systemConfig?.companyLegal}
+          companyId={userProfile?.company_id || null}
+        />
+      )}
 
       {/* Modal Xem / Bỏ ghi / Sửa / Xóa chứng từ chuẩn MISA */}
       {editVoucherId && (
