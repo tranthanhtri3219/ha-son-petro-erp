@@ -12,6 +12,7 @@ import CurrencyInput from '../components/CurrencyInput';
 import ErpProcessHub from '../components/ErpProcessHub';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import VoucherDetailEditModal from '../components/VoucherDetailEditModal';
+import SearchableSelect from '../components/SearchableSelect';
 import Requests from './Requests';
 import {
   parseBankStatementFile,
@@ -2396,69 +2397,70 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                                 )}
                               </td>
                               <td className="p-2 align-top">
-                                <select
+                                <SearchableSelect
+                                  size="xs"
+                                  allowEmpty
                                   value={row.partnerId || ''}
-                                  onChange={(e) => {
-                                    const nextId = e.target.value || null;
+                                  placeholder={needsPartner ? '-- Chọn đối tượng (131/331) --' : '-- Không bắt buộc --'}
+                                  emptyLabel={needsPartner ? '-- Chọn đối tượng (131/331) --' : '-- Không bắt buộc --'}
+                                  searchPlaceholder="Gõ tên NCC, KH, MST..."
+                                  dropdownMinWidth={320}
+                                  options={partnerSelectOptions.map((opt) => ({
+                                    value: String(opt.id || ''),
+                                    label: opt.label,
+                                    sublabel: opt.tax || opt.code || '',
+                                    keywords: `${opt.name} ${opt.tax} ${opt.code}`,
+                                  }))}
+                                  onChange={(nextVal) => {
+                                    const nextId = nextVal || null;
                                     const found = partnerSelectOptions.find((p) => String(p.id) === String(nextId));
                                     handleUpdateImportedStmtField(row.id, {
                                       partnerId: nextId,
                                       partnerName: found?.name || '',
                                     });
                                   }}
-                                  className={`w-full px-2 py-1.5 border rounded text-[11px] bg-white outline-none ${
+                                  className={
                                     isMissingPartner
                                       ? 'border-amber-400 text-amber-900 bg-amber-50/40'
-                                      : 'border-slate-200 text-slate-700 focus:border-teal-500'
-                                  }`}
-                                >
-                                  <option value="">
-                                    {needsPartner ? '-- Chọn đối tượng (131/331) --' : '-- Không bắt buộc --'}
-                                  </option>
-                                  {partnerSelectOptions.map((opt) => (
-                                    <option key={opt.id || opt.code} value={opt.id || ''}>
-                                      {opt.label}
-                                    </option>
-                                  ))}
-                                </select>
+                                      : ''
+                                  }
+                                />
                               </td>
                               <td className="p-2 align-top">
-                                <select
+                                <SearchableSelect
+                                  size="xs"
                                   value={row.suggestedDebit || ''}
-                                  onChange={(e) =>
-                                    handleUpdateImportedStmtField(row.id, { suggestedDebit: e.target.value })
+                                  placeholder="Chọn TK Nợ"
+                                  searchPlaceholder="Gõ mã TK (vd: 331, 6427)..."
+                                  dropdownMinWidth={260}
+                                  options={stmtAccountOptions.map((opt) => ({
+                                    value: opt.code,
+                                    label: opt.label,
+                                    keywords: `${opt.code} ${opt.label}`,
+                                  }))}
+                                  onChange={(val) =>
+                                    handleUpdateImportedStmtField(row.id, { suggestedDebit: val })
                                   }
-                                  className="w-full px-1.5 py-1.5 border border-slate-200 focus:border-teal-500 rounded font-mono text-[11px] font-semibold text-slate-800 bg-white outline-none cursor-pointer"
-                                >
-                                  {row.suggestedDebit &&
-                                    !stmtAccountOptions.some((o) => o.code === row.suggestedDebit) && (
-                                      <option value={row.suggestedDebit}>{row.suggestedDebit}</option>
-                                    )}
-                                  {stmtAccountOptions.map((opt) => (
-                                    <option key={`dr-${opt.code}`} value={opt.code}>
-                                      {opt.label}
-                                    </option>
-                                  ))}
-                                </select>
+                                  className="font-mono font-semibold"
+                                />
                               </td>
                               <td className="p-2 align-top">
-                                <select
+                                <SearchableSelect
+                                  size="xs"
                                   value={row.suggestedCredit || ''}
-                                  onChange={(e) =>
-                                    handleUpdateImportedStmtField(row.id, { suggestedCredit: e.target.value })
+                                  placeholder="Chọn TK Có"
+                                  searchPlaceholder="Gõ mã TK (vd: 1121, 131)..."
+                                  dropdownMinWidth={260}
+                                  options={stmtAccountOptions.map((opt) => ({
+                                    value: opt.code,
+                                    label: opt.label,
+                                    keywords: `${opt.code} ${opt.label}`,
+                                  }))}
+                                  onChange={(val) =>
+                                    handleUpdateImportedStmtField(row.id, { suggestedCredit: val })
                                   }
-                                  className="w-full px-1.5 py-1.5 border border-slate-200 focus:border-teal-500 rounded font-mono text-[11px] font-semibold text-slate-800 bg-white outline-none cursor-pointer"
-                                >
-                                  {row.suggestedCredit &&
-                                    !stmtAccountOptions.some((o) => o.code === row.suggestedCredit) && (
-                                      <option value={row.suggestedCredit}>{row.suggestedCredit}</option>
-                                    )}
-                                  {stmtAccountOptions.map((opt) => (
-                                    <option key={`cr-${opt.code}`} value={opt.code}>
-                                      {opt.label}
-                                    </option>
-                                  ))}
-                                </select>
+                                  className="font-mono font-semibold"
+                                />
                               </td>
                               <td
                                 className={`p-2.5 align-top pt-3 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
@@ -3808,17 +3810,17 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                     </div>
                     <div>
                       <label className="block font-semibold text-slate-600 mb-1">TK Đối ứng *</label>
-                      <select
+                      <SearchableSelect
                         value={bankModal.contra_account}
-                        onChange={(e) => setBankModal((p) => ({ ...p, contra_account: e.target.value }))}
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-[var(--radius-md)] font-mono font-bold"
-                      >
-                        {TT99_CHART_OF_ACCOUNTS.map((acc) => (
-                          <option key={acc.code} value={acc.code}>
-                            {acc.code} — {acc.name}
-                          </option>
-                        ))}
-                      </select>
+                        searchPlaceholder="Gõ mã hoặc tên tài khoản..."
+                        dropdownMinWidth={300}
+                        options={TT99_CHART_OF_ACCOUNTS.map((acc) => ({
+                          value: acc.code,
+                          label: `${acc.code} — ${acc.name}`,
+                        }))}
+                        onChange={(val) => setBankModal((p) => ({ ...p, contra_account: val }))}
+                        className="font-mono font-bold py-2 bg-slate-50"
+                      />
                     </div>
                   </div>
 

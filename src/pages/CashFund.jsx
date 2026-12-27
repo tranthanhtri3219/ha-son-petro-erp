@@ -6,6 +6,7 @@ import ErpProcessHub from '../components/ErpProcessHub';
 import CurrencyInput from '../components/CurrencyInput';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import VoucherDetailEditModal from '../components/VoucherDetailEditModal';
+import SearchableSelect from '../components/SearchableSelect';
 import PrivateAttachmentPreview from '../components/PrivateAttachmentPreview';
 import Requests from './Requests';
 import { getTodayVN, getCurrentMonthVN } from '../utils/vnDate';
@@ -1772,17 +1773,17 @@ export default function CashFund({ setActiveTab }) {
                   <label className="block font-semibold text-slate-600 mb-1">
                     {voucherModal.voucher_type === 'PT' ? 'TK Đối ứng (TK Có) *' : 'TK Đối ứng (TK Nợ) *'}
                   </label>
-                  <select
+                  <SearchableSelect
                     value={voucherModal.contra_account}
-                    onChange={(e) => setVoucherModal((prev) => ({ ...prev, contra_account: e.target.value }))}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-[var(--radius-md)] font-mono font-bold text-slate-900"
-                  >
-                    {TT99_CHART_OF_ACCOUNTS.map((acc) => (
-                      <option key={acc.code} value={acc.code}>
-                        {acc.code} — {acc.name}
-                      </option>
-                    ))}
-                  </select>
+                    searchPlaceholder="Gõ mã hoặc tên tài khoản..."
+                    dropdownMinWidth={300}
+                    options={TT99_CHART_OF_ACCOUNTS.map((acc) => ({
+                      value: acc.code,
+                      label: `${acc.code} — ${acc.name}`,
+                    }))}
+                    onChange={(val) => setVoucherModal((prev) => ({ ...prev, contra_account: val }))}
+                    className="font-mono font-bold py-2 bg-slate-50"
+                  />
                 </div>
               </div>
 

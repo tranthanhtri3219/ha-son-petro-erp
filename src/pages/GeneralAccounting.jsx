@@ -5,6 +5,7 @@ import DocStatusBadge from '../components/DocStatusBadge';
 import DocumentUnlockModal from '../components/DocumentUnlockModal';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import VoucherDetailEditModal from '../components/VoucherDetailEditModal';
+import SearchableSelect from '../components/SearchableSelect';
 import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import AccountingHealthCheckWidget from '../components/AccountingHealthCheckWidget';
 import CurrencyInput, { parseCurrencyString } from '../components/CurrencyInput';
@@ -2386,10 +2387,17 @@ export default function GeneralAccounting({ setActiveTab }) {
                           />
                         </td>
                         <td className="p-1.5">
-                          <select
+                          <SearchableSelect
+                            size="xs"
                             value={ln.debit_account}
-                            onChange={(e) => {
-                              const val = e.target.value;
+                            placeholder="TK Nợ"
+                            searchPlaceholder="Gõ mã TK Nợ..."
+                            dropdownMinWidth={260}
+                            options={TT99_CHART_OF_ACCOUNTS.map((acc) => ({
+                              value: acc.code,
+                              label: `${acc.code} - ${acc.name}`,
+                            }))}
+                            onChange={(val) => {
                               setNvkForm((prev) => ({
                                 ...prev,
                                 lines: prev.lines.map((row) =>
@@ -2404,62 +2412,63 @@ export default function GeneralAccounting({ setActiveTab }) {
                                 ),
                               }));
                             }}
-                            className="w-full px-2 py-1.5 border border-slate-200 rounded-lg font-mono font-bold text-teal-700"
-                          >
-                            {TT99_CHART_OF_ACCOUNTS.map((acc) => (
-                              <option key={acc.code} value={acc.code}>
-                                {acc.code} - {acc.name.slice(0, 18)}
-                              </option>
-                            ))}
-                          </select>
+                            className="font-mono font-bold text-teal-700"
+                          />
                         </td>
                         <td className="p-1.5">
-                          <select
+                          <SearchableSelect
+                            size="xs"
                             value={ln.credit_account}
-                            onChange={(e) =>
+                            placeholder="TK Có"
+                            searchPlaceholder="Gõ mã TK Có..."
+                            dropdownMinWidth={260}
+                            options={TT99_CHART_OF_ACCOUNTS.map((acc) => ({
+                              value: acc.code,
+                              label: `${acc.code} - ${acc.name}`,
+                            }))}
+                            onChange={(val) =>
                               setNvkForm((prev) => ({
                                 ...prev,
-                                lines: prev.lines.map((row) => (row.id === ln.id ? { ...row, credit_account: e.target.value } : row)),
+                                lines: prev.lines.map((row) => (row.id === ln.id ? { ...row, credit_account: val } : row)),
                               }))
                             }
-                            className="w-full px-2 py-1.5 border border-slate-200 rounded-lg font-mono font-bold text-emerald-700"
-                          >
-                            {TT99_CHART_OF_ACCOUNTS.map((acc) => (
-                              <option key={acc.code} value={acc.code}>
-                                {acc.code} - {acc.name.slice(0, 18)}
-                              </option>
-                            ))}
-                          </select>
+                            className="font-mono font-bold text-emerald-700"
+                          />
                         </td>
                         <td className="p-1.5">
-                          <select
+                          <SearchableSelect
+                            size="xs"
+                            allowEmpty
                             value={ln.partner_id}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              const pObj = (partners || []).find((p) => (p.tax_code || p.partner_code || p.full_name) === val);
+                            placeholder={needsPartner ? '* Chọn đối tượng...' : '— Không bắt buộc —'}
+                            emptyLabel={needsPartner ? '* Chọn đối tượng...' : '— Không bắt buộc —'}
+                            searchPlaceholder="Gõ tên NCC, KH, MST..."
+                            dropdownMinWidth={300}
+                            options={(partners || []).map((p) => {
+                              const key = p.tax_code || p.partner_code || p.full_name || p.partner_name;
+                              const name = p.short_name || p.partner_name || p.full_name || p.company_name || key;
+                              return {
+                                value: String(key || ''),
+                                label: name,
+                                sublabel: p.tax_code || p.partner_code || '',
+                                keywords: `${p.partner_name || ''} ${p.full_name || ''} ${p.short_name || ''} ${p.tax_code || ''} ${p.partner_code || ''}`,
+                              };
+                            })}
+                            onChange={(val) => {
+                              const pObj = (partners || []).find((p) => (p.tax_code || p.partner_code || p.full_name || p.partner_name) === val);
                               setNvkForm((prev) => ({
                                 ...prev,
                                 lines: prev.lines.map((row) =>
                                   row.id === ln.id
-                                    ? { ...row, partner_id: val, partner_name: pObj?.full_name || pObj?.company_name || val }
+                                    ? { ...row, partner_id: val, partner_name: pObj?.partner_name || pObj?.full_name || pObj?.company_name || val }
                                     : row
                                 ),
                               }));
                             }}
-                            className={`w-full px-2 py-1.5 border rounded-lg text-xs ${
-                              needsPartner && !ln.partner_id ? 'border-rose-300 bg-rose-50 font-semibold' : 'border-slate-200'
-                            }`}
-                          >
-                            <option value="">{needsPartner ? '* Chọn đối tượng...' : '— Không bắt buộc —'}</option>
-                            {(partners || []).map((p) => {
-                              const key = p.tax_code || p.partner_code || p.full_name;
-                              return (
-                                <option key={p.id || key} value={key}>
-                                  {p.short_name || p.full_name || p.company_name}
-                                </option>
-                              );
-                            })}
-                          </select>
+                            className={
+                              needsPartner && !ln.partner_id ? 'border-rose-300 bg-rose-50 font-semibold' : ''
+                            }
+                          />
                         </td>
                         <td className="p-1.5">
                           <select

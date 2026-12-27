@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useData } from '../contexts/DataContext';
+import SearchableSelect from './SearchableSelect';
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
 import { isSupabaseMode } from '../utils/dataMode';
 import {
@@ -515,19 +516,22 @@ export default function VoucherDetailEditModal({
                   </div>
                   <div className="md:col-span-5">
                     <label className="block text-[11px] font-semibold text-slate-500 mb-1">Đối tượng (KH / NCC / Cổ đông)</label>
-                    <select
+                    <SearchableSelect
                       disabled={!isDraft}
+                      allowEmpty
                       value={formHeader.partner_id || ''}
-                      onChange={(e) => setFormHeader((p) => ({ ...p, partner_id: e.target.value }))}
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white disabled:bg-slate-100 disabled:text-slate-600 outline-none focus:border-teal-500"
-                    >
-                      <option value="">-- Không gắn đối tượng --</option>
-                      {sortedPartners.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.partner_name || p.name} {p.tax_code ? `(${p.tax_code})` : p.partner_code ? `(${p.partner_code})` : ''}
-                        </option>
-                      ))}
-                    </select>
+                      placeholder="-- Không gắn đối tượng --"
+                      emptyLabel="-- Không gắn đối tượng --"
+                      searchPlaceholder="Gõ tên NCC, KH, MST..."
+                      dropdownMinWidth={320}
+                      options={sortedPartners.map((p) => ({
+                        value: String(p.id),
+                        label: `${p.partner_name || p.name}${p.tax_code ? ` (${p.tax_code})` : p.partner_code ? ` (${p.partner_code})` : ''}`,
+                        sublabel: p.tax_code || p.partner_code || '',
+                        keywords: `${p.partner_name || p.name} ${p.short_name || ''} ${p.tax_code || ''} ${p.partner_code || ''}`,
+                      }))}
+                      onChange={(val) => setFormHeader((p) => ({ ...p, partner_id: val }))}
+                    />
                   </div>
                   <div className="md:col-span-12">
                     <label className="block text-[11px] font-semibold text-slate-500 mb-1">Diễn giải chứng từ</label>
@@ -585,38 +589,36 @@ export default function VoucherDetailEditModal({
                               />
                             </td>
                             <td className="p-2">
-                              <select
+                              <SearchableSelect
+                                size="xs"
                                 disabled={!isDraft}
                                 value={ln.debit_account}
-                                onChange={(e) => updateLine(idx, { debit_account: e.target.value })}
-                                className="w-full px-1.5 py-1.5 rounded border border-slate-200 font-mono text-[11px] font-semibold text-slate-800 bg-white disabled:bg-slate-50 disabled:border-transparent outline-none focus:border-teal-500"
-                              >
-                                {ln.debit_account && !accountOptions.some((o) => o.code === ln.debit_account) && (
-                                  <option value={ln.debit_account}>{ln.debit_account}</option>
-                                )}
-                                {accountOptions.map((opt) => (
-                                  <option key={`d-${opt.code}`} value={opt.code}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
+                                placeholder="TK Nợ"
+                                searchPlaceholder="Gõ mã TK..."
+                                dropdownMinWidth={260}
+                                options={accountOptions.map((opt) => ({
+                                  value: opt.code,
+                                  label: opt.label,
+                                }))}
+                                onChange={(val) => updateLine(idx, { debit_account: val })}
+                                className="font-mono font-semibold"
+                              />
                             </td>
                             <td className="p-2">
-                              <select
+                              <SearchableSelect
+                                size="xs"
                                 disabled={!isDraft}
                                 value={ln.credit_account}
-                                onChange={(e) => updateLine(idx, { credit_account: e.target.value })}
-                                className="w-full px-1.5 py-1.5 rounded border border-slate-200 font-mono text-[11px] font-semibold text-slate-800 bg-white disabled:bg-slate-50 disabled:border-transparent outline-none focus:border-teal-500"
-                              >
-                                {ln.credit_account && !accountOptions.some((o) => o.code === ln.credit_account) && (
-                                  <option value={ln.credit_account}>{ln.credit_account}</option>
-                                )}
-                                {accountOptions.map((opt) => (
-                                  <option key={`c-${opt.code}`} value={opt.code}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
+                                placeholder="TK Có"
+                                searchPlaceholder="Gõ mã TK..."
+                                dropdownMinWidth={260}
+                                options={accountOptions.map((opt) => ({
+                                  value: opt.code,
+                                  label: opt.label,
+                                }))}
+                                onChange={(val) => updateLine(idx, { credit_account: val })}
+                                className="font-mono font-semibold"
+                              />
                             </td>
                             <td className="p-2 text-right">
                               {isDraft ? (

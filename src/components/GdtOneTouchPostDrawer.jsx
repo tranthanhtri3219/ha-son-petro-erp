@@ -13,6 +13,7 @@ import {
   buildValidatedStationSplits,
 } from '../services/stationAllocationService';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
+import SearchableSelect from './SearchableSelect';
 import { getEffectiveChartOfAccounts } from '../utils/tt99CustomAccounts';
 import { matchFuelItem, resolveInvoiceItemDisplayName } from '../utils/fuelMatcher';
 import { buildDescriptiveVoucherNarration, findContractB2BCustomer } from '../utils/gdtAutoClassifyEngine';
@@ -701,21 +702,22 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                       </button>
                     )}
                   </div>
-                  <select
+                  <SearchableSelect
+                    allowEmpty
                     value={partnerId}
-                    onChange={(e) => setPartnerId(e.target.value)}
-                    className="w-full px-2.5 py-2 text-xs rounded-lg border border-[var(--line)] bg-white"
-                  >
-                    <option value="">
-                      {poolToRetail ? '-- Tự động gắn KHACH_LE (Khách lẻ & Vãng lai) --' : '-- Chọn đối tác --'}
-                    </option>
-                    {(partners || []).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.partner_code ? `[${p.partner_code}] ` : ''}
-                        {p.partner_name || p.name} {p.tax_code ? `(${p.tax_code})` : ''}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder={poolToRetail ? '-- Tự động gắn KHACH_LE (Khách lẻ & Vãng lai) --' : '-- Chọn đối tác --'}
+                    emptyLabel={poolToRetail ? '-- Tự động gắn KHACH_LE (Khách lẻ & Vãng lai) --' : '-- Chọn đối tác --'}
+                    searchPlaceholder="Gõ tên NCC, KH B2B hoặc MST..."
+                    dropdownMinWidth={320}
+                    options={(partners || []).map((p) => ({
+                      value: String(p.id),
+                      label: `${p.partner_code ? `[${p.partner_code}] ` : ''}${p.partner_name || p.name}${p.tax_code ? ` (${p.tax_code})` : ''}`,
+                      sublabel: p.tax_code || p.partner_code || '',
+                      keywords: `${p.partner_name || p.name} ${p.short_name || ''} ${p.tax_code || ''} ${p.partner_code || ''}`,
+                    }))}
+                    onChange={(val) => setPartnerId(val)}
+                    className="py-2 rounded-lg"
+                  />
                   {!isInbound && !isRetailOutbound && debitAccount.startsWith('131') && (
                     <label className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
                       <input
