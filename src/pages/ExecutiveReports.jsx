@@ -11,6 +11,7 @@ import { getTodayVN, getCurrentMonthVN } from '../utils/vnDate';
 import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import ExecutiveBriefTab from '../components/ExecutiveBriefTab';
 import ShareholderCapitalPanel from '../components/ShareholderCapitalPanel';
+import MisaReportParamBar from '../components/MisaReportParamBar';
 import * as XLSX from 'xlsx';
 import { exportExcelWithAudit, buildExportFooterText } from '../services/exportService';
 import { Badge, Button } from '../components/ui/IndustrialUI';
@@ -123,6 +124,25 @@ export default function ExecutiveReports({ setActiveTab }) {
   const [selectedHeatmapDay, setSelectedHeatmapDay] = useState(null);
   const [stationFilter, setStationFilter] = useState('ALL');
   const [reportMonth, setReportMonth] = useState(() => getCurrentMonthVN());
+  const [reportDateFrom, setReportDateFrom] = useState('2026-01-01');
+  const [reportDateTo, setReportDateTo] = useState('2026-12-31');
+
+  const handleReportMonthChange = (ym) => {
+    setReportMonth(ym);
+    if (ym && /^\d{4}-\d{2}$/.test(ym)) {
+      const r = getMonthDateRange(ym);
+      setReportDateFrom(r.fromDate);
+      setReportDateTo(r.toDate);
+    }
+  };
+
+  const handleReportDateRangeChange = (from, to) => {
+    setReportDateFrom(from);
+    setReportDateTo(to);
+    if (from && /^\d{4}-\d{2}/.test(from)) {
+      setReportMonth(from.slice(0, 7));
+    }
+  };
 
   const DEFAULT_B09_NOTES = {
     generalNotes: 'Công ty hoạt động liên tục, tình hình kinh doanh xăng dầu ổn định. Hệ thống E-Office kiểm soát 3 chiều Trụ bơm - Bồn ngầm - Hóa đơn điện tử theo Nghị định 70/2025/NĐ-CP và Thông tư 99/2025/TT-BTC.',
@@ -162,23 +182,21 @@ export default function ExecutiveReports({ setActiveTab }) {
     }
   };
 
-  // Động cơ tách lưỡng tính số dư B01-DN (TT 99/2025/TT-BTC)
+  // Động cơ tách lưỡng tính số dư B01-DN (TT 99/2025/TT-BTC) theo khoảng ngày MISA
   const b01Bifurcated = useMemo(() => {
-    const range = getMonthDateRange(reportMonth);
     return computeB01BifurcatedBalances(
-      range.fromDate,
-      range.toDate,
+      reportDateFrom,
+      reportDateTo,
       openingBalances,
       allJournalEntries,
       partners || []
     );
-  }, [reportMonth, openingBalances, allJournalEntries, partners]);
+  }, [reportDateFrom, reportDateTo, openingBalances, allJournalEntries, partners]);
 
   // Số dư tiền mặt TK 1111 và tiền gửi TK 1121 chuẩn sổ cái cho B01-DN (P0-3)
   const b01LedgerCash = useMemo(() => {
-    const range = getMonthDateRange(reportMonth);
-    const bal111 = computeAccountBalance('1111', range.fromDate, range.toDate, openingBalances, allJournalEntries);
-    const bal112 = computeAccountBalance('1121', range.fromDate, range.toDate, openingBalances, allJournalEntries);
+    const bal111 = computeAccountBalance('1111', reportDateFrom, reportDateTo, openingBalances, allJournalEntries);
+    const bal112 = computeAccountBalance('1121', reportDateFrom, reportDateTo, openingBalances, allJournalEntries);
     const cash111 = Number(bal111?.closeDebit || 0);
     const cash112 = Number(bal112?.closeDebit || 0);
     return {
@@ -186,7 +204,7 @@ export default function ExecutiveReports({ setActiveTab }) {
       cash112,
       cashTotal: cash111 + cash112,
     };
-  }, [reportMonth, openingBalances, allJournalEntries]);
+  }, [reportDateFrom, reportDateTo, openingBalances, allJournalEntries]);
 
   // Tính toán Báo cáo Lưu chuyển tiền tệ (Mẫu B03-DN, Phương pháp Trực tiếp chuẩn TT99)
   const cashFlowData = useMemo(() => {
@@ -218,7 +236,9 @@ export default function ExecutiveReports({ setActiveTab }) {
     let totalCredit1121 = 0;
 
     (allJournalEntries || []).forEach((je) => {
-      if (reportMonth && je.entry_date && !je.entry_date.startsWith(reportMonth)) return;
+      const d = String(je.entry_date || '').slice(0, 10);
+      if (reportDateFrom && d && d < reportDateFrom) return;
+      if (reportDateTo && d && d > reportDateTo) return;
       if (stationFilter !== 'ALL' && je.station_code) {
         const curStation = stations.find((s) => sameStationId(s.id, stationFilter));
         if (curStation && je.station_code !== curStation.station_code) return;
@@ -328,7 +348,7 @@ export default function ExecutiveReports({ setActiveTab }) {
       diff,
       isBalanced,
     };
-  }, [allJournalEntries, openingBalances, INITIAL_OPENING_BALANCES, reportMonth, stationFilter, stations]);
+  }, [allJournalEntries, openingBalances, INITIAL_OPENING_BALANCES, reportDateFrom, reportDateTo, stationFilter, stations]);
 
   const formatVND = (num) =>
     new Intl.NumberFormat('vi-VN').format(Math.round(Number(num || 0)));
@@ -599,9 +619,8 @@ export default function ExecutiveReports({ setActiveTab }) {
       const matchStation =
         stationFilter === 'ALL' || sameStationId(s.station_id, stationFilter);
       if (!matchStation) return false;
-      if (reportMonth && s.shift_date) {
-        return String(s.shift_date).startsWith(reportMonth);
-      }
+      if (reportDateFrom && s.shift_date && String(s.shift_date).slice(0, 10) < reportDateFrom) return false;
+      if (reportDateTo && s.shift_date && String(s.shift_date).slice(0, 10) > reportDateTo) return false;
       return true;
     });
 
@@ -670,7 +689,7 @@ export default function ExecutiveReports({ setActiveTab }) {
     });
 
     return rows;
-  }, [shiftLogs, stationFilter, reportMonth, currentRetailPrices]);
+  }, [shiftLogs, stationFilter, reportDateFrom, reportDateTo, currentRetailPrices]);
 
   // Đồng bộ cả 2 tên biến để không còn tham chiếu thừa
   const nozzleInvoiceRows = salesByNozzle;
@@ -1072,7 +1091,7 @@ export default function ExecutiveReports({ setActiveTab }) {
               <input
                 type="month"
                 value={reportMonth}
-                onChange={(e) => setReportMonth(e.target.value)}
+                onChange={(e) => handleReportMonthChange(e.target.value)}
                 className="px-2.5 py-1.5 border border-slate-200 rounded-lg font-bold text-slate-900 bg-white"
               />
             </div>
@@ -1751,6 +1770,23 @@ export default function ExecutiveReports({ setActiveTab }) {
               </div>
             </div>
 
+            {/* Thanh tham số chọn kỳ BCTC chuẩn MISA (Cả năm / Quý / Tháng / Từ ngày -> Đến ngày / Trạm) */}
+            <MisaReportParamBar
+              title="Tham số Báo cáo Tài chính (TT99)"
+              compact
+              dateFrom={reportDateFrom}
+              dateTo={reportDateTo}
+              onDateChange={handleReportDateRangeChange}
+              stationFilter={stationFilter}
+              onStationChange={setStationFilter}
+              stations={stations}
+              onReset={() => {
+                setReportDateFrom('2026-01-01');
+                setReportDateTo('2026-12-31');
+                setStationFilter('ALL');
+              }}
+            />
+
             {/* 5 Thẻ Chọn Biểu Mẫu Chuẩn Thông tư 99/2025/TT-BTC */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
               {REPORT_TABS.map((tab) => (
@@ -1799,7 +1835,7 @@ export default function ExecutiveReports({ setActiveTab }) {
                 {currentReportMeta.officialTitle}
               </h2>
               <p className="text-xs text-slate-600">
-                Kỳ báo cáo: <b>Tháng {reportMonth.split('-')[1]} Năm {reportMonth.split('-')[0]}</b> • Ngày lập biểu:{' '}
+                Kỳ báo cáo: <b>Từ {reportDateFrom} đến {reportDateTo}</b> • Ngày lập biểu:{' '}
                 <b>{new Date().toLocaleDateString('vi-VN')}</b> • Đơn vị tính: <b>VNĐ / Lít</b>
               </p>
             </div>

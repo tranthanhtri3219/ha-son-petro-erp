@@ -13,6 +13,7 @@ import ErpProcessHub from '../components/ErpProcessHub';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import VoucherDetailEditModal from '../components/VoucherDetailEditModal';
 import SearchableSelect from '../components/SearchableSelect';
+import MisaReportParamBar from '../components/MisaReportParamBar';
 import Requests from './Requests';
 import {
   parseBankStatementFile,
@@ -96,6 +97,9 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
   });
   const [bankVoucherFilter, setBankVoucherFilter] = useState('ALL');
   const [bankVoucherSearch, setBankVoucherSearch] = useState('');
+  const [bvDateFrom, setBvDateFrom] = useState('2026-01-01');
+  const [bvDateTo, setBvDateTo] = useState('2026-12-31');
+  const [bvPartnerFilter, setBvPartnerFilter] = useState('');
   const [previewVoucherData, setPreviewVoucherData] = useState(null);
   const [editVoucherTarget, setEditVoucherTarget] = useState(null);
   const [bankModal, setBankModal] = useState(null);
@@ -122,6 +126,8 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
   const [cashflowAccountFilter, setCashflowAccountFilter] = useState('ALL'); // 'ALL' | '111' | '112'
   const [cashflowSourceFilter, setCashflowSourceFilter] = useState('ALL'); // 'ALL' | 'SHIFT_M16' | 'CREDIT_B2B' | 'EXPENSE_OP' | 'BANK_LOAN'
   const [cashflowSearch, setCashflowSearch] = useState('');
+  const [cfDateFrom, setCfDateFrom] = useState('2026-01-01');
+  const [cfDateTo, setCfDateTo] = useState('2026-12-31');
 
   // Bộ lọc bảng KUNN
   const [selectedBankFilter, setSelectedBankFilter] = useState('ALL');
@@ -487,6 +493,10 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
     const term = (cashflowSearch || searchQuery || '').trim().toLowerCase();
 
     return list.filter((t) => {
+      // 0. Lọc theo khoảng ngày MISA
+      const d = String(t?.date || t?.entry_date || t?.voucher_date || '').slice(0, 10);
+      if (cfDateFrom && d && d < cfDateFrom) return false;
+      if (cfDateTo && d && d > cfDateTo) return false;
       // 1. Lọc theo Tài khoản
       if (cashflowAccountFilter !== 'ALL') {
         if (!t?.account_code || !String(t.account_code).startsWith(cashflowAccountFilter)) {
@@ -508,7 +518,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       }
       return true;
     });
-  }, [liveCashflowLedger?.transactions, cashflowAccountFilter, cashflowSourceFilter, cashflowSearch, searchQuery]);
+  }, [liveCashflowLedger?.transactions, cashflowAccountFilter, cashflowSourceFilter, cashflowSearch, searchQuery, cfDateFrom, cfDateTo]);
 
   // Thống kê nhanh theo bộ lọc Sổ Dòng Tiền
   const cashflowStats = useMemo(() => {
@@ -611,6 +621,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
         voucher_type: vType,
         voucher_date: fromVault?.voucher_date || je.entry_date || getTodayVN(),
         station_id: fromVault?.station_id || je.station_code || 'VP',
+        partner_id: je.partner_id || fromVault?.partner_id || null,
         partner_name: resolvedPartner,
         partner_tax_code: fromVault?.partner_tax_code || '',
         reason: fromVault?.reason || je.description || '',
@@ -641,6 +652,10 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
   const filteredBankVouchers = useMemo(() => {
     const q = bankVoucherSearch.trim().toLowerCase();
     return bankVouchersList.filter((v) => {
+      const d = String(v.voucher_date || '').slice(0, 10);
+      if (bvDateFrom && d && d < bvDateFrom) return false;
+      if (bvDateTo && d && d > bvDateTo) return false;
+      if (bvPartnerFilter && String(v.partner_id || '') !== String(bvPartnerFilter)) return false;
       if (bankVoucherFilter !== 'ALL') {
         const matchesAcc =
           v.debit_account === bankVoucherFilter ||
@@ -654,7 +669,7 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       }
       return true;
     });
-  }, [bankVouchersList, bankVoucherFilter, bankVoucherSearch]);
+  }, [bankVouchersList, bankVoucherFilter, bankVoucherSearch, bvDateFrom, bvDateTo, bvPartnerFilter, bankAccountsList]);
 
   // Số dư từng TK ngân hàng (S08-DN)
   const perBankBalances = useMemo(() => {
@@ -1724,6 +1739,28 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       {/* SUBTAB MỚI 2: THU, CHI TIỀN GỬI (1121) + IN A4 BC / UNC */}
       {activeSubTab === 'bank_vouchers' && (
         <div className="space-y-4">
+          <MisaReportParamBar
+            title="Tham số Thu, Chi Tiền gửi"
+            compact
+            dateFrom={bvDateFrom}
+            dateTo={bvDateTo}
+            onDateChange={(f, t) => {
+              setBvDateFrom(f);
+              setBvDateTo(t);
+            }}
+            partnerFilter={bvPartnerFilter}
+            onPartnerChange={setBvPartnerFilter}
+            partners={partners}
+            searchText={bankVoucherSearch}
+            onSearchChange={setBankVoucherSearch}
+            onReset={() => {
+              setBvDateFrom('2026-01-01');
+              setBvDateTo('2026-12-31');
+              setBvPartnerFilter('');
+              setBankVoucherSearch('');
+              setBankVoucherFilter('ALL');
+            }}
+          />
           <div className="bg-white rounded-[var(--radius-lg)] px-5 py-3-[0_2px_10px_-3px_rgba(15,23,42,0.04)] border border-slate-100/80 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -2550,6 +2587,25 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       {/* NỘI DUNG SUBTAB 0: SỔ DÒNG TIỀN HỢP NHẤT (TK 111, 112) */}
       {activeSubTab === 'cashflow_ledger' && (
         <div className="space-y-4">
+          <MisaReportParamBar
+            title="Tham số Sổ Tiền mặt & Ngân hàng (S08-DN)"
+            compact
+            dateFrom={cfDateFrom}
+            dateTo={cfDateTo}
+            onDateChange={(f, t) => {
+              setCfDateFrom(f);
+              setCfDateTo(t);
+            }}
+            searchText={cashflowSearch}
+            onSearchChange={setCashflowSearch}
+            onReset={() => {
+              setCfDateFrom('2026-01-01');
+              setCfDateTo('2026-12-31');
+              setCashflowAccountFilter('ALL');
+              setCashflowSourceFilter('ALL');
+              setCashflowSearch('');
+            }}
+          />
           {/* Thanh bộ lọc .soft-segmented theo Tài khoản và Nguồn phát sinh */}
           <div className="bg-white p-3.5 rounded-[var(--radius-lg)] border border-slate-100/90-slate-200/40 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">

@@ -6,6 +6,8 @@ import DocumentUnlockModal from '../components/DocumentUnlockModal';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import VoucherDetailEditModal from '../components/VoucherDetailEditModal';
 import SearchableSelect from '../components/SearchableSelect';
+import MisaReportParamBar from '../components/MisaReportParamBar';
+import AuditInspectionPanel from '../components/AuditInspectionPanel';
 import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import AccountingHealthCheckWidget from '../components/AccountingHealthCheckWidget';
 import CurrencyInput, { parseCurrencyString } from '../components/CurrencyInput';
@@ -106,6 +108,7 @@ export default function GeneralAccounting({ setActiveTab }) {
   } = useData();
   const [opsPostNotice, setOpsPostNotice] = useState('');
   const [opsPostingId, setOpsPostingId] = useState(null);
+  const effectiveChartOfAccounts = useMemo(() => getEffectiveChartOfAccounts(systemConfig), [systemConfig]);
 
   const handleQuickPostOperationalDoc = async (docType, docId) => {
     if (typeof postOperationalDocToLedger !== 'function') return;
@@ -185,6 +188,11 @@ export default function GeneralAccounting({ setActiveTab }) {
   const [periodMonth, setPeriodMonth] = useState(() => getCurrentMonthVN());
   const [accountFilter, setAccountFilter] = useState('ALL');
   const [entryOriginFilter, setEntryOriginFilter] = useState('ALL'); // 'ALL' | 'MANUAL' | 'AUTO'
+  const [glDateFrom, setGlDateFrom] = useState('2026-01-01');
+  const [glDateTo, setGlDateTo] = useState('2026-12-31');
+  const [glStationFilter, setGlStationFilter] = useState('ALL');
+  const [glPartnerFilter, setGlPartnerFilter] = useState('');
+  const [glSearchText, setGlSearchText] = useState('');
   const [closingBanner, setClosingBanner] = useState('');
   const [equityBanner, setEquityBanner] = useState('');
   const [uiErrorBanner, setUiErrorBanner] = useState('');
@@ -716,9 +724,37 @@ export default function GeneralAccounting({ setActiveTab }) {
   }, [inventoryBatches, supplierPayments]);
 
   const filteredJournals = useMemo(() => {
+    const q = String(glSearchText || '').trim().toLowerCase();
+    const selectedStationObj =
+      glStationFilter && glStationFilter !== 'ALL' && glStationFilter !== 'VP'
+        ? (stations || []).find((s) => String(s.id) === String(glStationFilter) || String(s.station_code) === String(glStationFilter))
+        : null;
     return allJournalEntries.filter((je) => {
-      if (accountFilter !== 'ALL' && je.debit_account !== accountFilter && je.credit_account !== accountFilter) {
-        return false;
+      const d = String(je.entry_date || '').slice(0, 10);
+      if (glDateFrom && d && d < glDateFrom) return false;
+      if (glDateTo && d && d > glDateTo) return false;
+      if (glStationFilter && glStationFilter !== 'ALL') {
+        if (glStationFilter === 'VP') {
+          if (je.station_id && String(je.station_code || '').toUpperCase() !== 'VP') return false;
+        } else if (selectedStationObj) {
+          const matchId = je.station_id && String(je.station_id) === String(selectedStationObj.id);
+          const matchCode = String(je.station_code || '').toUpperCase() === String(selectedStationObj.station_code || '').toUpperCase();
+          if (!matchId && !matchCode) return false;
+        }
+      }
+      if (accountFilter && accountFilter !== 'ALL') {
+        const dr = String(je.debit_account || '');
+        const cr = String(je.credit_account || '');
+        if (dr !== accountFilter && cr !== accountFilter && !dr.startsWith(accountFilter) && !cr.startsWith(accountFilter)) {
+          return false;
+        }
+      }
+      if (glPartnerFilter) {
+        if (String(je.partner_id || '') !== String(glPartnerFilter)) return false;
+      }
+      if (q) {
+        const hay = `${je.voucher_no || ''} ${je.description || ''} ${je.debit_account || ''} ${je.credit_account || ''} ${je.partner_name || ''} ${je.source_module || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
       const isAutoEntry = Boolean(
         je.is_auto ||
@@ -731,7 +767,7 @@ export default function GeneralAccounting({ setActiveTab }) {
       if (entryOriginFilter === 'AUTO' && !isAutoEntry) return false;
       return true;
     });
-  }, [allJournalEntries, accountFilter, entryOriginFilter]);
+  }, [allJournalEntries, accountFilter, entryOriginFilter, glDateFrom, glDateTo, glStationFilter, glPartnerFilter, glSearchText, stations]);
 
   const totalB4Amount = useMemo(() => {
     return (allJournalEntries || [])
@@ -1926,6 +1962,14 @@ export default function GeneralAccounting({ setActiveTab }) {
             <Badge tone="ok" variant="soft">Đã chốt</Badge>
           )}
         </button>
+        <button
+          type="button"
+          onClick={() => setMainTab('AUDIT_INSPECTION')}
+          className={`soft-segmented-btn ${mainTab === 'AUDIT_INSPECTION' ? 'active' : ''}`}
+        >
+          <i className="ph ph-shield-check"></i>
+          <span>Kiểm toán & Rà soát (15)</span>
+        </button>
       </div>
 
       {uiErrorBanner && (
@@ -1961,6 +2005,11 @@ export default function GeneralAccounting({ setActiveTab }) {
           {allocBanner}
         </div>
       )}
+
+      {/* =====================================================================
+          PHÂN HỆ KIỂM TOÁN & RÀ SOÁT SỔ SÁCH CHUYÊN SÂU (15 CHỐT CHẶN)
+         ===================================================================== */}
+      {mainTab === 'AUDIT_INSPECTION' && <AuditInspectionPanel />}
 
       {/* =====================================================================
           PHÂN HỆ 0: QUY TRÌNH NGHIỆP VỤ TỔNG HỢP (5 BƯỚC CHUẨN TT99/2025)
@@ -2603,6 +2652,38 @@ export default function GeneralAccounting({ setActiveTab }) {
               </button>
             </div>
           </form>
+
+          {/* Thanh chọn Tham số lọc Sổ Nhật Ký Chung chuẩn MISA */}
+          <MisaReportParamBar
+            title="Tham số Sổ Nhật Ký Chung"
+            compact
+            dateFrom={glDateFrom}
+            dateTo={glDateTo}
+            onDateChange={(f, t) => {
+              setGlDateFrom(f);
+              setGlDateTo(t);
+            }}
+            stationFilter={glStationFilter}
+            onStationChange={setGlStationFilter}
+            stations={stations}
+            accountFilter={accountFilter === 'ALL' ? '' : accountFilter}
+            onAccountChange={(val) => setAccountFilter(val || 'ALL')}
+            accounts={effectiveChartOfAccounts}
+            partnerFilter={glPartnerFilter}
+            onPartnerChange={setGlPartnerFilter}
+            partners={partners}
+            searchText={glSearchText}
+            onSearchChange={setGlSearchText}
+            onReset={() => {
+              setGlDateFrom('2026-01-01');
+              setGlDateTo('2026-12-31');
+              setGlStationFilter('ALL');
+              setAccountFilter('ALL');
+              setGlPartnerFilter('');
+              setGlSearchText('');
+              setEntryOriginFilter('ALL');
+            }}
+          />
 
           {/* Bảng Sổ Nhật Ký Chung (Mẫu S03a-DN - Thông tư 99/2025/TT-BTC) */}
           <div className="bg-white border border-gray-100 rounded-[var(--radius-md)] overflow-hidden">

@@ -7,6 +7,7 @@ import PrintCompanyHeader from '../components/PrintCompanyHeader';
 import VoucherPreviewModal from '../components/VoucherPreviewModal';
 import CurrencyInput from '../components/CurrencyInput';
 import GdtInvoiceHub from '../components/GdtInvoiceHub';
+import MisaReportParamBar from '../components/MisaReportParamBar';
 import { fetchTrialBalanceAndTaxSummary } from '../services/reportService';
 import { isSupabaseMode } from '../utils/dataMode';
 import { Badge, Button } from '../components/ui/IndustrialUI';
@@ -140,6 +141,11 @@ export default function LedgersAndTax() {
   const [selectedLedgerAcc, setSelectedLedgerAcc] = useState('131');
   const [selectedCustomerId, setSelectedCustomerId] = useState('ALL');
   const [taxPeriod, setTaxPeriod] = useState(() => getCurrentMonthVN());
+  const [tbDateFrom, setTbDateFrom] = useState('2026-01-01');
+  const [tbDateTo, setTbDateTo] = useState('2026-12-31');
+  const [tbStationFilter, setTbStationFilter] = useState('ALL');
+  const [tbAccountFilter, setTbAccountFilter] = useState('');
+  const [tbHideZero, setTbHideZero] = useState(false);
   const [periodAutoSynced, setPeriodAutoSynced] = useState(false);
   const [xmlStatusBanner, setXmlStatusBanner] = useState('');
   const [uiErrorBanner, setUiErrorBanner] = useState('');
@@ -151,11 +157,19 @@ export default function LedgersAndTax() {
   const [cogsResult, setCogsResult] = useState(null);
 
   useEffect(() => {
-    if (!isSupabaseMode() || !taxPeriod || !/^\d{4}-\d{2}$/.test(taxPeriod)) return;
+    if (!isSupabaseMode()) return;
+    let fromDate = tbDateFrom;
+    let toDate = tbDateTo;
+    if (activeSubTab !== 'TRIAL_BALANCE') {
+      if (!taxPeriod || !/^\d{4}-\d{2}$/.test(taxPeriod)) return;
+      const range = getMonthDateRange(taxPeriod);
+      fromDate = range.fromDate;
+      toDate = range.toDate;
+    }
+    if (!fromDate || !toDate) return;
     let cancelled = false;
     setServerTaxLoading(true);
-    const range = getMonthDateRange(taxPeriod);
-    fetchTrialBalanceAndTaxSummary({ periodFrom: range.fromDate, periodTo: range.toDate })
+    fetchTrialBalanceAndTaxSummary({ periodFrom: fromDate, periodTo: toDate })
       .then((res) => {
         if (!cancelled && !res?.error && res?.data) {
           setServerTaxSummary(res.data);
@@ -167,7 +181,7 @@ export default function LedgersAndTax() {
     return () => {
       cancelled = true;
     };
-  }, [taxPeriod, activeSubTab]);
+  }, [taxPeriod, tbDateFrom, tbDateTo, activeSubTab]);
 
   // State Tờ khai thuế 01/GTGT & TNCN/TNDN (Tự động chọn TT 80/2021 cho kỳ <= 06/2026 và TT 89/2026 từ 01/07/2026)
   const [vatPeriodType, setVatPeriodType] = useState('MONTH'); // 'MONTH' | 'QUARTER'
@@ -975,30 +989,71 @@ export default function LedgersAndTax() {
     return Array.from(accMap.values()).sort((a, b) => String(a.code).localeCompare(String(b.code)));
   }, [systemConfig, openingBalances, allJournalEntries]);
 
-  // 1. Bảng Cân Đối Số Phát Sinh (Mẫu S06-DN)
+  // 1. Bảng Cân Đối Số Phát Sinh (Mẫu S06-DN) — hỗ trợ đầy đủ Tham số MISA (Từ ngày -> Đến ngày, Trạm, TK)
   const trialBalanceRows = useMemo(() => {
     const openList = extractOpeningAccountsList(openingBalances);
-    const entries = (Array.isArray(allJournalEntries) ? allJournalEntries : []).filter((e) => {
-      if (!e) return false;
-      const st = String(e.doc_status || e.status || 'POSTED').toUpperCase();
-      return st !== 'DRAFT' && st !== 'PENDING' && st !== 'VOIDED';
-    });
-    return effectiveCdpsAccounts.map((acc) => {
-      const obDebit = openList
-        .filter((o) => normalizeAccountForCdps(o.account_code || o.accountCode || o.code) === acc.code)
-        .reduce((s, o) => s + Number(o.opening_debit ?? o.debitOpening ?? o.initial_debit ?? 0), 0);
-      const obCredit = openList
-        .filter((o) => normalizeAccountForCdps(o.account_code || o.accountCode || o.code) === acc.code)
-        .reduce((s, o) => s + Number(o.opening_credit ?? o.creditOpening ?? o.initial_credit ?? 0), 0);
+    const selectedStationObj =
+      tbStationFilter && tbStationFilter !== 'ALL' && tbStationFilter !== 'VP'
+        ? (stations || []).find((s) => String(s.id) === String(tbStationFilter) || String(s.station_code) === String(tbStationFilter))
+        : null;
+    const matchTbStation = (e) => {
+      if (!tbStationFilter || tbStationFilter === 'ALL') return true;
+      if (tbStationFilter === 'VP') return !e.station_id || String(e.station_code || '').toUpperCase() === 'VP';
+      if (selectedStationObj) {
+        return (
+          (e.station_id && String(e.station_id) === String(selectedStationObj.id)) ||
+          String(e.station_code || '').toUpperCase() === String(selectedStationObj.station_code || '').toUpperCase()
+        );
+      }
+      return true;
+    };
 
-      const netOpen = obDebit - obCredit;
+    const validEntries = (Array.isArray(allJournalEntries) ? allJournalEntries : []).filter((e) => {
+      if (!e || e.is_cancelled) return false;
+      const st = String(e.doc_status || e.status || 'POSTED').toUpperCase();
+      if (st === 'DRAFT' || st === 'PENDING' || st === 'VOIDED' || st === 'CANCELLED') return false;
+      return matchTbStation(e);
+    });
+
+    const beforeEntries = validEntries.filter((e) => {
+      const d = String(e.entry_date || '').slice(0, 10);
+      return Boolean(tbDateFrom && d && d < tbDateFrom);
+    });
+    const periodEntries = validEntries.filter((e) => {
+      const d = String(e.entry_date || '').slice(0, 10);
+      if (tbDateFrom && d && d < tbDateFrom) return false;
+      if (tbDateTo && d && d > tbDateTo) return false;
+      return true;
+    });
+
+    const rows = effectiveCdpsAccounts.map((acc) => {
+      const includeOpening = tbStationFilter === 'ALL';
+      const obDebit = includeOpening
+        ? openList
+            .filter((o) => normalizeAccountForCdps(o.account_code || o.accountCode || o.code) === acc.code)
+            .reduce((s, o) => s + Number(o.opening_debit ?? o.debitOpening ?? o.initial_debit ?? 0), 0)
+        : 0;
+      const obCredit = includeOpening
+        ? openList
+            .filter((o) => normalizeAccountForCdps(o.account_code || o.accountCode || o.code) === acc.code)
+            .reduce((s, o) => s + Number(o.opening_credit ?? o.creditOpening ?? o.initial_credit ?? 0), 0)
+        : 0;
+
+      const preDebit = beforeEntries
+        .filter((je) => normalizeAccountForCdps(je.debit_account) === acc.code)
+        .reduce((s, je) => s + Number(je.amount || 0), 0);
+      const preCredit = beforeEntries
+        .filter((je) => normalizeAccountForCdps(je.credit_account) === acc.code)
+        .reduce((s, je) => s + Number(je.amount || 0), 0);
+
+      const netOpen = obDebit - obCredit + (preDebit - preCredit);
       const initDebit = netOpen > 0 ? netOpen : 0;
       const initCredit = netOpen < 0 ? -netOpen : 0;
 
-      const periodDebit = entries
+      const periodDebit = periodEntries
         .filter((je) => normalizeAccountForCdps(je.debit_account) === acc.code)
         .reduce((s, je) => s + Number(je.amount || 0), 0);
-      const periodCredit = entries
+      const periodCredit = periodEntries
         .filter((je) => normalizeAccountForCdps(je.credit_account) === acc.code)
         .reduce((s, je) => s + Number(je.amount || 0), 0);
 
@@ -1016,7 +1071,15 @@ export default function LedgersAndTax() {
         closeCredit,
       };
     });
-  }, [effectiveCdpsAccounts, openingBalances, allJournalEntries]);
+
+    return rows.filter((r) => {
+      if (tbAccountFilter && !String(r.code || '').startsWith(tbAccountFilter)) return false;
+      if (tbHideZero && r.initDebit === 0 && r.initCredit === 0 && r.periodDebit === 0 && r.periodCredit === 0 && r.closeDebit === 0 && r.closeCredit === 0) {
+        return false;
+      }
+      return true;
+    });
+  }, [effectiveCdpsAccounts, openingBalances, allJournalEntries, tbDateFrom, tbDateTo, tbStationFilter, tbAccountFilter, tbHideZero, stations]);
 
   const trialTotals = useMemo(() => {
     return trialBalanceRows.reduce(
@@ -1034,9 +1097,26 @@ export default function LedgersAndTax() {
 
   const selectedAccountLedger = useMemo(() => {
     const targetAcc = normalizeAccountForCdps(selectedLedgerAcc);
-    const accInfo = trialBalanceRows.find((r) => r.code === targetAcc) || trialBalanceRows[0];
+    const accInfo = trialBalanceRows.find((r) => r.code === targetAcc) || trialBalanceRows[0] || { code: targetAcc, name: '', initDebit: 0, initCredit: 0, periodDebit: 0, periodCredit: 0, closeDebit: 0, closeCredit: 0 };
+    const selectedStationObj =
+      tbStationFilter && tbStationFilter !== 'ALL' && tbStationFilter !== 'VP'
+        ? (stations || []).find((s) => String(s.id) === String(tbStationFilter) || String(s.station_code) === String(tbStationFilter))
+        : null;
     const entries = allJournalEntries
-      .filter((je) => normalizeAccountForCdps(je.debit_account) === targetAcc || normalizeAccountForCdps(je.credit_account) === targetAcc)
+      .filter((je) => {
+        if (normalizeAccountForCdps(je.debit_account) !== targetAcc && normalizeAccountForCdps(je.credit_account) !== targetAcc) return false;
+        const d = String(je.entry_date || '').slice(0, 10);
+        if (tbDateFrom && d && d < tbDateFrom) return false;
+        if (tbDateTo && d && d > tbDateTo) return false;
+        if (tbStationFilter === 'VP') {
+          if (je.station_id && String(je.station_code || '').toUpperCase() !== 'VP') return false;
+        } else if (selectedStationObj) {
+          const mId = je.station_id && String(je.station_id) === String(selectedStationObj.id);
+          const mCode = String(je.station_code || '').toUpperCase() === String(selectedStationObj.station_code || '').toUpperCase();
+          if (!mId && !mCode) return false;
+        }
+        return true;
+      })
       .slice()
       .reverse();
 
@@ -1058,7 +1138,7 @@ export default function LedgersAndTax() {
     });
 
     return { accInfo, rows };
-  }, [trialBalanceRows, allJournalEntries, selectedLedgerAcc]);
+  }, [trialBalanceRows, allJournalEntries, selectedLedgerAcc, tbDateFrom, tbDateTo, tbStationFilter, stations]);
 
   const crossReconciliations = useMemo(() => {
     const tk131Close = trialBalanceRows.find((r) => r.code === '131')?.closeDebit || 0;
@@ -3471,6 +3551,39 @@ export default function LedgersAndTax() {
          ===================================================================== */}
       {activeSubTab === 'TRIAL_BALANCE' && (
         <div className="space-y-6">
+          <MisaReportParamBar
+            title="Tham số Bảng CĐPS (S06-DN)"
+            dateFrom={tbDateFrom}
+            dateTo={tbDateTo}
+            onDateChange={(f, t) => {
+              setTbDateFrom(f);
+              setTbDateTo(t);
+            }}
+            stationFilter={tbStationFilter}
+            onStationChange={setTbStationFilter}
+            stations={stations}
+            accountFilter={tbAccountFilter}
+            onAccountChange={setTbAccountFilter}
+            accounts={effectiveCdpsAccounts}
+            onReset={() => {
+              setTbDateFrom('2026-01-01');
+              setTbDateTo('2026-12-31');
+              setTbStationFilter('ALL');
+              setTbAccountFilter('');
+              setTbHideZero(false);
+            }}
+            extraRight={
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer select-none px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50">
+                <input
+                  type="checkbox"
+                  checked={tbHideZero}
+                  onChange={(e) => setTbHideZero(e.target.checked)}
+                  className="accent-teal-700"
+                />
+                Ẩn TK bằng 0
+              </label>
+            }
+          />
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {crossReconciliations.map((rec, idx) => (
               <div key={idx} className="bg-white border border-gray-100 rounded-[var(--radius-md)] p-4 text-xs space-y-1.5">
