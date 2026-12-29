@@ -15,6 +15,7 @@ import { computePartnerBalances } from '../utils/periodBalanceEngine';
 import { filterByStationScope, getAllowedStations } from '../utils/appSafetyGuards';
 import { formatMaskedField } from '../utils/piiMasking';
 import SupplierDebtTab from '../components/SupplierDebtTab';
+import QuickFuelPickupModal from '../components/QuickFuelPickupModal';
 import { normalizeTaxCodeDisplay, isValidTaxCodeForPartnerCode } from '../utils/partnerCodeNormalizer';
 import { updatePartnerShortInfoRemote } from '../services/accountingPersistenceService';
 import { updateB2bCustomerContractRemote } from '../services/b2bCreditService';
@@ -98,6 +99,7 @@ export default function CreditManagement({ searchQuery = '' }) {
 
   const [notice, setNotice] = useState({ tone: '', text: '' });
   const [showAddCustomerModal, setShowAddCustomerModal] = useState(false);
+  const [showQuickPickupModal, setShowQuickPickupModal] = useState(false);
   const [txModalCustomer, setTxModalCustomer] = useState(null);
   const [txMode, setTxMode] = useState('PAYMENT');
   const [txError, setTxError] = useState('');
@@ -902,6 +904,15 @@ export default function CreditManagement({ searchQuery = '' }) {
                   Thêm hợp đồng
                 </Button>
               )}
+              <Button
+                variant="secondary"
+                size="md"
+                icon="ph-truck"
+                onClick={() => setShowQuickPickupModal(true)}
+                className="!border-teal-300 !bg-teal-50/70 !text-teal-800 hover:!bg-teal-100"
+              >
+                Ghi phiếu lấy hàng B2B
+              </Button>
               <Button
                 variant="primary"
                 size="md"
@@ -2186,6 +2197,19 @@ export default function CreditManagement({ searchQuery = '' }) {
           </div>
         </div>
       )}
+      <QuickFuelPickupModal
+        isOpen={showQuickPickupModal}
+        onClose={() => setShowQuickPickupModal(false)}
+        defaultStationId={userProfile?.station_id || (stationFilter !== 'ALL' ? stationFilter : stations?.[0]?.id || '')}
+        onSaved={(savedPickup) => {
+          if (savedPickup) {
+            showNotice(
+              'ok',
+              `Đã ghi phiếu lấy hàng B2B: ${savedPickup.short_name || savedPickup.company_name} (${Number(savedPickup.amount || 0).toLocaleString('vi-VN')} ₫). Khi chốt ca M16 bấm "Kéo công nợ B2B" sẽ tự lấy vào ca!`
+            );
+          }
+        }}
+      />
     </div>
   );
 }

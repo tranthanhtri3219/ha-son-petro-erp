@@ -8,6 +8,12 @@ import PrivateAttachmentPreview from '../components/PrivateAttachmentPreview';
 import MobileShiftWizard from '../components/mobile/MobileShiftWizard';
 import ShiftDailyExecutivePrintModal from '../components/ShiftDailyExecutivePrintModal';
 import CurrencyInput from '../components/CurrencyInput';
+import SearchableSelect from '../components/SearchableSelect';
+import QuickFuelPickupModal from '../components/QuickFuelPickupModal';
+import {
+  fetchShiftB2bPickupsRemote,
+  linkPickupsToShiftRemote,
+} from '../services/b2bCreditService';
 import { computeFuelVolumeMetrics, calculateDispenserLiters, calculateNetSoldLiters, calculateTankDeductLiters } from '../utils/fuelVolumeFormula';
 import { downloadEgasTemplate } from '../utils/excelTemplateGenerator';
 import { getTodayVN } from '../utils/vnDate';
@@ -22,6 +28,7 @@ import { resolveRetailFuelVatPolicy, splitGrossAmountForVat } from '../utils/tt9
 import {
   getStationShiftSchedule,
   isThursdayDate,
+  addDaysVN,
   computeShiftPriceTimestamp,
   computeNextSequentialShift,
   findPreviousShiftForStation,
@@ -62,8 +69,10 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
     systemConfig,
     isPeriodLocked,
     creditCustomers,
+    creditTransactions = [],
     openingBalances,
     partners = [],
+    companyId,
     currentRetailPrices,
     getStationRetailPrice,
     getRetailPriceAt,
@@ -177,6 +186,11 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
   const [chainSuccessBanner, setChainSuccessBanner] = useState('');
   const [isSavingShift, setIsSavingShift] = useState(false);
   const continueNextAfterSaveRef = useRef(false);
+  const [showQuickPickupModal, setShowQuickPickupModal] = useState(false);
+  const [quickPickupAppendToM16, setQuickPickupAppendToM16] = useState(false);
+  const [pullingB2bPickups, setPullingB2bPickups] = useState(false);
+  const [pulledB2bNotice, setPulledB2bNotice] = useState('');
+  const [pulledPickupIds, setPulledPickupIds] = useState([]);
 
   const activeStationObj = useMemo(
     () => (stations || []).find((s) => sameStationId(s.id, userProfile.station_id || form.station_id)) || stations?.[0] || null,
@@ -231,26 +245,140 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
     },
   ]);
 
-  // Hợp nhất khách hàng B2B từ creditCustomers và công nợ đối tác nhập đầu kỳ
+  // Hợp nhất khách hàng B2B từ creditCustomers và công nợ đối tác nhập đầu kỳ (kèm short_name & ưu tiên trạm đang chọn)
   const availableCreditCustomers = useMemo(() => {
-    const base = Array.isArray(creditCustomers) ? [...creditCustomers] : [];
+    const partnerById = new Map((Array.isArray(partners) ? partners : []).map((p) => [String(p.id), p]));
+    const partnerByTax = new Map(
+      (Array.isArray(partners) ? partners : [])
+        .filter((p) => p?.tax_code || p?.partner_code)
+        .map((p) => [String(p.tax_code || p.partner_code).trim(), p])
+    );
+    const activeStId = userProfile.station_id || form.station_id;
+    const base = (Array.isArray(creditCustomers) ? creditCustomers : []).map((c) => {
+      const pObj =
+        (c.partner_id && partnerById.get(String(c.partner_id))) ||
+        partnerByTax.get(String(c.tax_code || c.customer_code || '').trim()) ||
+        null;
+      return {
+        ...c,
+        partner_id: c.partner_id || pObj?.id || null,
+        short_name: c.short_name || pObj?.short_name || '',
+        station_id: c.station_id || pObj?.station_id || null,
+      };
+    });
     const obPartners = Array.isArray(openingBalances?.partners) ? openingBalances.partners : [];
     const extraPartners = Array.isArray(partners) ? partners : [];
     [...obPartners, ...extraPartners].forEach((p, idx) => {
       const pName = p?.partner_name || p?.name || '';
       const pType = String(p?.partner_type || p?.role || '').toUpperCase();
-      if (!pName || pType === 'SUPPLIER') return;
-      const exists = base.some((c) => (c.company_name || '').toLowerCase() === pName.toLowerCase());
+      if (!pName || pType === 'SUPPLIER' || String(p?.partner_code || '').toUpperCase() === 'KHACH_LE') return;
+      const exists = base.some(
+        (c) =>
+          (c.company_name || '').toLowerCase() === pName.toLowerCase() ||
+          (p.tax_code && c.tax_code && String(c.tax_code).trim() === String(p.tax_code).trim())
+      );
       if (!exists) {
         base.push({
           id: p.partner_id || p.id || `ob-cust-${idx}`,
+          partner_id: p.id || null,
           company_name: pName,
+          short_name: p.short_name || '',
           tax_code: p.tax_code || '',
+          station_id: p.station_id || null,
         });
       }
     });
-    return base;
-  }, [creditCustomers, openingBalances, partners]);
+    return base.sort((a, b) => {
+      const aSame = Boolean(activeStId && sameStationId(a.station_id, activeStId));
+      const bSame = Boolean(activeStId && sameStationId(b.station_id, activeStId));
+      if (aSame !== bSame) return aSame ? -1 : 1;
+      return String(a.short_name || a.company_name || '').localeCompare(String(b.short_name || b.company_name || ''), 'vi');
+    });
+  }, [creditCustomers, openingBalances, partners, userProfile.station_id, form.station_id]);
+
+  const creditCustomerSelectOptions = useMemo(() => {
+    const activeStId = userProfile.station_id || form.station_id;
+    return availableCreditCustomers.map((c) => {
+      const sameSt = Boolean(activeStId && sameStationId(c.station_id, activeStId));
+      return {
+        value: String(c.id),
+        label: c.short_name ? `${c.short_name} — ${c.company_name}` : c.company_name,
+        sublabel: `${c.tax_code || ''}${sameSt ? ' • Trạm này' : ''}`,
+        keywords: `${c.short_name || ''} ${c.company_name || ''} ${c.tax_code || ''}`,
+      };
+    });
+  }, [availableCreditCustomers, userProfile.station_id, form.station_id]);
+
+  const handlePullB2bPickupsForShift = async () => {
+    const targetStId = userProfile.station_id || form.station_id || stations[0]?.id || '';
+    const targetDate = form.shift_date || getTodayVN();
+    const prevDate = addDaysVN(targetDate, -1);
+    if (!targetStId) return;
+
+    setPullingB2bPickups(true);
+    setPulledB2bNotice('');
+    try {
+      let rows = [];
+      if (isSupabaseMode()) {
+        const res = await fetchShiftB2bPickupsRemote({
+          companyId: companyId || userProfile?.company_id,
+          stationId: targetStId,
+          dateFrom: prevDate,
+          dateTo: targetDate,
+          includeShiftLogId: editingShiftId || null,
+        });
+        if (res?.error) {
+          setPulledB2bNotice(`error:${res.error}`);
+          return;
+        }
+        rows = Array.isArray(res?.data) ? res.data : [];
+      } else {
+        rows = (Array.isArray(creditTransactions) ? creditTransactions : []).filter((tx) => {
+          if (!tx) return false;
+          const tType = String(tx.tx_type || '').toUpperCase();
+          if (tType !== 'FUEL_PICKUP' && tType !== 'CREDIT_SALE') return false;
+          if (!sameStationId(tx.station_id, targetStId)) return false;
+          const d = String(tx.tx_date || '').slice(0, 10);
+          if (d < prevDate || d > targetDate) return false;
+          return !tx.shift_log_id || (editingShiftId && String(tx.shift_log_id) === String(editingShiftId));
+        });
+      }
+
+      if (rows.length === 0) {
+        setPulledB2bNotice(
+          `Chưa có phiếu lấy hàng B2B nào chưa chốt ca của trạm trong khung ${prevDate} → ${targetDate}. Bạn có thể bấm "+ Ghi phiếu lấy hàng" ngay bên cạnh.`
+        );
+        return;
+      }
+
+      const mappedRows = rows.map((r) => {
+        const matchedCust = availableCreditCustomers.find(
+          (c) =>
+            String(c.id) === String(r.b2b_customer_id || r.customer_id) ||
+            (r.partner_id && String(c.partner_id || c.id) === String(r.partner_id))
+        );
+        const plateText = [r.vehicle_plate, r.driver_name].filter(Boolean).join(' • ');
+        return {
+          pickup_id: r.id || null,
+          customer_id: matchedCust ? String(matchedCust.id) : String(r.customer_id || r.b2b_customer_id || r.partner_id || ''),
+          vehicle_plate: plateText || r.note || '',
+          fuel_type: r.fuel_type || 'DO_005S',
+          volume_liters: Number(r.volume_liters ?? r.liters ?? 0),
+          amount: Math.round(Number(r.amount || 0)),
+        };
+      });
+
+      const totalAmt = mappedRows.reduce((s, r) => s + Number(r.amount || 0), 0);
+      setCreditRows(mappedRows);
+      setPulledPickupIds(rows.map((r) => r.id).filter(Boolean));
+      setForm((prev) => ({ ...prev, b2b_credit_sales: totalAmt }));
+      setPulledB2bNotice(
+        `✓ Đã kéo tự động ${mappedRows.length} phiếu lấy hàng B2B (Tổng ${formatVND(totalAmt)} ₫) trong khung ${prevDate} → ${targetDate}!`
+      );
+    } finally {
+      setPullingB2bPickups(false);
+    }
+  };
 
   // Chế độ Nhập nhanh Hiện trường cho Cửa hàng trưởng (NOTE 6)
   const [isMobileQuickMode, setIsMobileQuickMode] = useState(
@@ -737,6 +865,9 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
     });
     setEditingShiftId(null);
     setChainSuccessBanner('');
+    setPulledB2bNotice('');
+    setPulledPickupIds([]);
+    setCreditRows([{ customer_id: '', vehicle_plate: '', fuel_type: 'DO_005S', volume_liters: 0, amount: 0 }]);
     setNozzleRows(builtRows);
     setLubeRows(
       sched.sells_lubricants
@@ -946,6 +1077,20 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
         setErrorBanner(String(saved.message || 'Không thể lưu ca chốt M16.').replace(/!+$/g, '.'));
         return;
       }
+
+      // Gắn shift_log_id cho các phiếu lấy hàng B2B đã kéo vào ca này (chống kéo trùng ở ca hôm sau)
+      const savedShiftId = saved?.id || editingShiftId || null;
+      const idsToLink = Array.from(
+        new Set([
+          ...pulledPickupIds,
+          ...creditRows.map((c) => c.pickup_id).filter(Boolean),
+        ])
+      );
+      if (savedShiftId && idsToLink.length > 0) {
+        await linkPickupsToShiftRemote(idsToLink, savedShiftId);
+      }
+      setPulledPickupIds([]);
+      setPulledB2bNotice('');
 
       setErrorBanner('');
       clearPendingShiftPhotos();
@@ -1625,6 +1770,19 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
               <Button type="button" variant="secondary" onClick={handleExportM16CSV}>
                 <i className="ph ph-file-csv text-base text-[var(--ok)]"></i>
                 <span>Xuất CSV</span>
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  setQuickPickupAppendToM16(false);
+                  setShowQuickPickupModal(true);
+                }}
+                className="!border-teal-300 !bg-teal-50/70 !text-teal-800 hover:!bg-teal-100"
+                title="Nhân viên bán hàng ghi nhanh từng xe B2B vào đổ nợ (đến giờ chốt ca M16 bấm kéo 1 chạm)"
+              >
+                <i className="ph ph-truck text-base"></i>
+                <span>Ghi phiếu lấy hàng B2B</span>
               </Button>
               <Button type="button" variant="primary" onClick={handleOpenCreateModal}>
                 <i className="ph ph-plus text-base"></i>
@@ -3354,46 +3512,95 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
 
                 {/* Khách ký sổ công nợ trong ca */}
                 <div className="border border-[var(--line)] rounded-[var(--radius-md)] p-4 space-y-3 bg-[var(--surface)]">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-[13px] font-semibold text-[var(--ink)]">
-                      III. Khách hàng ký sổ công nợ trong ca (Đồng bộ Sổ Công Nợ)
-                    </h4>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-[var(--ink)] tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-[13px] font-semibold text-[var(--ink)]">
+                        III. Khách hàng ký sổ công nợ trong ca (Đồng bộ Sổ Công Nợ)
+                      </h4>
+                      <span className="text-[11px] text-[var(--mute)]">
+                        Kéo tự động phiếu nhân viên đã ghi tại quầy hoặc bấm ghi nhanh ngay tại đây
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-semibold text-[var(--ink)] tabular-nums mr-1">
                         -{formatVND(liveShiftCalc.totalCreditInShift)} ₫
                       </span>
+                      <button
+                        type="button"
+                        disabled={pullingB2bPickups}
+                        onClick={handlePullB2bPickupsForShift}
+                        className="px-2.5 py-1 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        title="Tự động kéo toàn bộ phiếu lấy hàng B2B chưa chốt ca của trạm trong khung ngày ca trực"
+                      >
+                        <i className={`ph ${pullingB2bPickups ? 'ph-spinner animate-spin' : 'ph-download-simple'}`} />
+                        <span>{pullingB2bPickups ? 'Đang kéo...' : 'Kéo công nợ B2B'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuickPickupAppendToM16(true);
+                          setShowQuickPickupModal(true);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        title="Ghi nhanh phiếu lấy hàng B2B lưu vào Sổ Công Nợ và tự thêm vào ca này"
+                      >
+                        <i className="ph ph-truck" />
+                        <span>+ Ghi phiếu</span>
+                      </button>
                       <Button
                         type="button"
                         variant="secondary"
                         size="sm"
-                        onClick={() => setCreditRows((prev) => [...prev, { customer_id: availableCreditCustomers[0]?.id || '', vehicle_plate: '', fuel_type: 'RON95_III', volume_liters: 0, amount: 0 }])}
+                        onClick={() => setCreditRows((prev) => [...prev, { customer_id: availableCreditCustomers[0]?.id || '', vehicle_plate: '', fuel_type: 'DO_005S', volume_liters: 0, amount: 0 }])}
                       >
                         <i className="ph ph-plus"></i>
-                        <span>Thêm dòng</span>
+                        <span>Dòng tay</span>
                       </Button>
                     </div>
                   </div>
 
-                  {creditRows.map((cr, idx) => (
-                    <div key={idx} className="grid grid-cols-3 gap-2 text-xs items-center">
-                      <select
-                        value={cr.customer_id}
-                        onChange={(e) =>
-                          setCreditRows((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, customer_id: e.target.value } : item
-                            )
-                          )
-                        }
-                        className="erp-input"
+                  {pulledB2bNotice && (
+                    <div
+                      className={`px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-between gap-2 ${
+                        pulledB2bNotice.startsWith('error:')
+                          ? 'bg-rose-50 border border-rose-200 text-rose-700'
+                          : pulledB2bNotice.startsWith('✓')
+                            ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                            : 'bg-amber-50 border border-amber-200 text-amber-800'
+                      }`}
+                    >
+                      <span>{pulledB2bNotice.replace(/^error:/, '')}</span>
+                      <button
+                        type="button"
+                        onClick={() => setPulledB2bNotice('')}
+                        className="opacity-70 hover:opacity-100 cursor-pointer"
                       >
-                        <option value="">-- Chọn khách hàng B2B --</option>
-                        {availableCreditCustomers.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.company_name}
-                          </option>
-                        ))}
-                      </select>
+                        <i className="ph ph-x" />
+                      </button>
+                    </div>
+                  )}
+
+                  {creditRows.map((cr, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-2 text-xs items-center">
+                      <div className="col-span-5">
+                        <SearchableSelect
+                          size="xs"
+                          allowEmpty
+                          value={String(cr.customer_id || '')}
+                          placeholder="-- Chọn khách B2B --"
+                          emptyLabel="-- Chưa chọn khách --"
+                          searchPlaceholder="Gõ: Con Ong, Á Châu, Danh Ngọc..."
+                          dropdownMinWidth={300}
+                          options={creditCustomerSelectOptions}
+                          onChange={(val) =>
+                            setCreditRows((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, customer_id: val } : item
+                              )
+                            )
+                          }
+                        />
+                      </div>
                       <input
                         type="text"
                         value={cr.vehicle_plate}
@@ -3404,20 +3611,34 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                             )
                           )
                         }
-                        placeholder="Biển số xe / Người nhận"
-                        className="erp-input erp-mono"
+                        placeholder="Biển số xe / Ghi chú"
+                        className="erp-input erp-mono col-span-3"
                       />
-                      <CurrencyInput
-                        value={cr.amount}
-                        onChange={(val) =>
-                          setCreditRows((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, amount: val } : item
+                      <div className="col-span-3">
+                        <CurrencyInput
+                          value={cr.amount}
+                          onChange={(val) =>
+                            setCreditRows((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, amount: val } : item
+                              )
                             )
-                          )
-                        }
-                        placeholder="Thành tiền"
-                      />
+                          }
+                          placeholder="Thành tiền"
+                        />
+                      </div>
+                      <div className="col-span-1 text-center">
+                        {creditRows.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setCreditRows((prev) => prev.filter((_, i) => i !== idx))}
+                            className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
+                            title="Xóa dòng công nợ này"
+                          >
+                            <i className="ph ph-trash" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -4162,6 +4383,49 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
           onClose={() => setExecutivePrintShift(null)}
         />
       )}
+
+      {/* Modal Ghi nhanh Phiếu lấy hàng B2B (Xe đổ công nợ tại trụ bơm / điện thoại) */}
+      <QuickFuelPickupModal
+        isOpen={showQuickPickupModal}
+        onClose={() => setShowQuickPickupModal(false)}
+        defaultStationId={userProfile.station_id || form.station_id || (stationFilter !== 'ALL' ? stationFilter : stations[0]?.id || '')}
+        defaultDate={showCreateModal ? form.shift_date : getTodayVN()}
+        onSaved={(savedPickup) => {
+          if (quickPickupAppendToM16 && savedPickup) {
+            const matchedCust = availableCreditCustomers.find(
+              (c) =>
+                String(c.id) === String(savedPickup.b2b_customer_id || savedPickup.customer_id) ||
+                (savedPickup.partner_id && String(c.partner_id || c.id) === String(savedPickup.partner_id))
+            );
+            const newRow = {
+              pickup_id: savedPickup.id || null,
+              customer_id: matchedCust ? String(matchedCust.id) : String(savedPickup.customer_id || ''),
+              vehicle_plate: [savedPickup.vehicle_plate, savedPickup.driver_name].filter(Boolean).join(' • '),
+              fuel_type: savedPickup.fuel_type || 'DO_005S',
+              volume_liters: Number(savedPickup.volume_liters || 0),
+              amount: Math.round(Number(savedPickup.amount || 0)),
+            };
+            setCreditRows((prev) => {
+              const cleaned = prev.filter((r) => r.customer_id || Number(r.amount || 0) > 0);
+              const next = [...cleaned, newRow];
+              const nextTotal = next.reduce((s, r) => s + Number(r.amount || 0), 0);
+              setForm((f) => ({ ...f, b2b_credit_sales: nextTotal }));
+              return next;
+            });
+            if (savedPickup.id) {
+              setPulledPickupIds((prev) => Array.from(new Set([...prev, savedPickup.id])));
+            }
+            setPulledB2bNotice(
+              `✓ Đã ghi phiếu ${savedPickup.short_name || savedPickup.company_name} (${formatVND(savedPickup.amount)} ₫) và tự thêm vào Mục III!`
+            );
+          } else if (savedPickup) {
+            setConfirmSuccessBanner(
+              `✓ Đã lưu phiếu lấy hàng B2B: ${savedPickup.short_name || savedPickup.company_name} — ${formatVND(savedPickup.amount)} ₫. Đến giờ chốt ca M16 bấm "Kéo công nợ B2B" là tự khớp!`
+            );
+            setTimeout(() => setConfirmSuccessBanner(''), 6000);
+          }
+        }}
+      />
 
       {/* Modal Mở khóa sửa chứng từ */}
       <DocumentUnlockModal

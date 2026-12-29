@@ -826,6 +826,65 @@ export const createCreditTransactionRemote = async (payload) => {
   return { ...data, customer_id: data.b2b_customer_id || data.partner_id, volume_liters: Number(data.liters || 0) };
 };
 
+/**
+ * Lấy danh sách phiếu lấy nhiên liệu B2B (CREDIT_SALE) của 1 trạm trong khung ngày ca trực
+ * (mặc định từ ngày trước đến ngày chốt ca, chỉ lấy phiếu chưa gắn vào ca khác để kéo vào M16).
+ */
+export const fetchShiftB2bPickupsRemote = async ({
+  companyId,
+  stationId,
+  dateFrom,
+  dateTo,
+  includeShiftLogId = null,
+} = {}) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase || !companyId || !stationId) {
+    return { data: [], error: null };
+  }
+  let query = supabase
+    .from('credit_transactions')
+    .select(CREDIT_TX_SELECT_COLUMNS)
+    .eq('company_id', companyId)
+    .eq('station_id', stationId)
+    .eq('tx_type', 'CREDIT_SALE')
+    .order('tx_date', { ascending: true })
+    .order('created_at', { ascending: true })
+    .limit(300);
+
+  if (dateFrom) query = query.gte('tx_date', dateFrom);
+  if (dateTo) query = query.lte('tx_date', dateTo);
+
+  const { data, error } = await query;
+  if (error) return { data: [], error: error.message || 'Không thể tải phiếu lấy hàng B2B.' };
+
+  const rows = (data || [])
+    .filter((r) => !r.shift_log_id || (includeShiftLogId && String(r.shift_log_id) === String(includeShiftLogId)))
+    .map((r) => ({
+      ...r,
+      customer_id: r.b2b_customer_id || r.partner_id || '',
+      volume_liters: Number(r.liters || 0),
+      amount: Number(r.amount || 0),
+    }));
+  return { data: rows, error: null };
+};
+
+/**
+ * Đánh dấu các phiếu lấy hàng B2B đã được kéo vào 1 ca chốt M16 cụ thể (chống kéo trùng ở ca hôm sau).
+ */
+export const linkPickupsToShiftRemote = async (pickupIds = [], shiftLogId = null) => {
+  if (!isSupabaseMode() || !isSupabaseConfigured || !supabase || !shiftLogId) return { ok: true };
+  const validIds = (Array.isArray(pickupIds) ? pickupIds : []).filter((id) => UUID_RE.test(String(id || '')));
+  if (validIds.length === 0) return { ok: true };
+  const { error } = await supabase
+    .from('credit_transactions')
+    .update({ shift_log_id: shiftLogId })
+    .in('id', validIds);
+  if (error) {
+    console.warn('[b2bCreditService] linkPickupsToShiftRemote warning:', error.message);
+    return { ok: false, error: error.message };
+  }
+  return { ok: true };
+};
+
 export const fetchDailyReconciliationsByPeriod = async ({
   companyId,
   periodFrom = null,
