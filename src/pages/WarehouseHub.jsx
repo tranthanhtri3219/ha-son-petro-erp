@@ -40,7 +40,10 @@ export default function WarehouseHub({ setActiveTab }) {
 
   const [subTab, setSubTab] = useState('NXT'); // 'NXT' | 'PNK' | 'PXK' | 'STOCK_CARD'
   const [nxtMode, setNxtMode] = useState('INVOICE'); // 'INVOICE' | 'M16' | 'COMPARE'
+  const [filterMode, setFilterMode] = useState('ALL'); // 'ALL' | 'MONTH' | 'DATE_RANGE'
   const [periodMonth, setPeriodMonth] = useState('ALL'); // Mặc định 'ALL' (Cả năm) để mở ra thấy ngay hóa đơn mọi tháng
+  const [dateFrom, setDateFrom] = useState(() => getTodayVN());
+  const [dateTo, setDateTo] = useState(() => getTodayVN());
   const [stationFilter, setStationFilter] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedFuelCode, setSelectedFuelCode] = useState('DO_005S');
@@ -72,15 +75,41 @@ export default function WarehouseHub({ setActiveTab }) {
     return m;
   }, [purchaseAllocations]);
 
+  const isFilteredPeriod =
+    (filterMode === 'MONTH' && Boolean(periodMonth) && periodMonth !== 'ALL') ||
+    (filterMode === 'DATE_RANGE' && Boolean(dateFrom || dateTo));
+
+  const periodLabel = useMemo(() => {
+    if (filterMode === 'DATE_RANGE') {
+      if (dateFrom && dateTo && dateFrom === dateTo) return `Ngày ${formatDateVN(dateFrom)}`;
+      return `${dateFrom ? formatDateVN(dateFrom) : '...'} → ${dateTo ? formatDateVN(dateTo) : '...'}`;
+    }
+    if (filterMode === 'MONTH' && periodMonth && periodMonth !== 'ALL') {
+      return `Tháng ${periodMonth}`;
+    }
+    return 'Cả năm';
+  }, [filterMode, periodMonth, dateFrom, dateTo]);
+
   const inPeriod = (rawDate) => {
-    if (!periodMonth || periodMonth === 'ALL') return true;
-    return String(rawDate || '').startsWith(periodMonth);
+    if (!isFilteredPeriod) return true;
+    const d = String(rawDate || '').slice(0, 10);
+    if (!d) return false;
+    if (filterMode === 'DATE_RANGE') {
+      if (dateFrom && d < dateFrom) return false;
+      if (dateTo && d > dateTo) return false;
+      return true;
+    }
+    return d.startsWith(periodMonth);
   };
 
   const beforePeriod = (rawDate) => {
-    if (!periodMonth || periodMonth === 'ALL') return false;
+    if (!isFilteredPeriod) return false;
     const d = String(rawDate || '').slice(0, 10);
-    return Boolean(d) && d < `${periodMonth}-01`;
+    if (!d) return false;
+    if (filterMode === 'DATE_RANGE') {
+      return Boolean(dateFrom) && d < dateFrom;
+    }
+    return d < `${periodMonth}-01`;
   };
 
   const matchStation = (row) => {
@@ -270,7 +299,7 @@ export default function WarehouseHub({ setActiveTab }) {
     });
 
     return list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  }, [purchaseInvoices, tankDeliveries, voucherDebitMap, itemsCatalog, stationCodeById, periodMonth, stationFilter, allocsByPurchaseId]);
+  }, [purchaseInvoices, tankDeliveries, voucherDebitMap, itemsCatalog, stationCodeById, filterMode, periodMonth, dateFrom, dateTo, stationFilter, allocsByPurchaseId]);
 
   // 2. Danh sách Phiếu Xuất Kho (PXK) từ Hóa đơn bán ra (sales_invoices)
   const pxkRows = useMemo(() => {
@@ -311,7 +340,7 @@ export default function WarehouseHub({ setActiveTab }) {
     });
 
     return list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  }, [salesInvoices, itemsCatalog, stationCodeById, periodMonth, stationFilter]);
+  }, [salesInvoices, itemsCatalog, stationCodeById, filterMode, periodMonth, dateFrom, dateTo, stationFilter]);
 
   // 3. Tổng hợp Sổ Nhập – Xuất – Tồn theo từng mặt hàng xăng dầu (TK 1561 + Giá vốn BQGQ)
   const activeShiftsInPeriod = useMemo(
@@ -319,13 +348,13 @@ export default function WarehouseHub({ setActiveTab }) {
       (Array.isArray(shiftLogs) ? shiftLogs : []).filter(
         (s) => inPeriod(s.date || s.shift_date) && matchStation(s)
       ),
-    [shiftLogs, periodMonth, stationFilter]
+    [shiftLogs, filterMode, periodMonth, dateFrom, dateTo, stationFilter]
   );
 
-  // 3a. Tồn đầu kỳ lũy kế (carry-forward) từ 01/01 đến trước tháng đang chọn (khi periodMonth !== 'ALL')
+  // 3a. Tồn đầu kỳ lũy kế (carry-forward) từ 01/01 đến trước kỳ đang chọn (khi có lọc Tháng hoặc Từ ngày)
   const carryForwardByFuel = useMemo(() => {
     const map = {};
-    if (!periodMonth || periodMonth === 'ALL') return map;
+    if (!isFilteredPeriod) return map;
 
     const addDelta = (fk, inQ = 0, inV = 0, outQ = 0) => {
       if (!fk || !STANDARD_FUELS[fk]) return;
@@ -430,7 +459,7 @@ export default function WarehouseHub({ setActiveTab }) {
     }
 
     return map;
-  }, [purchaseInvoices, tankDeliveries, salesInvoices, shiftLogs, voucherDebitMap, itemsCatalog, stationCodeById, periodMonth, stationFilter, allocsByPurchaseId, nxtMode]);
+  }, [purchaseInvoices, tankDeliveries, salesInvoices, shiftLogs, voucherDebitMap, itemsCatalog, stationCodeById, filterMode, periodMonth, dateFrom, dateTo, stationFilter, allocsByPurchaseId, nxtMode]);
 
   const nxtSummary = useMemo(() => {
     const invOpen = (Array.isArray(openingBalances?.inventory) ? openingBalances.inventory : []).filter((i) =>
@@ -489,9 +518,9 @@ export default function WarehouseHub({ setActiveTab }) {
         const priorAvailQty = yearOpenQty + prior.inQty;
         const priorAvailVal = yearOpenVal + prior.inVal;
         const priorUnitCost = priorAvailQty > 0 && priorAvailVal > 0 ? priorAvailVal / priorAvailQty : 0;
-        const openQty = periodMonth && periodMonth !== 'ALL' ? priorAvailQty - prior.outQty : yearOpenQty;
+        const openQty = isFilteredPeriod ? priorAvailQty - prior.outQty : yearOpenQty;
         const openVal =
-          periodMonth && periodMonth !== 'ALL'
+          isFilteredPeriod
             ? priorUnitCost > 0
               ? Math.round(openQty * priorUnitCost)
               : yearOpenVal
@@ -590,7 +619,7 @@ export default function WarehouseHub({ setActiveTab }) {
           : 'Sổ sách Hóa đơn (HĐĐT)';
 
     return { rows, totals, outboundSource, hasM16Data: m16OutboundMoves.length > 0 };
-  }, [openingBalances, pnkRows, pxkRows, activeShiftsInPeriod, nxtMode, carryForwardByFuel, periodMonth, stationFilter, stations]);
+  }, [openingBalances, pnkRows, pxkRows, activeShiftsInPeriod, nxtMode, carryForwardByFuel, filterMode, periodMonth, dateFrom, dateTo, stationFilter, stations]);
 
   // 4. Thẻ kho chi tiết (S10-DN) cho 1 mặt hàng đang chọn
   const stockCardRows = useMemo(() => {
@@ -601,7 +630,7 @@ export default function WarehouseHub({ setActiveTab }) {
       .filter((i) => normalizeFuelKey(i.item_code || i.fuel_code) === selectedFuelCode)
       .reduce((s, i) => s + Number(i.opening_qty || 0), 0);
     const prior = carryForwardByFuel[selectedFuelCode] || { inQty: 0, outQty: 0 };
-    const openQty = periodMonth && periodMonth !== 'ALL' ? yearOpenQty + prior.inQty - prior.outQty : yearOpenQty;
+    const openQty = isFilteredPeriod ? yearOpenQty + prior.inQty - prior.outQty : yearOpenQty;
 
     const events = [];
     pnkRows.forEach((pnk) => {
@@ -657,7 +686,7 @@ export default function WarehouseHub({ setActiveTab }) {
     });
 
     return { openQty: Number(openQty.toFixed(2)), events: withBalance, closingQty: Number(running.toFixed(2)) };
-  }, [openingBalances, pnkRows, pxkRows, selectedFuelCode, carryForwardByFuel, periodMonth, stationFilter, stations]);
+  }, [openingBalances, pnkRows, pxkRows, selectedFuelCode, carryForwardByFuel, filterMode, periodMonth, dateFrom, dateTo, stationFilter, stations]);
 
   const filteredPnkRows = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -851,7 +880,7 @@ export default function WarehouseHub({ setActiveTab }) {
               {pnkRows.length} PNK / {pxkRows.length} PXK
             </div>
             <div className="text-xs text-purple-600 font-medium">
-              {periodMonth === 'ALL' ? 'Toàn bộ năm hiện tại' : `Tháng ${periodMonth}`}
+              {filterMode === 'ALL' ? 'Toàn bộ năm hiện tại' : periodLabel}
             </div>
           </div>
         </div>
@@ -884,21 +913,73 @@ export default function WarehouseHub({ setActiveTab }) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setPeriodMonth('ALL')}
+            onClick={() => {
+              setFilterMode('ALL');
+              setPeriodMonth('ALL');
+            }}
             className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer ${
-              periodMonth === 'ALL'
+              filterMode === 'ALL'
                 ? 'bg-[#E8F7F4] text-[#0D9488]'
                 : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
             }`}
           >
             Cả năm
           </button>
-          <input
-            type="month"
-            value={periodMonth === 'ALL' ? '' : periodMonth}
-            onChange={(e) => setPeriodMonth(e.target.value || 'ALL')}
-            className="px-2.5 py-1.5 rounded-xl text-xs bg-slate-50 border border-slate-200/80 text-slate-700 font-medium"
-          />
+          <button
+            type="button"
+            onClick={() => setFilterMode('DATE_RANGE')}
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center gap-1 ${
+              filterMode === 'DATE_RANGE'
+                ? 'bg-[#E8F7F4] text-[#0D9488]'
+                : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <i className="ph ph-calendar-blank" />
+            Theo ngày
+          </button>
+          {filterMode === 'DATE_RANGE' ? (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setDateFrom(v);
+                  if (dateTo && v && v > dateTo) setDateTo(v);
+                }}
+                title="Từ ngày"
+                className="px-2.5 py-1.5 rounded-xl text-xs bg-slate-50 border border-teal-200 text-slate-700 font-medium"
+              />
+              <span className="text-xs text-slate-400">→</span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setDateTo(v);
+                  if (dateFrom && v && v < dateFrom) setDateFrom(v);
+                }}
+                title="Đến ngày"
+                className="px-2.5 py-1.5 rounded-xl text-xs bg-slate-50 border border-teal-200 text-slate-700 font-medium"
+              />
+            </div>
+          ) : (
+            <input
+              type="month"
+              value={filterMode === 'MONTH' && periodMonth !== 'ALL' ? periodMonth : ''}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v) {
+                  setPeriodMonth(v);
+                  setFilterMode('MONTH');
+                } else {
+                  setPeriodMonth('ALL');
+                  setFilterMode('ALL');
+                }
+              }}
+              className="px-2.5 py-1.5 rounded-xl text-xs bg-slate-50 border border-slate-200/80 text-slate-700 font-medium"
+            />
+          )}
           <select
             value={stationFilter}
             onChange={(e) => setStationFilter(e.target.value)}
@@ -960,7 +1041,7 @@ export default function WarehouseHub({ setActiveTab }) {
                   ))}
                 </div>
                 <span className="text-xs text-slate-500">
-                  Kỳ: <strong className="text-slate-700">{periodMonth === 'ALL' ? 'Cả năm' : periodMonth}</strong>
+                  Kỳ: <strong className="text-slate-700">{periodLabel}</strong>
                 </span>
               </div>
             </div>
