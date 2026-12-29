@@ -2147,6 +2147,98 @@ export default function Settings() {
                 </div>
               </div>
 
+              {/* 2. CẤU HÌNH GIỜ CHỐT CA & ĐỔI GIÁ THỨ 5 RIÊNG TỪNG CỬA HÀNG */}
+              <div className="space-y-3 pt-3 border-t border-slate-100">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    2. Giờ Chốt Ca Ngày, Cắt Ca Đổi Giá Thứ 5 & Mặc định theo từng Cửa hàng
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Cấu hình riêng cho từng trạm (VD: CH18 chốt ca 14:00 hằng ngày, Thứ 5 cắt thêm ca 14:00→15:00 giá cũ & sau 15:00 giá mới; không bán nhớt kèm theo).
+                  </p>
+                </div>
+
+                <div className="overflow-x-auto border border-slate-200 rounded-[var(--radius-md)]">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200">
+                      <tr>
+                        <th className="py-2.5 px-3">Cửa hàng / Trạm</th>
+                        <th className="py-2.5 px-3">Giờ chốt ca ngày</th>
+                        <th className="py-2.5 px-3">Giờ cắt đổi giá T5</th>
+                        <th className="py-2.5 px-3">Cửa hàng trưởng / Người giao ca mặc định</th>
+                        <th className="py-2.5 px-3 text-center">Bán dầu nhớt kèm</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-slate-800">
+                      {(stations || []).map((st) => {
+                        const stSchedules = configForm?.workSchedule?.stationSchedules || {};
+                        const cur = stSchedules[st.id] || stSchedules[st.station_code] || {
+                          station_id: st.id,
+                          station_code: st.station_code,
+                          daily_cutoff_time: st.station_code === 'HSP-CH18' ? '14:00' : '15:00',
+                          thursday_price_cutover_time: '15:00',
+                          default_manager_name: st.manager_name || '',
+                          sells_lubricants: st.station_code !== 'HSP-CH18',
+                        };
+                        const patchStationSchedule = (patch) => {
+                          const nextMap = {
+                            ...stSchedules,
+                            [st.id]: {
+                              ...cur,
+                              station_id: st.id,
+                              station_code: st.station_code,
+                              ...patch,
+                            },
+                          };
+                          updateConfigField('workSchedule', 'stationSchedules', nextMap);
+                        };
+                        return (
+                          <tr key={st.id} className="hover:bg-slate-50">
+                            <td className="py-2 px-3">
+                              <div className="font-bold text-slate-900">{st.station_code}</div>
+                              <div className="text-[11px] text-slate-500">{st.station_name}</div>
+                            </td>
+                            <td className="py-2 px-3">
+                              <input
+                                type="time"
+                                value={cur.daily_cutoff_time || '15:00'}
+                                onChange={(e) => patchStationSchedule({ daily_cutoff_time: e.target.value })}
+                                className="border border-slate-200 rounded px-2 py-1 text-xs font-mono font-semibold text-teal-800"
+                              />
+                            </td>
+                            <td className="py-2 px-3">
+                              <input
+                                type="time"
+                                value={cur.thursday_price_cutover_time || '15:00'}
+                                onChange={(e) => patchStationSchedule({ thursday_price_cutover_time: e.target.value })}
+                                className="border border-slate-200 rounded px-2 py-1 text-xs font-mono"
+                              />
+                            </td>
+                            <td className="py-2 px-3">
+                              <input
+                                type="text"
+                                value={cur.default_manager_name || ''}
+                                onChange={(e) => patchStationSchedule({ default_manager_name: e.target.value })}
+                                placeholder="VD: Phan Văn Hoàng Vũ"
+                                className="w-full min-w-[180px] border border-slate-200 rounded px-2 py-1 text-xs font-medium"
+                              />
+                            </td>
+                            <td className="py-2 px-3 text-center">
+                              <input
+                                type="checkbox"
+                                checked={cur.sells_lubricants !== false}
+                                onChange={(e) => patchStationSchedule({ sells_lubricants: e.target.checked })}
+                                className="accent-teal-700 w-4 h-4 cursor-pointer"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-3 border-t border-slate-100">
                 <div className="space-y-3 bg-slate-50 p-4 rounded-[var(--radius-md)] border border-slate-200/70">
                   <h4 className="text-xs font-bold text-slate-800  tracking-wider">

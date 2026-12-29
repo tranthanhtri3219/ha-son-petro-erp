@@ -12,6 +12,7 @@ import { supabase, isSupabaseConfigured } from '../lib/supabaseClient.js';
 import { isSupabaseMode } from '../utils/dataMode.js';
 import { normalizeFuelKey } from '../utils/cogsEngine.js';
 import { createStationRecord, updateStationRecord } from '../utils/stationDomain.js';
+import { findPreviousShiftForStation } from '../utils/shiftScheduleHelper.js';
 
 export const INFRASTRUCTURE_REALTIME_TABLES = [
   'stations',
@@ -431,6 +432,8 @@ export function buildShiftNozzlesForStation({
   pumpNozzles = [],
   tanks = [],
   shiftLogs = [],
+  shiftDate = null,
+  shiftType = 'CA_NGAY',
   shiftTimestamp = Date.now(),
   getRetailPriceAt = null,
   currentRetailPrices = {},
@@ -452,7 +455,9 @@ export function buildShiftNozzlesForStation({
     return [];
   }
 
-  const lastShift = (Array.isArray(shiftLogs) ? shiftLogs : []).find((s) => sameStationId(s.station_id, stationId));
+  const lastShift =
+    findPreviousShiftForStation(shiftLogs, stationId, shiftDate, shiftType) ||
+    (Array.isArray(shiftLogs) ? shiftLogs : []).find((s) => sameStationId(s.station_id, stationId));
   const lastReadings = Array.isArray(lastShift?.nozzle_readings) ? lastShift.nozzle_readings : [];
 
   return stationNozzles.map((nz, idx) => {

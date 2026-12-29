@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
@@ -20,6 +20,14 @@ import {
 import { computeNozzleReading } from '../utils/erpHelpers';
 import { resolveRetailFuelVatPolicy, splitGrossAmountForVat } from '../utils/tt99ComplianceEngine';
 import {
+  getStationShiftSchedule,
+  isThursdayDate,
+  computeShiftPriceTimestamp,
+  computeNextSequentialShift,
+  findPreviousShiftForStation,
+  buildShiftTimeLabel,
+} from '../utils/shiftScheduleHelper';
+import {
   Badge,
   Button,
   DataTableShell,
@@ -29,7 +37,9 @@ import {
 const SHIFT_LABELS = {
   CA_SANG: 'Ca Sáng (06:00 - 14:00)',
   CA_CHIEU: 'Ca Chiều (14:00 - 22:00)',
-  CA_NGAY: 'Chốt Ca Ngày (15:00 hằng ngày)',
+  CA_NGAY: 'Chốt Ca Ngày hằng ngày',
+  CUTOVER_PRE_15H: 'Ca Cắt Trước 15:00 T5 (Giá cũ)',
+  CUTOVER_POST_15H: 'Ca Sau 15:00 T5 (Giá mới)',
   CHOT_DOI_GIA_15H: 'Chốt Cắt Ca Đổi Giá (15:00)',
 };
 
@@ -149,7 +159,7 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
     shift_date: getTodayVN(),
     shift_type: 'CA_NGAY',
     is_price_change_shift: false,
-    opening_cash_balance: 10000000,
+    opening_cash_balance: 0,
     cash_collected: '',
     qr_transfer_collected: '',
     customer_bank_transfer: '',
@@ -159,11 +169,39 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
     pump_calibration_amount: 0,
     shift_expense_amount: 0,
     debt_collected_amount: 0,
-    bank_deposited: '',
+    bank_deposited: 0,
     deposit_receipt_img: '',
     mech_meter_img: '',
     note: '',
   });
+  const [chainSuccessBanner, setChainSuccessBanner] = useState('');
+  const [isSavingShift, setIsSavingShift] = useState(false);
+  const continueNextAfterSaveRef = useRef(false);
+
+  const activeStationObj = useMemo(
+    () => (stations || []).find((s) => sameStationId(s.id, userProfile.station_id || form.station_id)) || stations?.[0] || null,
+    [stations, userProfile.station_id, form.station_id]
+  );
+
+  const activeStationSchedule = useMemo(
+    () => getStationShiftSchedule(activeStationObj, systemConfig),
+    [activeStationObj, systemConfig]
+  );
+
+  const isFormThursday = useMemo(() => isThursdayDate(form.shift_date), [form.shift_date]);
+
+  const resolveUnitPriceForDateShift = (fuelType, stationId, shiftDate, shiftType, cutoffTime) => {
+    const ts = computeShiftPriceTimestamp(shiftDate, shiftType, cutoffTime);
+    if (typeof getRetailPriceAt === 'function') {
+      const p = Number(getRetailPriceAt(fuelType, stationId, ts) || 0);
+      if (p > 0) return p;
+    }
+    if (typeof getStationRetailPrice === 'function') {
+      const p = Number(getStationRetailPrice(fuelType, stationId) || 0);
+      if (p > 0) return p;
+    }
+    return Number(currentRetailPrices?.[fuelType] || 0);
+  };
 
   const [nozzleRows, setNozzleRows] = useState(() =>
     buildShiftNozzlesForStation({
@@ -558,9 +596,77 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
     };
   }, [nozzleRows, lubeRows, creditRows, form, systemConfig]);
 
+  // Cảnh báo sai sót chỉ số Cơ / Điện tử theo thời gian thực (chống gõ ngược hoặc gõ thiếu số)
+  const meterValidationIssues = useMemo(() => {
+    const errors = [];
+    const warnings = [];
+    (liveShiftCalc.computedNozzles || []).forEach((nz) => {
+      const label = nz.fuel_label || `Vòi ${nz.nozzle_no}`;
+      const mOpen = Number(nz.mech_open || 0);
+      const mClose = Number(nz.mech_close || 0);
+      const eOpen = Number(nz.elec_open || 0);
+      const eClose = Number(nz.elec_close || 0);
+      if (mClose < mOpen) {
+        errors.push(`${label}: Cơ cuối (${mClose}) nhỏ hơn Cơ đầu (${mOpen})`);
+      }
+      if (eClose < eOpen) {
+        errors.push(`${label}: Điện tử cuối (${eClose}) nhỏ hơn Điện tử đầu (${eOpen})`);
+      }
+      if (mClose >= mOpen && eClose >= eOpen) {
+        const diff = Math.abs((mClose - mOpen) - (eClose - eOpen));
+        if (diff > 5) {
+          warnings.push(`${label}: Lít Cơ (${(mClose - mOpen).toFixed(2)}L) lệch Điện tử (${(eClose - eOpen).toFixed(2)}L) tới ${diff.toFixed(2)}L`);
+        }
+      }
+    });
+    return { errors, warnings };
+  }, [liveShiftCalc.computedNozzles]);
+
+  const refreshNozzlePricesOnly = (stationId, shiftDate, shiftType, cutoffTime) => {
+    setNozzleRows((prev) =>
+      prev.map((nz) => {
+        if (nz.is_internal) return nz;
+        const nextPrice = resolveUnitPriceForDateShift(nz.fuel_type, stationId, shiftDate, shiftType, cutoffTime);
+        return nextPrice > 0 ? { ...nz, unit_price: nextPrice, locked_unit_price: nextPrice } : nz;
+      })
+    );
+  };
+
+  const handleInheritFromPreviousShift = (overrideStationId = null, overrideDate = null, overrideType = null) => {
+    const stId = overrideStationId || userProfile.station_id || form.station_id || stations[0]?.id || '';
+    const sDate = overrideDate || form.shift_date || getTodayVN();
+    const sType = overrideType || form.shift_type || 'CA_NGAY';
+    const stObj = (stations || []).find((s) => sameStationId(s.id, stId)) || null;
+    const sched = getStationShiftSchedule(stObj, systemConfig);
+    const built = buildShiftNozzlesForStation({
+      stationId: stId,
+      pumpNozzles,
+      tanks: tankBaremTables,
+      shiftLogs,
+      shiftDate: sDate,
+      shiftType: sType,
+      shiftTimestamp: computeShiftPriceTimestamp(sDate, sType, sched.daily_cutoff_time),
+      getRetailPriceAt,
+      currentRetailPrices,
+      isSupabase: isSupabaseMode(),
+      localFallbackTemplate: DEFAULT_NOZZLE_TEMPLATE,
+    });
+    setNozzleRows(built);
+    const prevShift = findPreviousShiftForStation(shiftLogs, stId, sDate, sType);
+    if (prevShift) {
+      setChainSuccessBanner(
+        `Đã kế thừa số cuối từ ca liền trước (${prevShift.shift_date} • ${SHIFT_LABELS[prevShift.shift_type] || prevShift.shift_type}) sang số đầu ca hiện tại.`
+      );
+    } else {
+      setChainSuccessBanner('Đây là ca mở đầu của trạm (chưa có ca trước) — hãy nhập chỉ số Cơ đầu & Điện tử đầu ngày đầu mở cửa.');
+    }
+  };
+
   // Nối chỉ số và đơn giá mới cho ca sau 15h thứ Năm
   const handleApplyCutoverPost15h = () => {
     const targetStId = form.station_id || userProfile.station_id || stations[0]?.id || 1;
+    const stObj = (stations || []).find((s) => sameStationId(s.id, targetStId)) || null;
+    const sched = getStationShiftSchedule(stObj, systemConfig);
     const preShift = (Array.isArray(shiftLogs) ? shiftLogs : []).find(
       (s) =>
         s.shift_date === form.shift_date &&
@@ -572,19 +678,22 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
       setNozzleRows((prev) =>
         prev.map((nz) => {
           const matched = preShift.nozzle_readings.find(
-            (pn) => pn.nozzle_no === nz.nozzle_no || pn.pump_no === nz.pump_no
+            (pn) =>
+              (pn.nozzle_id && String(pn.nozzle_id) === String(nz.nozzle_id)) ||
+              (pn.nozzle_code && String(pn.nozzle_code) === String(nz.nozzle_code)) ||
+              pn.nozzle_no === nz.nozzle_no
           );
-          const newOpenMech = matched ? Number(matched.mech_close || nz.mech_open) : nz.mech_open;
-          const newOpenElec = matched ? Number(matched.elec_close || nz.elec_open) : nz.elec_open;
+          const newOpenMech = matched ? Number(matched.mech_close ?? nz.mech_open) : nz.mech_open;
+          const newOpenElec = matched ? Number(matched.elec_close ?? nz.elec_open) : nz.elec_open;
           const newPrice = nz.is_internal
             ? 0
-            : Number(getStationRetailPrice ? getStationRetailPrice(nz.fuel_type, targetStId) : currentRetailPrices[nz.fuel_type] || nz.unit_price);
+            : resolveUnitPriceForDateShift(nz.fuel_type, targetStId, form.shift_date, 'CUTOVER_POST_15H', sched.daily_cutoff_time);
           return {
             ...nz,
             mech_open: newOpenMech,
-            mech_close: newOpenMech + (nz.is_internal ? 80 : 300),
+            mech_close: newOpenMech,
             elec_open: newOpenElec,
-            elec_close: Number((newOpenElec + (nz.is_internal ? 80 : 300)).toFixed(3)),
+            elec_close: newOpenElec,
             unit_price: newPrice,
             locked_unit_price: newPrice,
           };
@@ -596,18 +705,7 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
         is_price_change_shift: true,
       }));
     } else {
-      setNozzleRows((prev) =>
-        prev.map((nz) => {
-          const newPrice = nz.is_internal
-            ? 0
-            : Number(getStationRetailPrice ? getStationRetailPrice(nz.fuel_type, targetStId) : currentRetailPrices[nz.fuel_type] || nz.unit_price);
-          return {
-            ...nz,
-            unit_price: newPrice,
-            locked_unit_price: newPrice,
-          };
-        })
-      );
+      refreshNozzlePricesOnly(targetStId, form.shift_date, 'CUTOVER_POST_15H', sched.daily_cutoff_time);
       setForm((prev) => ({
         ...prev,
         shift_type: 'CUTOVER_POST_15H',
@@ -616,27 +714,52 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
     }
   };
 
-  // Mở Modal tạo ca mới — dựng danh sách vòi bơm từ pump_nozzles thực tế + kế thừa số cuối ca trước
+  // Mở Modal tạo ca mới — dựng danh sách vòi bơm từ pump_nozzles thực tế + kế thừa số cuối ca trước + đúng cấu hình trạm
   const handleOpenCreateModal = () => {
     const targetStId = userProfile.station_id || form.station_id || stations[0]?.id || '';
-    const lastShiftOfStation = shiftLogs.find((s) => sameStationId(s.station_id, targetStId));
+    const stObj = (stations || []).find((s) => sameStationId(s.id, targetStId)) || null;
+    const sched = getStationShiftSchedule(stObj, systemConfig);
+    const targetDate = form.shift_date || getTodayVN();
+    const targetType = 'CA_NGAY';
+    const lastShiftOfStation = findPreviousShiftForStation(shiftLogs, targetStId, targetDate, targetType);
     const builtRows = buildShiftNozzlesForStation({
       stationId: targetStId,
       pumpNozzles,
       tanks: tankBaremTables,
       shiftLogs,
-      shiftTimestamp: new Date(`${form.shift_date || getTodayVN()}T12:00:00+07:00`).getTime(),
+      shiftDate: targetDate,
+      shiftType: targetType,
+      shiftTimestamp: computeShiftPriceTimestamp(targetDate, targetType, sched.daily_cutoff_time),
       getRetailPriceAt,
       currentRetailPrices,
       isSupabase: isSupabaseMode(),
       localFallbackTemplate: DEFAULT_NOZZLE_TEMPLATE,
     });
     setEditingShiftId(null);
+    setChainSuccessBanner('');
     setNozzleRows(builtRows);
+    setLubeRows(
+      sched.sells_lubricants
+        ? [
+            { id: 1, lube_name: 'Dầu nhớt Castrol Power 1 (Lon 1L)', quantity: 0, unit_price: 102540 },
+            { id: 2, lube_name: 'Nhớt N68 (Lít)', quantity: 0, unit_price: 56000 },
+          ]
+        : []
+    );
     setForm((prev) => ({
       ...prev,
       station_id: targetStId,
-      opening_cash_balance: lastShiftOfStation ? Number(lastShiftOfStation.cash_handed_over || 0) : prev.opening_cash_balance,
+      shift_type: targetType,
+      is_price_change_shift: false,
+      seller_name: sched.default_manager_name || prev.seller_name || userProfile?.full_name || '',
+      opening_cash_balance: lastShiftOfStation ? Number(lastShiftOfStation.cash_handed_over || 0) : 0,
+      cash_collected: '',
+      qr_transfer_collected: '',
+      customer_bank_transfer: '',
+      pos_card_collected: '',
+      b2b_credit_sales: '',
+      bank_deposited: 0,
+      discrepancy_reason: '',
     }));
     setShowCreateModal(true);
   };
@@ -752,12 +875,18 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
 
   const handleCreateSubmit = async (e) => {
     e.preventDefault();
+    if (isSavingShift) return;
+
+    if (meterValidationIssues.errors.length > 0) {
+      setErrorBanner(`Sai chỉ số đồng hồ: ${meterValidationIssues.errors[0]}. Vui lòng kiểm tra lại trước khi lưu.`);
+      return;
+    }
 
     if (liveShiftCalc.isMajorDiscrepancy && !form.discrepancy_reason?.trim()) {
       setErrorBanner(
         `Cảnh báo lệch dòng tiền 4 kênh: ${liveShiftCalc.balanceDiff > 0 ? '+' : ''}${formatVND(
           liveShiftCalc.balanceDiff
-        )} ₫. Vui lòng nhập giải trình lý do chênh lệch trước khi lưu ca.`
+        )} ₫. Vui lòng nhập giải trình lý do chênh lệch hoặc bấm "Điền khớp doanh thu" trước khi lưu ca.`
       );
       return;
     }
@@ -778,12 +907,16 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
       ...cleanFormPayload
     } = form;
 
+    const targetStId = userProfile.station_id || form.station_id;
     const shiftPayload = {
       ...cleanFormPayload,
-      station_id: userProfile.station_id || form.station_id,
-      shift_time_label: form.is_price_change_shift
-        ? `Giờ chốt ca: 15h00 ngày ${form.shift_date} (Đổi giá)`
-        : `Giờ chốt ca: 15h00 ngày ${form.shift_date}`,
+      station_id: targetStId,
+      shift_time_label: buildShiftTimeLabel(
+        form.shift_date,
+        form.shift_type,
+        activeStationSchedule.daily_cutoff_time,
+        activeStationSchedule.thursday_price_cutover_time
+      ),
       fuel_revenue: liveShiftCalc.fuelRevenue,
       lube_revenue: liveShiftCalc.lubeRevenue,
       egas_revenue: liveShiftCalc.totalGrossRevenue,
@@ -803,23 +936,92 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
       mech_meter_file: pendingMechMeterFile,
     };
 
-    const saved = editingShiftId
-      ? await editShiftLog(editingShiftId, shiftPayload)
-      : await createShiftLog(shiftPayload, reportFile);
+    setIsSavingShift(true);
+    try {
+      const saved = editingShiftId
+        ? await editShiftLog(editingShiftId, shiftPayload)
+        : await createShiftLog(shiftPayload, reportFile);
 
-    if (saved?.blocked || saved?.error) {
-      setErrorBanner(String(saved.message || 'Không thể lưu ca chốt M16.').replace(/!+$/g, '.'));
-      return;
-    }
+      if (saved?.blocked || saved?.error) {
+        setErrorBanner(String(saved.message || 'Không thể lưu ca chốt M16.').replace(/!+$/g, '.'));
+        return;
+      }
 
-    setErrorBanner('');
-    clearPendingShiftPhotos();
-    setShowCreateModal(false);
-    setEditingShiftId(null);
-    setReportFile(null);
-    if (editingShiftId) {
-      setConfirmSuccessBanner('Đã cập nhật số liệu ca chốt M16 và tự đồng bộ lại tồn bồn trên Supabase.');
-      setTimeout(() => setConfirmSuccessBanner(''), 5000);
+      setErrorBanner('');
+      clearPendingShiftPhotos();
+      setReportFile(null);
+
+      // Chế độ NỐI ĐUÔI TỰ ĐỘNG: Lưu xong giữ nguyên modal, nối Cơ cuối -> Cơ đầu, ĐT cuối -> ĐT đầu & tự nhảy sang ca kế tiếp
+      if (!editingShiftId && continueNextAfterSaveRef.current) {
+        continueNextAfterSaveRef.current = false;
+        const savedDate = form.shift_date;
+        const savedType = form.shift_type;
+        const nextShift = computeNextSequentialShift({
+          shiftDate: savedDate,
+          shiftType: savedType,
+          dailyCutoffTime: activeStationSchedule.daily_cutoff_time,
+          thursdayCutoverTime: activeStationSchedule.thursday_price_cutover_time,
+        });
+        const chainedNozzles = (liveShiftCalc.computedNozzles || nozzleRows).map((nz) => {
+          const nextOpenMech = Number(nz.mech_close ?? nz.mech_open ?? 0);
+          const nextOpenElec = Number(nz.elec_close ?? nz.elec_open ?? 0);
+          const nextPrice = nz.is_internal
+            ? 0
+            : resolveUnitPriceForDateShift(
+                nz.fuel_type,
+                targetStId,
+                nextShift.shiftDate,
+                nextShift.shiftType,
+                activeStationSchedule.daily_cutoff_time
+              );
+          return {
+            ...nz,
+            mech_open: nextOpenMech,
+            mech_close: nextOpenMech,
+            elec_open: nextOpenElec,
+            elec_close: nextOpenElec,
+            venting_liters: 0,
+            calibration_return_liters: 0,
+            calibration_note: '',
+            unit_price: nextPrice > 0 ? nextPrice : nz.unit_price,
+            locked_unit_price: nextPrice > 0 ? nextPrice : nz.unit_price,
+          };
+        });
+        setNozzleRows(chainedNozzles);
+        setCreditRows([{ customer_id: '', vehicle_plate: '', fuel_type: 'RON95_III', volume_liters: 0, amount: 0 }]);
+        setForm((prev) => ({
+          ...prev,
+          shift_date: nextShift.shiftDate,
+          shift_type: nextShift.shiftType,
+          is_price_change_shift: nextShift.isPriceChange,
+          opening_cash_balance: Math.max(0, liveShiftCalc.closingRetainedCash),
+          cash_collected: '',
+          qr_transfer_collected: '',
+          customer_bank_transfer: '',
+          pos_card_collected: '',
+          b2b_credit_sales: '',
+          bank_deposited: 0,
+          shift_expense_amount: 0,
+          debt_collected_amount: 0,
+          discrepancy_reason: '',
+          note: '',
+        }));
+        setChainSuccessBanner(
+          `✓ Đã lưu ca ${savedDate}! Đã tự nối chỉ số cuối sang ĐẦU CA kế tiếp: ${nextShift.label} — bạn chỉ cần nhập số Cơ cuối & Điện tử cuối!`
+        );
+        return;
+      }
+
+      continueNextAfterSaveRef.current = false;
+      setShowCreateModal(false);
+      setEditingShiftId(null);
+      setChainSuccessBanner('');
+      if (editingShiftId) {
+        setConfirmSuccessBanner('Đã cập nhật số liệu ca chốt M16 và tự đồng bộ lại tồn bồn trên Supabase.');
+        setTimeout(() => setConfirmSuccessBanner(''), 5000);
+      }
+    } finally {
+      setIsSavingShift(false);
     }
   };
 
@@ -2582,7 +2784,7 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                 <h3 className="text-[16px] font-semibold text-[var(--ink)]">
                   {editingShiftId
                     ? 'Sửa bảng giao ca M16 (Tự động điều chỉnh chênh lệch tồn bồn)'
-                    : 'Lập bảng giao ca chi tiết vòi bơm & quyết toán quỹ tiền mặt (Chốt ca 15:00)'}
+                    : `Lập bảng giao ca chi tiết vòi bơm & quyết toán quỹ (Chốt ca ${activeStationSchedule.daily_cutoff_time})`}
                 </h3>
                 <p className="text-xs text-[var(--ink-2)] mt-0.5">
                   Số đầu ca được kế thừa từ số cuối ca trước. Sau khi bấm lưu, sản lượng xuất và công nợ sẽ đồng bộ sang Sổ Đo Bồn và Sổ Công Nợ.
@@ -2601,6 +2803,22 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
               onSubmit={handleCreateSubmit}
               className="p-5 space-y-5 text-sm max-h-[82vh] overflow-y-auto"
             >
+              {chainSuccessBanner && (
+                <div className="px-4 py-2.5 rounded-[var(--radius-md)] bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <i className="ph-fill ph-check-circle text-emerald-600 text-base shrink-0" />
+                    <span>{chainSuccessBanner}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setChainSuccessBanner('')}
+                    className="text-emerald-700 hover:opacity-75 cursor-pointer"
+                  >
+                    <i className="ph ph-x" />
+                  </button>
+                </div>
+              )}
+
               {/* Thông tin chung của Ca */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-[var(--surface-muted)] p-4 rounded-[var(--radius-md)] border border-[var(--line)]">
                 <div>
@@ -2610,14 +2828,34 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                     disabled={Boolean(userProfile.station_id)}
                     onChange={(e) => {
                       const newStId = e.target.value;
-                      setForm({ ...form, station_id: newStId });
+                      const stObj = (stations || []).find((s) => sameStationId(s.id, newStId)) || null;
+                      const sched = getStationShiftSchedule(stObj, systemConfig);
+                      const prevSh = findPreviousShiftForStation(shiftLogs, newStId, form.shift_date, 'CA_NGAY');
+                      setForm((prev) => ({
+                        ...prev,
+                        station_id: newStId,
+                        shift_type: 'CA_NGAY',
+                        is_price_change_shift: false,
+                        seller_name: sched.default_manager_name || prev.seller_name,
+                        opening_cash_balance: prevSh ? Number(prevSh.cash_handed_over || 0) : 0,
+                      }));
+                      setLubeRows(
+                        sched.sells_lubricants
+                          ? [
+                              { id: 1, lube_name: 'Dầu nhớt Castrol Power 1 (Lon 1L)', quantity: 0, unit_price: 102540 },
+                              { id: 2, lube_name: 'Nhớt N68 (Lít)', quantity: 0, unit_price: 56000 },
+                            ]
+                          : []
+                      );
                       setNozzleRows(
                         buildShiftNozzlesForStation({
                           stationId: newStId,
                           pumpNozzles,
                           tanks: tankBaremTables,
                           shiftLogs,
-                          shiftTimestamp: new Date(`${form.shift_date || getTodayVN()}T12:00:00+07:00`).getTime(),
+                          shiftDate: form.shift_date || getTodayVN(),
+                          shiftType: 'CA_NGAY',
+                          shiftTimestamp: computeShiftPriceTimestamp(form.shift_date || getTodayVN(), 'CA_NGAY', sched.daily_cutoff_time),
                           getRetailPriceAt,
                           currentRetailPrices,
                           isSupabase: isSupabaseMode(),
@@ -2641,7 +2879,16 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                     type="date"
                     required
                     value={form.shift_date}
-                    onChange={(e) => setForm({ ...form, shift_date: e.target.value })}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setForm((prev) => ({ ...prev, shift_date: nextDate }));
+                      refreshNozzlePricesOnly(
+                        userProfile.station_id || form.station_id,
+                        nextDate,
+                        form.shift_type,
+                        activeStationSchedule.daily_cutoff_time
+                      );
+                    }}
                     className="erp-input w-full"
                   />
                 </div>
@@ -2664,33 +2911,39 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                     value={form.shift_type}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setForm({
-                        ...form,
+                      setForm((prev) => ({
+                        ...prev,
                         shift_type: val,
                         is_price_change_shift: val === 'CHOT_DOI_GIA_15H' || val === 'CUTOVER_PRE_15H' || val === 'CUTOVER_POST_15H',
-                      });
+                      }));
                       if (val === 'CUTOVER_POST_15H') {
-                        setTimeout(() => handleApplyCutoverPost15h(), 50);
+                        setTimeout(() => handleApplyCutoverPost15h(), 30);
+                      } else {
+                        refreshNozzlePricesOnly(
+                          userProfile.station_id || form.station_id,
+                          form.shift_date,
+                          val,
+                          activeStationSchedule.daily_cutoff_time
+                        );
                       }
                     }}
                     className="erp-input w-full"
                   >
+                    <option value="CA_NGAY">
+                      Chốt Ca Ngày ({activeStationSchedule.daily_cutoff_time} hằng ngày)
+                    </option>
+                    <option value="CUTOVER_PRE_15H">
+                      Ca Cắt Trước {activeStationSchedule.thursday_price_cutover_time} T5 — Giá Cũ ({activeStationSchedule.daily_cutoff_time} → {activeStationSchedule.thursday_price_cutover_time})
+                    </option>
+                    <option value="CUTOVER_POST_15H">
+                      Ca Sau {activeStationSchedule.thursday_price_cutover_time} T5 — Giá Mới (sau đổi giá)
+                    </option>
                     <option value="NORMAL">Ca Thường (NORMAL)</option>
-                    <option value="CUTOVER_PRE_15H">Ca Cắt Trước 15h T5 — Giá Cũ (CUTOVER_PRE_15H)</option>
-                    <option value="CUTOVER_POST_15H">Ca Sau 15h T5 — Giá Mới (CUTOVER_POST_15H)</option>
-                    <option value="CA_NGAY">Chốt Ca Ngày (15h00 hằng ngày)</option>
-                    <option value="CHOT_DOI_GIA_15H">Chốt Cắt Ca Đổi Giá (15h00)</option>
                     {(systemConfig?.workSchedule?.shifts || []).map((sh) => (
                       <option key={sh.id} value={sh.id}>
                         {sh.name} ({sh.start_time} - {sh.end_time})
                       </option>
                     ))}
-                    {(!systemConfig?.workSchedule?.shifts || systemConfig.workSchedule.shifts.length === 0) && (
-                      <>
-                        <option value="CA_SANG">Ca Sáng (06h00 - 14h00)</option>
-                        <option value="CA_CHIEU">Ca Chiều (14h00 - 22h00)</option>
-                      </>
-                    )}
                   </select>
                 </div>
 
@@ -2703,11 +2956,59 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                     required
                     value={form.seller_name}
                     onChange={(e) => setForm({ ...form, seller_name: e.target.value })}
-                    placeholder="VD: HƯƠNG / 5PHI / Ca trưởng Hùng..."
+                    placeholder="VD: Phan Văn Hoàng Vũ..."
                     className="erp-input w-full"
                   />
                 </div>
               </div>
+
+              {/* Thanh hỗ trợ chọn nhanh 3 nhịp ca ngày Thứ 5 đổi giá */}
+              {isFormThursday && (
+                <div className="px-4 py-2.5 rounded-[var(--radius-md)] bg-amber-50/80 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-amber-900 font-semibold">
+                    <i className="ph-fill ph-clock-countdown text-amber-600 text-base" />
+                    <span>
+                      Ngày {form.shift_date} là Thứ 5 (Điều hành giá {activeStationSchedule.thursday_price_cutover_time}) — Chọn nhanh đúng ca:
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { id: 'CA_NGAY', label: `1. Ca ngày đến ${activeStationSchedule.daily_cutoff_time}` },
+                      { id: 'CUTOVER_PRE_15H', label: `2. Ca cắt ${activeStationSchedule.daily_cutoff_time}→${activeStationSchedule.thursday_price_cutover_time} (Giá cũ)` },
+                      { id: 'CUTOVER_POST_15H', label: `3. Ca sau ${activeStationSchedule.thursday_price_cutover_time} (Giá mới)` },
+                    ].map((pill) => (
+                      <button
+                        key={pill.id}
+                        type="button"
+                        onClick={() => {
+                          setForm((prev) => ({
+                            ...prev,
+                            shift_type: pill.id,
+                            is_price_change_shift: pill.id !== 'CA_NGAY',
+                          }));
+                          if (pill.id === 'CUTOVER_POST_15H') {
+                            setTimeout(() => handleApplyCutoverPost15h(), 30);
+                          } else {
+                            refreshNozzlePricesOnly(
+                              userProfile.station_id || form.station_id,
+                              form.shift_date,
+                              pill.id,
+                              activeStationSchedule.daily_cutoff_time
+                            );
+                          }
+                        }}
+                        className={`px-2.5 py-1 rounded-lg font-bold border transition-colors cursor-pointer ${
+                          form.shift_type === pill.id
+                            ? 'bg-teal-700 text-white border-teal-700'
+                            : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-100/60'
+                        }`}
+                      >
+                        {pill.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* PHẦN 1: BẢNG CHỐT ĐỒNG HỒ CƠ & ĐIỆN TỬ TỪNG VÒI BƠM */}
               <div>
@@ -2729,6 +3030,16 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                       type="button"
                       variant="secondary"
                       size="sm"
+                      onClick={() => handleInheritFromPreviousShift()}
+                      title="Tự động lấy chỉ số cuối của ca liền trước điền vào Cơ đầu & Điện tử đầu"
+                    >
+                      <i className="ph ph-link-simple"></i>
+                      <span>Nối số từ ca trước</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
                       onClick={handleAddNozzleRow}
                       title="Thêm vòi hoặc trụ bơm mới vào ca này"
                     >
@@ -2737,6 +3048,23 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                     </Button>
                   </div>
                 </div>
+
+                {(meterValidationIssues.errors.length > 0 || meterValidationIssues.warnings.length > 0) && (
+                  <div className="mb-2 space-y-1.5 text-xs">
+                    {meterValidationIssues.errors.map((err, i) => (
+                      <div key={`me-${i}`} className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold flex items-center gap-2">
+                        <i className="ph-fill ph-x-circle text-rose-600 shrink-0" />
+                        <span>{err} (Kiểm tra lại tránh gõ thiếu số!)</span>
+                      </div>
+                    ))}
+                    {meterValidationIssues.warnings.map((warn, i) => (
+                      <div key={`mw-${i}`} className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 font-medium flex items-center gap-2">
+                        <i className="ph-fill ph-warning-circle text-amber-600 shrink-0" />
+                        <span>{warn}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 <div className="border border-[var(--line)] rounded-[var(--radius-md)] overflow-x-auto">
                   <table className="erp-table w-full text-left border-collapse">
@@ -3109,9 +3437,26 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
 
                 {/* 4 KÊNH THỰC THU DOANH THU CA */}
                 <div className="p-3 bg-[var(--surface)] rounded-[var(--radius-md)] border border-[var(--line)] space-y-3">
-                  <div className="text-xs font-medium text-[var(--ink)] flex flex-wrap items-center gap-1.5">
-                    <span>Phân loại 4 kênh thực thu doanh thu</span>
-                    <span className="text-[11px] text-[var(--mute)] font-normal">(Đối chiếu tổng dòng tiền với doanh thu vòi)</span>
+                  <div className="text-xs font-medium text-[var(--ink)] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>Phân loại 4 kênh thực thu doanh thu</span>
+                      <span className="text-[11px] text-[var(--mute)] font-normal">(Đối chiếu tổng dòng tiền với doanh thu vòi)</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nonCash =
+                          Number(form.qr_transfer_collected || form.customer_bank_transfer || 0) +
+                          Number(form.pos_card_collected || 0) +
+                          Number(form.b2b_credit_sales !== '' ? form.b2b_credit_sales : liveShiftCalc.totalCreditInShift || 0);
+                        const remainCash = Math.max(0, Math.round(liveShiftCalc.totalGrossRevenue - nonCash));
+                        setForm((prev) => ({ ...prev, cash_collected: remainCash, discrepancy_reason: '' }));
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-[11px] font-bold cursor-pointer"
+                      title="Tự động điền Tiền mặt = Doanh thu vòi - QR - POS - B2B để khớp 0 đ"
+                    >
+                      Điền khớp doanh thu
+                    </button>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
@@ -3263,10 +3608,9 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
 
                   <div>
                     <label className="erp-label block text-[var(--teal)] font-semibold mb-1">
-                      4. Tiền nộp về Công ty *
+                      4. Tiền nộp về Công ty (nếu chưa nộp để 0)
                     </label>
                     <CurrencyInput
-                      required
                       value={form.bank_deposited}
                       onChange={(val) => setForm({ ...form, bank_deposited: val })}
                     />
@@ -3367,23 +3711,45 @@ export default function ShiftLogs({ searchQuery = '', setActiveTab }) {
                 )}
               </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--line)]">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--line)]">
                 <Button
                   type="button"
                   variant="secondary"
                   size="lg"
-                  onClick={() => setShowCreateModal(false)}
+                  onClick={() => {
+                    setShowCreateModal(false);
+                    setChainSuccessBanner('');
+                  }}
                 >
-                  Hủy
+                  Đóng
                 </Button>
+                {!editingShiftId && (
+                  <Button
+                    type="submit"
+                    variant="secondary"
+                    size="lg"
+                    disabled={isSavingShift || Boolean(isPeriodLocked && isPeriodLocked(form.shift_date)) || meterValidationIssues.errors.length > 0}
+                    onClick={() => {
+                      continueNextAfterSaveRef.current = true;
+                    }}
+                    className="!bg-emerald-600 hover:!bg-emerald-700 !text-white !border-emerald-600"
+                    title="Lưu ca hiện tại, tự nối Cơ cuối → Cơ đầu & Điện tử cuối → Điện tử đầu và chuyển sang ca kế tiếp"
+                  >
+                    <i className={`ph ${isSavingShift ? 'ph-spinner animate-spin' : 'ph-fast-forward-circle'}`}></i>
+                    <span>{isSavingShift ? 'Đang lưu...' : 'Lưu & Nhập tiếp ca kế tiếp (Nối đuôi)'}</span>
+                  </Button>
+                )}
                 <Button
                   type="submit"
                   variant="primary"
                   size="lg"
-                  disabled={Boolean(isPeriodLocked && isPeriodLocked(form.shift_date))}
+                  disabled={isSavingShift || Boolean(isPeriodLocked && isPeriodLocked(form.shift_date)) || meterValidationIssues.errors.length > 0}
+                  onClick={() => {
+                    continueNextAfterSaveRef.current = false;
+                  }}
                 >
                   <i className="ph ph-check-circle"></i>
-                  <span>Lưu bảng giao ca & đồng bộ Sổ Bồn / Công Nợ</span>
+                  <span>{editingShiftId ? 'Cập nhật ca M16' : 'Lưu bảng giao ca & Đóng'}</span>
                 </Button>
               </div>
             </form>
