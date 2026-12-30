@@ -116,7 +116,15 @@ export function mapExcelTctStatus(rawStatus) {
   if (!rawStr) return { tct_status: 'ORIGINAL', tct_status_raw: '1' };
 
   const norm = stripDiacritics(rawStr);
-  if (norm === '6' || norm.includes('da bi huy') || norm.includes('huy bo') || norm === 'huy' || norm.includes('xoa bo')) {
+  if (
+    norm === '6' ||
+    norm === 'huy' ||
+    norm.includes('da bi huy') ||
+    norm.includes('da huy') ||
+    norm.includes('bi huy') ||
+    norm.includes('huy bo') ||
+    norm.includes('xoa bo')
+  ) {
     return { tct_status: 'CANCELLED', tct_status_raw: '6' };
   }
   if (norm === '4' || norm.includes('da bi thay the') || norm.includes('bi thay the')) {
@@ -244,12 +252,21 @@ function matchHeaderColumn(cellText, direction = 'INBOUND') {
   if (!norm) return null;
 
   // Bỏ qua cột "Tính chất" / "Loại hàng hóa, dịch vụ" (chứa giá trị chung "Hàng hóa, dịch vụ", không phải tên mặt hàng)
+  // VÀ bỏ qua cột "Trạng thái gửi CQT" / "Trạng thái ký" / "Trạng thái xử lý" (cột truyền nhận M-Invoice đứng trước cột "Trạng thái" thực sự)
   if (
     norm === 'tinh chat' ||
     norm.startsWith('tinh chat ') ||
     norm === 'loai hang hoa' ||
     norm.startsWith('loai hang hoa') ||
-    norm === 'loai hhdv'
+    norm === 'loai hhdv' ||
+    norm.includes('trang thai gui') ||
+    norm.includes('trang thai cqt') ||
+    norm.includes('trang thai ky') ||
+    norm.includes('trang thai phat hanh') ||
+    norm.includes('trang thai xu ly') ||
+    norm.includes('trang thai duyet') ||
+    norm.includes('trang thai kiem tra') ||
+    norm.includes('ket qua kiem tra')
   ) {
     return null;
   }
