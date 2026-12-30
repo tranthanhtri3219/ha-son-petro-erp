@@ -186,6 +186,29 @@ export default function GdtBatchAutoPostModal({
               defaultStationId: stationFallback,
               hasM16InPeriod: ctx.hasM16InPeriod,
             });
+        // Tự động bỏ tích & chặn các hóa đơn 0 đ (điều chỉnh/thông tin không phát sinh tiền) để tránh báo lỗi thừa
+        if (Number(inv.total_amount || 0) <= 0) {
+          return {
+            ...plan,
+            selected: false,
+            blocked: true,
+            reason: 'Hóa đơn 0 đ (điều chỉnh/thông tin) — bỏ qua tự động, không ghi bút toán 0 đ.',
+          };
+        }
+        // Chốt chặn an toàn: cấm hạch toán nhầm ký hiệu Hóa đơn BÁN RA của Hà Sơn Petro vào Hóa đơn MUA VÀO
+        if (isInbound) {
+          const sellerMst = String(inv.seller_tax_code || '').trim();
+          const seriesUpper = String(inv.invoice_series || '').trim().toUpperCase();
+          const isOwnOutboundSeries = /^(1?C26MHS|1?C26THS|1?C26MPT|1?C26MSP|1?C26MYY|1?C26MPA|1?C26MPB|1?C26MPC)$/.test(seriesUpper);
+          if (sellerMst === '0317729257' || isOwnOutboundSeries) {
+            return {
+              ...plan,
+              selected: false,
+              blocked: true,
+              reason: `CHẶN NHẦM CHIỀU: Ký hiệu ${seriesUpper || sellerMst} là Hóa đơn BÁN RA của Hà Sơn Petro — không được hạch toán vào Mua vào!`,
+            };
+          }
+        }
         // Nếu người dùng đã chủ động tích chọn hóa đơn này ngoài bảng chính -> luôn giữ trạng thái tích chọn (trừ bị chặn TCT)
         if (!plan.blocked && preSet.has(String(inv.id))) {
           return { ...plan, selected: true };
@@ -453,8 +476,8 @@ export default function GdtBatchAutoPostModal({
       }
     }
 
-    // 2. Gom gửi theo từng lô qua Bulk RPC trong PostgreSQL (40 tờ Bán ra / 25 tờ Mua vào) -> nhanh gấp 15-20x & không giật UI
-    const chunkSize = isInbound ? 25 : 40;
+    // 2. Gom gửi theo từng lô qua Bulk RPC trong PostgreSQL (25 tờ Bán ra / 20 tờ Mua vào, timeout 60s ở Migration 036) -> nhanh gấp 15-20x & không chạm timeout
+    const chunkSize = isInbound ? 20 : 25;
     let processedCount = failedCount;
 
     for (let start = 0; start < preparedEntries.length; start += chunkSize) {
