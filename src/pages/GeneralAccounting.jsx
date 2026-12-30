@@ -108,7 +108,10 @@ export default function GeneralAccounting({ setActiveTab }) {
   } = useData();
   const [opsPostNotice, setOpsPostNotice] = useState('');
   const [opsPostingId, setOpsPostingId] = useState(null);
-  const effectiveChartOfAccounts = useMemo(() => getEffectiveChartOfAccounts(systemConfig), [systemConfig]);
+  const effectiveChartOfAccounts = useMemo(
+    () => getEffectiveChartOfAccounts(systemConfig, stations, openingBalances),
+    [systemConfig, stations, openingBalances]
+  );
 
   const handleQuickPostOperationalDoc = async (docType, docId) => {
     if (typeof postOperationalDocToLedger !== 'function') return;
@@ -1417,7 +1420,7 @@ export default function GeneralAccounting({ setActiveTab }) {
    * với số dư = 0 đ (tuyệt đối không chèn số tiền ảo) để kế toán gõ trực tiếp hoặc xuất ra Excel điền rồi nhập lại.
    */
   const buildTt99ZeroOpeningAccounts = () => {
-    const effectiveAccounts = getEffectiveChartOfAccounts(systemConfig);
+    const effectiveAccounts = getEffectiveChartOfAccounts(systemConfig, stations, openingBalances);
     // Chỉ giữ các tài khoản có số dư trên Bảng Cân đối kế toán (loại 1, 2, 3, 4; bỏ TK đã bãi bỏ 113)
     const bsAccounts = effectiveAccounts.filter((acc) => {
       if (acc.is_obsolete) return false;

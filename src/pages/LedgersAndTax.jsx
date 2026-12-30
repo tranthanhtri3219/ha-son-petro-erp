@@ -948,7 +948,7 @@ export default function LedgersAndTax() {
 
   // Danh mục Tài khoản hiệu lực cho CĐPS & Sổ Cái: TT99 chuẩn + Tiểu khoản doanh nghiệp + mọi TK xuất hiện trong Số dư ĐK & Nhật ký chung
   const effectiveCdpsAccounts = useMemo(() => {
-    const baseList = getEffectiveChartOfAccounts(systemConfig);
+    const baseList = getEffectiveChartOfAccounts(systemConfig, stations, openingBalances);
     const accMap = new Map();
     baseList.forEach((acc) => {
       const code = normalizeAccountForCdps(acc.code);
@@ -987,7 +987,7 @@ export default function LedgersAndTax() {
     });
 
     return Array.from(accMap.values()).sort((a, b) => String(a.code).localeCompare(String(b.code)));
-  }, [systemConfig, openingBalances, allJournalEntries]);
+  }, [systemConfig, stations, openingBalances, allJournalEntries]);
 
   // 1. Bảng Cân Đối Số Phát Sinh (Mẫu S06-DN) — hỗ trợ đầy đủ Tham số MISA (Từ ngày -> Đến ngày, Trạm, TK)
   const trialBalanceRows = useMemo(() => {

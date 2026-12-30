@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useData } from '../contexts/DataContext';
 import {
@@ -14,7 +14,7 @@ import {
 } from '../services/stationAllocationService';
 import PrivateAttachmentPreview from './PrivateAttachmentPreview';
 import SearchableSelect from './SearchableSelect';
-import { getEffectiveChartOfAccounts } from '../utils/tt99CustomAccounts';
+import { getEffectiveChartOfAccounts, getCompanyPaymentAccounts } from '../utils/tt99CustomAccounts';
 import { matchFuelItem, resolveInvoiceItemDisplayName } from '../utils/fuelMatcher';
 import { buildDescriptiveVoucherNarration, findContractB2BCustomer } from '../utils/gdtAutoClassifyEngine';
 
@@ -69,12 +69,13 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
     partners = [],
     creditCustomers = [],
     tankBaremTables = [],
-    bankAccounts = [],
+    openingBalances = null,
     systemConfig = {},
     quickCreatePartner,
     refreshAccountingPeriod,
     refreshStationInfrastructure,
   } = useData();
+  const lastInitInvoiceIdRef = useRef(null);
 
   const isInbound = invoice?.direction !== 'OUTBOUND';
   const isRetailOutbound = !isInbound && !String(invoice?.buyer_tax_code || '').trim();
@@ -135,7 +136,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
   const [usefulMonths, setUsefulMonths] = useState(60);
   const [description, setDescription] = useState('');
 
-  // Danh sách tiểu khoản doanh nghiệp tự mở (TT99) & TK ngân hàng thực tế của công ty
+  // Danh sách tiểu khoản doanh nghiệp tự mở (TT99) & TK ngân hàng / két sắt thực tế của công ty
   const customInboundDebitOptions = useMemo(() => {
     const baseSet = new Set([
       '1561', '1562', '153', '152',
@@ -144,31 +145,19 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
       '642', '6421', '6427', '6428',
       '211', '213', '242', '811',
     ]);
-    return getEffectiveChartOfAccounts(systemConfig)
+    return getEffectiveChartOfAccounts(systemConfig, stations, openingBalances)
       .filter((a) => {
         const code = String(a?.code || '').trim();
         if (!code || baseSet.has(code)) return false;
         return /^(15|21|24|63|64|81)/.test(code) && a.is_custom;
       })
       .map((a) => ({ code: a.code, name: a.name }));
-  }, [systemConfig]);
+  }, [systemConfig, stations, openingBalances]);
 
-  const dynamicBankAndCashOptions = useMemo(() => {
-    const map = new Map();
-    (Array.isArray(bankAccounts) ? bankAccounts : []).forEach((b) => {
-      const code = String(b?.sub_account || '').trim();
-      if (!code || code === '1121') return;
-      map.set(code, `${code} — ${b.bank_name || b.short_name || 'Ngân hàng'} ${b.account_number ? `(${b.account_number})` : ''}`.trim());
-    });
-    getEffectiveChartOfAccounts(systemConfig).forEach((a) => {
-      const code = String(a?.code || '').trim();
-      if (!code || map.has(code) || code === '1121' || code === '1111-VP') return;
-      if (code.startsWith('1121-') || code.startsWith('1121.') || code.startsWith('1111-')) {
-        map.set(code, `${code} — ${a.name}`);
-      }
-    });
-    return Array.from(map.entries()).map(([code, label]) => ({ code, label }));
-  }, [bankAccounts, systemConfig]);
+  const paymentAccountGroups = useMemo(
+    () => getCompanyPaymentAccounts(systemConfig, stations, openingBalances),
+    [systemConfig, stations, openingBalances]
+  );
 
   // Tự nhận diện Trạm theo Ký hiệu hóa đơn (OUTBOUND) + Phân bổ xe ghép 2 trạm (INBOUND 1561 / 1562)
   const [serialAutoHint, setSerialAutoHint] = useState(null); // { matched, stationCode, serial, hasRules }
@@ -224,9 +213,11 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Tự khớp đối tác theo MST (hoặc gom vào KHACH_LE cho khách lẻ / khách vãng lai chưa có HĐ B2B) khi mở Drawer
+  // Tự khớp đối tác theo MST (hoặc gom vào KHACH_LE cho khách lẻ / khách vãng lai chưa có HĐ B2B) CHỈ 1 lần khi mở hóa đơn mới (không reset khi nền reload)
   useEffect(() => {
-    if (!invoice) return;
+    if (!invoice?.id) return;
+    if (lastInitInvoiceIdRef.current === invoice.id) return;
+    lastInitInvoiceIdRef.current = invoice.id;
     const defaultPool = !isInbound && (isRetailOutbound || isWalkinInvoiceOutbound);
     setPoolToRetail(defaultPool);
 
@@ -521,7 +512,7 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
 
   return (
     <div
-      className="fixed inset-0 z-[110] bg-slate-900/50 backdrop-blur-[1px] flex justify-end"
+      className="fixed inset-0 z-[110] bg-slate-900/45 flex justify-end overscroll-contain"
       onClick={onClose}
     >
       <div
@@ -1016,13 +1007,21 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                     ) : (
                       <>
                         <option value="131">131 — Phải thu khách hàng B2B</option>
-                        <option value="1111-VP">1111-VP — Tiền mặt văn phòng</option>
-                        <option value="1121">1121 — Tiền gửi ngân hàng</option>
-                        {dynamicBankAndCashOptions.map((opt) => (
-                          <option key={opt.code} value={opt.code}>
-                            {opt.label}
-                          </option>
-                        ))}
+                        <optgroup label="Quỹ tiền mặt (1111)">
+                          {paymentAccountGroups.cashSafes.map((opt) => (
+                            <option key={opt.code} value={opt.code}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="Tài khoản ngân hàng công ty (1121)">
+                          <option value="1121">1121 — Tiền gửi ngân hàng (chung)</option>
+                          {paymentAccountGroups.bankAccounts.map((opt) => (
+                            <option key={opt.code} value={opt.code}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </optgroup>
                       </>
                     )}
                   </select>
@@ -1040,15 +1039,30 @@ export default function GdtOneTouchPostDrawer({ invoice, onClose, onSuccess }) {
                     {isInbound ? (
                       <>
                         <option value="331">331 — Chưa thanh toán (Công nợ NCC)</option>
-                        <option value="1121">1121 — Chuyển khoản ngân hàng (chung)</option>
-                        {dynamicBankAndCashOptions.map((opt) => (
-                          <option key={opt.code} value={opt.code}>
-                            {opt.label}
-                          </option>
-                        ))}
-                        <option value="1111-VP">1111-VP — Tiền mặt quỹ VP</option>
-                        <option value="141">141 — Tạm ứng nhân viên thanh toán</option>
-                        <option value="335">335 — Chi phí phải trả (trích trước lãi vay)</option>
+                        <optgroup label="Tài khoản ngân hàng công ty (1121)">
+                          {paymentAccountGroups.bankAccounts.map((opt) => (
+                            <option key={opt.code} value={opt.code}>
+                              {opt.label}
+                            </option>
+                          ))}
+                          <option value="1121">1121 — Chuyển khoản ngân hàng (chung)</option>
+                        </optgroup>
+                        <optgroup label="Quỹ tiền mặt VP & Két trạm (1111)">
+                          {paymentAccountGroups.cashSafes.map((opt) => (
+                            <option key={opt.code} value={opt.code}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="Tạm ứng & Phải trả khác (141 / 335 / 3388)">
+                          <option value="141">141 — Tạm ứng nhân viên thanh toán</option>
+                          <option value="335">335 — Chi phí phải trả (trích trước lãi vay)</option>
+                          {paymentAccountGroups.customPayablesAndAdvances.map((opt) => (
+                            <option key={opt.code} value={opt.code}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </optgroup>
                       </>
                     ) : (
                       <>

@@ -290,9 +290,12 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
   const [previewSingleInvoice, setPreviewSingleInvoice] = useState(null);
   const [showGmailSetupModal, setShowGmailSetupModal] = useState(false);
 
-  const loadRows = useCallback(async () => {
+  const contextGdtInvoicesRef = useRef(contextGdtInvoices);
+  contextGdtInvoicesRef.current = contextGdtInvoices;
+
+  const loadRows = useCallback(async ({ silent = false } = {}) => {
     if (!isSupabaseMode()) {
-      const filtered = (contextGdtInvoices || []).filter((r) => {
+      const filtered = (contextGdtInvoicesRef.current || []).filter((r) => {
         if (direction && r.direction !== direction) return false;
         if (onlyMissingOriginal && (r.xml_storage_path || r.pdf_storage_path)) return false;
         return true;
@@ -317,7 +320,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
       });
       return;
     }
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const commonParams = {
         companyId: userProfile?.company_id,
@@ -345,7 +348,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         setPeriodSummary(summaryRes);
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [
     userProfile?.company_id,
@@ -358,7 +361,6 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
     onlyMissingOriginal,
     search,
     page,
-    contextGdtInvoices,
   ]);
 
   useEffect(() => {
@@ -843,7 +845,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         actorRole: userProfile?.role_code,
       });
       setBanner({ type: 'success', text: `Đã đánh dấu bỏ qua HĐ ${row.invoice_series}/${row.invoice_no}.` });
-      await loadRows();
+      await loadRows({ silent: true });
     } catch (err) {
       setBanner({ type: 'error', text: err?.message || 'Không thể bỏ qua hóa đơn.' });
     }
@@ -1769,8 +1771,8 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
                 <th className="text-right px-3 py-2.5">Thao tác</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loading ? (
+            <tbody className={`divide-y divide-slate-100 transition-opacity duration-150 ${loading && rows.length > 0 ? 'opacity-65' : 'opacity-100'}`}>
+              {loading && rows.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="p-8 text-center text-slate-500">
                     Đang tải kho Hóa đơn Điện tử...
@@ -2551,13 +2553,13 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
         onClose={() => setShowBatchAutoPostModal(false)}
         onCompleted={() => {
           setSelectedIds([]);
-          loadRows();
+          loadRows({ silent: true });
         }}
       />
 
       {/* Modal Tạo nhanh Đề nghị thanh toán từ Hóa đơn & mở In trọn bộ A4 */}
       {quickDnttForm && (
-        <div className="fixed inset-0 z-[90] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[90] bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-teal-50/50">
               <div>
@@ -2658,7 +2660,7 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
           voucherId={editVoucherId}
           onClose={() => setEditVoucherId(null)}
           onChanged={async () => {
-            await loadRows();
+            await loadRows({ silent: true });
           }}
         />
       )}
@@ -2669,12 +2671,26 @@ export default function GdtInvoiceHub({ defaultDirection = 'INBOUND' }) {
           invoice={postingInvoice}
           onClose={() => setPostingInvoice(null)}
           onSuccess={(res) => {
+            const postedId = postingInvoice?.id;
             setPostingInvoice(null);
+            if (postedId) {
+              setRows((prev) =>
+                prev.map((row) =>
+                  row.id === postedId
+                    ? {
+                        ...row,
+                        accounting_status: 'POSTED',
+                        linked_voucher_id: res?.voucher_id || row.linked_voucher_id,
+                      }
+                    : row
+                )
+              );
+            }
             setBanner({
               type: 'success',
               text: `Đã hạch toán thành công! Số chứng từ Sổ cái TT99: ${res?.voucher_no || 'POSTED'}.`,
             });
-            loadRows();
+            loadRows({ silent: true });
           }}
         />
       )}

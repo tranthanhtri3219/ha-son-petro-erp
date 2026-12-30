@@ -136,18 +136,101 @@ export function buildCustomSubAccountRecord({
 }
 
 /**
- * Hợp nhất Danh mục Tài khoản chuẩn TT99 + Tiểu khoản công ty tự mở trong `systemConfig`.
+ * Hợp nhất Danh mục Tài khoản chuẩn TT99 + Tiểu khoản công ty tự mở trong `systemConfig`
+ * + TK Ngân hàng & Két trạm thực tế (ẩn 1111-CH01..CH04 mẫu nếu công ty đã khai báo trạm thật).
  */
-export function getEffectiveChartOfAccounts(systemConfig = {}) {
+export function getEffectiveChartOfAccounts(systemConfig = {}, stations = [], openingBalances = null) {
   const customList = Array.isArray(systemConfig?.extra_config?.custom_accounts)
     ? systemConfig.extra_config.custom_accounts
     : Array.isArray(systemConfig?.customAccounts)
       ? systemConfig.customAccounts
       : [];
 
+  const realStations = Array.isArray(stations) ? stations : [];
+  const realStationSuffixes = new Set(
+    realStations
+      .map((s) => String(s?.station_code || s?.code || '').trim().toUpperCase().replace(/^HSP-/, ''))
+      .filter(Boolean)
+  );
+  const demoStationCodes = new Set(['1111-CH01', '1111-CH02', '1111-CH03', '1111-CH04']);
+
   const merged = new Map();
   for (const acc of TT99_CHART_OF_ACCOUNTS) {
-    merged.set(String(acc.code).toUpperCase(), acc);
+    const codeUpper = String(acc.code).toUpperCase();
+    // Ẩn các két mẫu 1111-CH01..CH04 khi công ty đã có trạm thực tế không mang mã CH01..CH04
+    if (realStationSuffixes.size > 0 && demoStationCodes.has(codeUpper)) {
+      const suf = codeUpper.replace(/^1111-/, '');
+      if (!realStationSuffixes.has(suf)) continue;
+    }
+    merged.set(codeUpper, acc);
+  }
+
+  // Sinh tự động tiểu khoản két tiền mặt theo danh sách trạm thực tế (VD: 1111-CH18, 1111-CH22)
+  for (const st of realStations) {
+    const rawCode = String(st?.station_code || st?.code || '').trim().toUpperCase();
+    const suffix = rawCode.replace(/^HSP-/, '');
+    if (!suffix) continue;
+    const accCode = `1111-${suffix}`;
+    if (!merged.has(accCode)) {
+      merged.set(accCode, {
+        code: accCode,
+        name: `Tiền mặt Két sắt ${st?.station_name || suffix} (${rawCode || suffix})`,
+        category: 'Tài sản ngắn hạn',
+        normalSide: 'DEBIT',
+        accountOrigin: 'COMPANY_SUB',
+        parentStandardCode: '111',
+        requires_partner: false,
+        requires_station: true,
+        is_tax_deductible: true,
+      });
+    }
+  }
+
+  // Bổ sung các tài khoản ngân hàng thực tế từ systemConfig & openingBalances (VD: 1121-MB, 1121-SHB, 1121-ACB...)
+  const cfgBanks = [
+    ...(Array.isArray(systemConfig?.bankingAndCredit?.bankAccounts) ? systemConfig.bankingAndCredit.bankAccounts : []),
+    ...(Array.isArray(systemConfig?.companyLegal?.bankAccounts) ? systemConfig.companyLegal.bankAccounts : []),
+  ];
+  for (const b of cfgBanks) {
+    const code = normalizeSubAccountCode(b?.sub_account || b?.account_code || '');
+    if (!code || !code.startsWith('1121-')) continue;
+    if (!merged.has(code)) {
+      merged.set(code, {
+        code,
+        name: `${b.bank_name || b.short_name || 'Ngân hàng'}${b.account_no || b.account_number ? ` (${b.account_no || b.account_number})` : ''}`.trim(),
+        category: 'Tài sản ngắn hạn',
+        normalSide: 'DEBIT',
+        accountOrigin: 'COMPANY_SUB',
+        parentStandardCode: '112',
+        requires_partner: false,
+        requires_station: false,
+        is_tax_deductible: true,
+      });
+    }
+  }
+
+  const obAccounts = Array.isArray(openingBalances?.accounts)
+    ? openingBalances.accounts
+    : Array.isArray(systemConfig?.extra_config?.opening_balances?.accounts)
+      ? systemConfig.extra_config.opening_balances.accounts
+      : [];
+  for (const ob of obAccounts) {
+    const code = normalizeSubAccountCode(ob?.account_code || ob?.accountCode || '');
+    if (!code || merged.has(code)) continue;
+    if (code.startsWith('1121-') || code.startsWith('1111-') || code.startsWith('141-') || code.startsWith('3388-')) {
+      const parentCode = code.slice(0, 3);
+      merged.set(code, {
+        code,
+        name: String(ob?.account_name || ob?.accountName || code).trim(),
+        category: parentCode === '338' ? 'Nợ phải trả' : 'Tài sản ngắn hạn',
+        normalSide: parentCode === '338' ? 'CREDIT' : 'DEBIT',
+        accountOrigin: 'COMPANY_SUB',
+        parentStandardCode: parentCode,
+        requires_partner: parentCode === '141' || parentCode === '338',
+        requires_station: false,
+        is_tax_deductible: true,
+      });
+    }
   }
 
   for (const raw of customList) {
@@ -160,6 +243,39 @@ export function getEffectiveChartOfAccounts(systemConfig = {}) {
   }
 
   return Array.from(merged.values()).sort((a, b) => String(a.code).localeCompare(String(b.code)));
+}
+
+/**
+ * Danh sách tài khoản thanh toán thực tế đồng nhất cho mọi màn hình hạch toán (Mua vào / Bán ra / Ngân hàng / Quỹ).
+ */
+export function getCompanyPaymentAccounts(systemConfig = {}, stations = [], openingBalances = null) {
+  const effective = getEffectiveChartOfAccounts(systemConfig, stations, openingBalances);
+  const bankAccounts = effective
+    .filter((a) => String(a.code).startsWith('1121-') || String(a.code).startsWith('1121.'))
+    .map((a) => ({ code: a.code, label: `${a.code} — ${a.name}` }));
+
+  // Luôn có tối thiểu 3 ngân hàng cốt lõi nếu chưa khai báo số dư đầu kỳ
+  if (bankAccounts.length === 0) {
+    bankAccounts.push(
+      { code: '1121-MB', label: '1121-MB — Ngân hàng Quân Đội (MB)' },
+      { code: '1121-ACB', label: '1121-ACB — Ngân hàng Á Châu (ACB)' },
+      { code: '1121-SHB', label: '1121-SHB — Ngân hàng Shinhan (SHB)' }
+    );
+  }
+
+  const cashSafes = effective
+    .filter((a) => String(a.code).startsWith('1111-'))
+    .map((a) => ({ code: a.code, label: `${a.code} — ${a.name}` }));
+
+  const customPayablesAndAdvances = effective
+    .filter(
+      (a) =>
+        a.is_custom &&
+        (String(a.code).startsWith('141-') || String(a.code).startsWith('3388-') || String(a.code).startsWith('331-'))
+    )
+    .map((a) => ({ code: a.code, label: `${a.code} — ${a.name}` }));
+
+  return { bankAccounts, cashSafes, customPayablesAndAdvances };
 }
 
 /**
@@ -182,5 +298,6 @@ export default {
   validateCustomSubAccount,
   buildCustomSubAccountRecord,
   getEffectiveChartOfAccounts,
+  getCompanyPaymentAccounts,
   suggestBankSubAccountCode,
 };

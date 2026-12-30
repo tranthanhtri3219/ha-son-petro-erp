@@ -12,6 +12,7 @@ import {
   unpostAndDeleteVoucherRpc,
   reverseVoucherRpc,
 } from '../services/voucherService';
+import { getEffectiveChartOfAccounts, getCompanyPaymentAccounts } from '../utils/tt99CustomAccounts';
 
 const formatVND = (val) => new Intl.NumberFormat('vi-VN').format(Math.round(Number(val || 0)));
 
@@ -101,7 +102,7 @@ export default function VoucherDetailEditModal({
   onClose,
   onChanged,
 }) {
-  const { partners = [], stations = [], systemConfig, refreshAccountingPeriod } = useData();
+  const { partners = [], stations = [], systemConfig, openingBalances, refreshAccountingPeriod } = useData();
 
   const [resolvedId, setResolvedId] = useState(voucherId || null);
   const [loading, setLoading] = useState(true);
@@ -119,25 +120,24 @@ export default function VoucherDetailEditModal({
   const [formLines, setFormLines] = useState([]);
 
   const accountOptions = useMemo(() => {
-    const bankAccounts = systemConfig?.bankingAndCredit?.bankAccounts || [];
-    const bankOpts = (Array.isArray(bankAccounts) ? bankAccounts : []).map((b) => ({
-      code: b.sub_account || `1121-${b.bank_code || 'MB'}`,
-      label: `${b.sub_account || '1121'} — ${b.bank_name || 'Ngân hàng'}`,
+    const payment = getCompanyPaymentAccounts(systemConfig, stations, openingBalances);
+    const effective = getEffectiveChartOfAccounts(systemConfig, stations, openingBalances).map((a) => ({
+      code: a.code,
+      label: `${a.code} — ${a.name}`,
     }));
-    const safeOpts = [
-      { code: '1111-VP', label: '1111-VP — Quỹ tiền mặt Văn phòng' },
-      ...(Array.isArray(stations) ? stations : []).map((s) => {
-        const suffix = String(s.station_code || s.code || '').replace(/^HSP-/i, '');
-        return { code: `1111-${suffix}`, label: `1111-${suffix} — Két ${s.station_name || suffix}` };
-      }),
-    ];
     const seen = new Set();
-    return [...bankOpts, ...safeOpts, ...BASE_TT99_ACCOUNTS].filter((item) => {
+    return [
+      ...payment.bankAccounts,
+      ...payment.cashSafes,
+      ...payment.customPayablesAndAdvances,
+      ...effective,
+      ...BASE_TT99_ACCOUNTS,
+    ].filter((item) => {
       if (!item.code || seen.has(item.code)) return false;
       seen.add(item.code);
       return true;
     });
-  }, [systemConfig, stations]);
+  }, [systemConfig, stations, openingBalances]);
 
   const sortedPartners = useMemo(() => {
     return [...(Array.isArray(partners) ? partners : [])]

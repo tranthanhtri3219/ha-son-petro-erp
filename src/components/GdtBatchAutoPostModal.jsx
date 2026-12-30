@@ -18,6 +18,7 @@ import {
   mergeAiClassifications,
   suggestTankAllocationsForInvoice,
 } from '../utils/gdtAutoClassifyEngine';
+import { getCompanyPaymentAccounts } from '../utils/tt99CustomAccounts';
 
 const fmtVnd = (n) => `${Math.round(Number(n || 0)).toLocaleString('vi-VN')} ₫`;
 
@@ -71,11 +72,17 @@ export default function GdtBatchAutoPostModal({
     shiftLogs = [],
     purchaseInvoices = [],
     allJournalEntries = [],
-    bankAccounts = [],
+    systemConfig,
+    openingBalances,
     quickCreatePartner,
     refreshAccountingPeriod,
     refreshStationInfrastructure,
   } = useData();
+
+  const paymentAccounts = useMemo(
+    () => getCompanyPaymentAccounts(systemConfig, stations, openingBalances),
+    [systemConfig, stations, openingBalances]
+  );
 
   const isInbound = direction !== 'OUTBOUND';
   const [defaultStationId, setDefaultStationId] = useState(() => stations?.[0]?.id || '');
@@ -573,7 +580,7 @@ export default function GdtBatchAutoPostModal({
 
   return (
     <div
-      className="fixed inset-0 z-[120] bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-3"
+      className="fixed inset-0 z-[120] bg-slate-900/60 flex items-center justify-center p-3"
       onClick={() => !posting && onClose?.()}
     >
       <div
@@ -898,8 +905,22 @@ export default function GdtBatchAutoPostModal({
                               className="px-2 py-1 rounded border border-[var(--line)] bg-white font-mono text-[11px]"
                             >
                               <option value="131">131 — Công nợ (B2B / KHACH_LE)</option>
-                              <option value="1111">1111 — Tiền mặt (thu ngay)</option>
-                              <option value="1121">1121 — Ngân hàng (CK ngay)</option>
+                              <optgroup label="Quỹ tiền mặt (1111)">
+                                {paymentAccounts.cashSafes.map((c) => (
+                                  <option key={c.code} value={c.code}>
+                                    {c.label}
+                                  </option>
+                                ))}
+                                <option value="1111">1111 — Tiền mặt (chung)</option>
+                              </optgroup>
+                              <optgroup label="Tài khoản Ngân hàng (1121)">
+                                {paymentAccounts.bankAccounts.map((b) => (
+                                  <option key={b.code} value={b.code}>
+                                    {b.label}
+                                  </option>
+                                ))}
+                                <option value="1121">1121 — Ngân hàng (chung)</option>
+                              </optgroup>
                             </select>
                           )}
                         </td>
@@ -912,15 +933,31 @@ export default function GdtBatchAutoPostModal({
                               className="px-2 py-1 rounded border border-[var(--line)] bg-white font-mono text-[11px]"
                             >
                               <option value="331">331 — Phải trả NCC</option>
-                              <option value="1121">1121 — CK ngay (Tổng hợp)</option>
-                              {(bankAccounts || [])
-                                .filter((b) => b?.sub_account)
-                                .map((b) => (
-                                  <option key={b.sub_account} value={b.sub_account}>
-                                    {b.sub_account} — {b.bank_name || b.bank_code || 'Ngân hàng'}
+                              <optgroup label="Tài khoản Ngân hàng (1121)">
+                                {paymentAccounts.bankAccounts.map((b) => (
+                                  <option key={b.code} value={b.code}>
+                                    {b.label}
                                   </option>
                                 ))}
-                              <option value="1111">1111 — Tiền mặt</option>
+                                <option value="1121">1121 — CK ngay (chung)</option>
+                              </optgroup>
+                              <optgroup label="Quỹ tiền mặt (1111)">
+                                {paymentAccounts.cashSafes.map((c) => (
+                                  <option key={c.code} value={c.code}>
+                                    {c.label}
+                                  </option>
+                                ))}
+                                <option value="1111">1111 — Tiền mặt (chung)</option>
+                              </optgroup>
+                              <optgroup label="Tạm ứng / Phải trả khác">
+                                <option value="141">141 — Tạm ứng NV</option>
+                                <option value="335">335 — Chi phí phải trả</option>
+                                {paymentAccounts.customPayablesAndAdvances.map((acc) => (
+                                  <option key={acc.code} value={acc.code}>
+                                    {acc.label}
+                                  </option>
+                                ))}
+                              </optgroup>
                             </select>
                           ) : (
                             <span className="inline-block px-2 py-1 rounded bg-slate-100 font-mono text-[11px] font-bold text-slate-800">
