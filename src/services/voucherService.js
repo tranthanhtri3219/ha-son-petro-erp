@@ -903,8 +903,8 @@ export const postBankStatementEntriesRemote = async ({
     prepared.push({ item, payload });
   }
 
-  // Gửi theo lô 50 chứng từ / 1 HTTP request qua post_vouchers_batch_rpc (nhanh gấp 30-50 lần!)
-  const CHUNK_SIZE = 50;
+  // Gửi theo lô 100 chứng từ / 1 HTTP request qua post_vouchers_batch_rpc (tối ưu Supabase Pro + timeout 120s)
+  const CHUNK_SIZE = 100;
   for (let offset = 0; offset < prepared.length; offset += CHUNK_SIZE) {
     const chunk = prepared.slice(offset, offset + CHUNK_SIZE);
     const batchPayloads = chunk.map((c) => c.payload);

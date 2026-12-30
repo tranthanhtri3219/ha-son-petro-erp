@@ -1,9 +1,9 @@
 /**
- * imageCompressor.js - Nén ảnh hiện trường siêu nhẹ cho Hà Sơn Petro
- * Mục tiêu: maxWidth 900px, quality 0.62, dung lượng <= 65KB/ảnh chống tràn localStorage
+ * imageCompressor.js - Nén ảnh hiện trường sắc nét cho Hà Sơn Petro (Supabase Pro Storage 100 GB)
+ * Mục tiêu: maxWidth 1600px, quality 0.82, dung lượng <= 350KB/ảnh — đọc rõ số cơ trụ bơm & thước đo bồn
  */
 
-export async function compressFieldImage(file, maxWidth = 900, initialQuality = 0.62) {
+export async function compressFieldImage(file, maxWidth = 1600, initialQuality = 0.82) {
   if (typeof window === 'undefined' || !window.document) {
     return file;
   }
@@ -24,7 +24,7 @@ export async function compressFieldImage(file, maxWidth = 900, initialQuality = 
           let width = img.naturalWidth || img.width;
           let height = img.naturalHeight || img.height;
 
-          // Thu nhỏ nếu chiều rộng vượt quá maxWidth (900px)
+          // Thu nhỏ nếu chiều rộng vượt quá maxWidth (1600px)
           if (width > maxWidth) {
             height = Math.round((height * maxWidth) / width);
             width = maxWidth;
@@ -44,7 +44,7 @@ export async function compressFieldImage(file, maxWidth = 900, initialQuality = 
           ctx.imageSmoothingQuality = 'high';
           ctx.drawImage(img, 0, 0, width, height);
 
-          // Nén chuẩn JPEG quality 0.62
+          // Nén chuẩn JPEG quality 0.82
           const targetMime = 'image/jpeg';
           const exportBlob = (q) =>
             new Promise((res) => {
@@ -54,9 +54,9 @@ export async function compressFieldImage(file, maxWidth = 900, initialQuality = 
           let currentQuality = initialQuality;
           let compressedBlob = await exportBlob(currentQuality);
 
-          // Mục tiêu <= 65KB (66560 bytes)
-          const TARGET_MAX_BYTES = 66560;
-          while (compressedBlob && compressedBlob.size > TARGET_MAX_BYTES && currentQuality > 0.3) {
+          // Mục tiêu <= 350KB (358400 bytes) trên Supabase Pro Private Storage
+          const TARGET_MAX_BYTES = 358400;
+          while (compressedBlob && compressedBlob.size > TARGET_MAX_BYTES && currentQuality > 0.5) {
             currentQuality -= 0.08;
             const nextBlob = await exportBlob(currentQuality);
             if (nextBlob && nextBlob.size < compressedBlob.size) {

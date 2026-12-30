@@ -837,9 +837,9 @@ export default function VoucherTemplates() {
     const selected = Array.from(e.target.files || []);
     e.target.value = '';
     if (selected.length === 0) return;
-    const oversized = selected.find((f) => f.size > 5 * 1024 * 1024);
+    const oversized = selected.find((f) => f.size > 20 * 1024 * 1024);
     if (oversized) {
-      notifyUiError(`Tệp "${oversized.name}" vượt quá giới hạn tối đa 5 MB.`);
+      notifyUiError(`Tệp "${oversized.name}" vượt quá giới hạn tối đa 20 MB.`);
       return;
     }
     setPendingVoucherFiles((prev) => [...prev, ...selected]);

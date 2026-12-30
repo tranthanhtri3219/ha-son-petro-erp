@@ -76,8 +76,8 @@ export default function BccTierSettlementPanel() {
     const f = e.target.files?.[0];
     e.target.value = '';
     if (!f) return;
-    if (f.size > 5 * 1024 * 1024) {
-      setBanner({ type: 'error', text: 'Ảnh / PDF biên bản vượt quá giới hạn 5 MB.' });
+    if (f.size > 20 * 1024 * 1024) {
+      setBanner({ type: 'error', text: 'Ảnh / PDF biên bản vượt quá giới hạn 20 MB.' });
       return;
     }
     setMinutesFile(f);

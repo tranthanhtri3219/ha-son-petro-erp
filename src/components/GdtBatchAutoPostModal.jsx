@@ -150,7 +150,7 @@ export default function GdtBatchAutoPostModal({
           periodTo,
           accountingStatus: 'UNPOSTED',
           page: 1,
-          pageSize: isInbound ? 150 : 300,
+          pageSize: isInbound ? 300 : 500,
         });
 
         if (res.error) {
@@ -483,8 +483,8 @@ export default function GdtBatchAutoPostModal({
       }
     }
 
-    // 2. Gom gửi theo từng lô qua Bulk RPC trong PostgreSQL (25 tờ Bán ra / 20 tờ Mua vào, timeout 60s ở Migration 036) -> nhanh gấp 15-20x & không chạm timeout
-    const chunkSize = isInbound ? 20 : 25;
+    // 2. Gom gửi theo từng lô qua Bulk RPC trên Supabase Pro (80 tờ Bán ra / 50 tờ Mua vào, timeout 120s ở Migration 037)
+    const chunkSize = isInbound ? 50 : 80;
     let processedCount = failedCount;
 
     for (let start = 0; start < preparedEntries.length; start += chunkSize) {

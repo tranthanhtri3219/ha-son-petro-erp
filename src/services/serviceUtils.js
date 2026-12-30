@@ -12,7 +12,7 @@ export const SERVICE_STATUS = {
 export const PRIVATE_STORAGE_BUCKET = 'erp-attachments';
 export const BRANDING_STORAGE_BUCKET = 'company-branding';
 export const SIGNED_URL_EXPIRES_SEC = 300; // 5 phút
-export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024; // 20 MB (Supabase Pro Private Storage)
 
 export const ATTACHMENT_FOLDERS = {
   SHIFTS: 'shifts',
@@ -122,7 +122,7 @@ export const getPaginationRange = (page = 1, pageSize = 50) => {
  */
 export const fetchAllPages = async (
   fetchPageFn,
-  { pageSize = 1000, maxPages = 20, dedupeKey = 'id' } = {}
+  { pageSize = 1000, maxPages = 50, dedupeKey = 'id' } = {}
 ) => {
   const safeSize = Math.min(1000, Math.max(50, Number(pageSize) || 1000));
   const firstRes = await fetchPageFn(1, safeSize);
