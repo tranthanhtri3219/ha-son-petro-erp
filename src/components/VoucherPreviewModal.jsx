@@ -366,33 +366,20 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
               boxSizing: 'border-box',
             }}
           >
-            {/* Đầu trang Công ty trắng đen + Logo chuẩn NĐ 30/2020 */}
-            <div className="flex items-center gap-3 pb-2.5 mb-3.5 border-b border-black break-inside-avoid">
-              <BrandLogo size="print" hideIfEmpty className="!h-11 max-w-[105px] shrink-0" />
-              <div className="min-w-0 leading-snug">
-                <p className="font-bold text-[11pt] uppercase text-black">{companyLegalName}</p>
-                {legalInfo?.address && (
-                  <p className="text-[9.5pt] text-black">Địa chỉ: {legalInfo.address}</p>
-                )}
-                <p className="text-[9.5pt] text-black">
-                  {legalInfo?.taxCode ? `Mã số thuế: ${legalInfo.taxCode}` : ''}
-                  {legalInfo?.taxCode && legalInfo?.phone ? '  •  ' : ''}
-                  {legalInfo?.phone ? `Điện thoại: ${legalInfo.phone}` : ''}
-                </p>
-              </div>
-            </div>
-
-            {/* Đầu trang 2 cột chuẩn hành chính Nghị định 30/2020/NĐ-CP */}
-            <div className="flex justify-between items-start gap-4 pb-3 break-inside-avoid">
+            {/* Đầu trang 2 cột chuẩn hành chính Nghị định 30/2020 (Logo căn giữa cột trái — không lặp tên) */}
+            <div className="flex justify-between items-start gap-4 pb-2 break-inside-avoid">
               <div className="flex-1 min-w-0 text-center pr-2">
+                <div className="flex justify-center mb-1">
+                  <BrandLogo size="print" hideIfEmpty className="!h-9 max-w-[115px]" />
+                </div>
                 <p className="font-bold text-[10.5pt] uppercase leading-[1.3] text-black">{companyLegalName}</p>
-                <div className="w-36 border-b border-black mx-auto mt-1 mb-1.5" />
+                <div className="w-32 border-b border-black mx-auto mt-1 mb-1.5" />
                 <p className="text-[11pt] text-black">
                   Số: <b>{activeVoucher?.voucher_no || 'QĐDG'}</b>
                 </p>
               </div>
 
-              <div className="shrink-0 text-center" style={{ minWidth: '82mm' }}>
+              <div className="shrink-0 text-center pt-2" style={{ minWidth: '82mm' }}>
                 <p className="legal-motto-title text-[10.5pt]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p>
                 <p className="legal-motto-sub text-[11.5pt] mt-0.5">Độc lập - Tự do - Hạnh phúc</p>
                 <p className="text-[11pt] italic mt-2 whitespace-nowrap">
@@ -534,13 +521,13 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
               <div className="text-center w-64">
                 <p className="font-bold text-[11.5pt] uppercase text-black">GIÁM ĐỐC</p>
                 <p className="italic text-[10pt] text-black">(Ký, ghi rõ họ tên và đóng dấu)</p>
-                <div className="min-h-[150px] flex items-center justify-center pt-1 pb-2 overflow-visible">
+                <div className="min-h-[144px] flex items-center justify-center pt-1 pb-1 overflow-visible">
                   {directorSealUrl ? (
                     <img
                       src={directorSealUrl}
                       alt="Con dấu và chữ ký Giám đốc"
                       crossOrigin="anonymous"
-                      style={{ height: '158px', maxWidth: '245px', transform: 'translateX(-8px)' }}
+                      style={{ height: '142px', maxWidth: '230px', transform: 'translateX(-8px)' }}
                       className="w-auto object-contain mix-blend-multiply select-none"
                     />
                   ) : null}
@@ -550,6 +537,18 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
                 ) : null}
               </div>
             </div>
+
+            {(legalInfo?.address || legalInfo?.taxCode) && (
+              <div className="mt-5 pt-2 border-t border-black/40 text-center text-[9pt] text-black/80 leading-snug break-inside-avoid">
+                {[
+                  legalInfo?.address ? `Trụ sở: ${legalInfo.address}` : '',
+                  legalInfo?.taxCode ? `MST: ${legalInfo.taxCode}` : '',
+                  legalInfo?.phone ? `ĐT: ${legalInfo.phone}` : '',
+                ]
+                  .filter(Boolean)
+                  .join('  •  ')}
+              </div>
+            )}
           </div>
         ) : (
           <UnifiedPrintTemplate

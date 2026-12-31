@@ -2075,17 +2075,20 @@ Trân trọng thông báo.`;
                 <style>{`
                   @page {
                     size: A4 portrait;
-                    margin: 15mm 15mm 15mm 20mm;
+                    margin: 12mm 14mm 12mm 18mm;
                   }
                   @media print {
                     body * { visibility: hidden !important; }
                     #price-decision-a4-sheet,
                     #price-decision-a4-sheet * { visibility: visible !important; }
                     #price-decision-a4-sheet {
-                      position: fixed !important;
-                      inset: 0 !important;
+                      position: absolute !important;
+                      top: 0 !important;
+                      left: 0 !important;
                       width: 100% !important;
                       max-width: none !important;
+                      height: auto !important;
+                      overflow: visible !important;
                       margin: 0 !important;
                       padding: 0 !important;
                       border: none !important;
@@ -2105,38 +2108,18 @@ Trân trọng thông báo.`;
                     fontFamily: "'Times New Roman', Times, 'Liberation Serif', serif",
                     width: '100%',
                     maxWidth: '794px',
-                    padding: '40px 44px 42px 52px',
+                    padding: '32px 42px 30px 50px',
                     boxSizing: 'border-box',
                     color: '#000000',
                     backgroundColor: '#ffffff',
                   }}
                 >
-                  {/* ĐẦU TRANG CÔNG TY: LOGO + THÔNG TIN PHÁP NHÂN TRẮNG ĐEN CHUẨN */}
-                  <div className="flex items-center gap-3.5 pb-3 mb-4 border-b border-black">
-                    <BrandLogo size="print" hideIfEmpty className="!h-11 max-w-[105px] shrink-0" />
-                    <div className="min-w-0 leading-snug">
-                      <div className="text-[13.5px] font-bold uppercase text-black">
-                        {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
-                      </div>
-                      <div className="text-[11.5px] text-black">
-                        {systemConfig?.companyLegal?.address && (
-                          <div>Địa chỉ: {systemConfig.companyLegal.address}</div>
-                        )}
-                        <div className="flex flex-wrap items-center gap-x-4">
-                          {systemConfig?.companyLegal?.taxCode && (
-                            <span>Mã số thuế: <b>{systemConfig.companyLegal.taxCode}</b></span>
-                          )}
-                          {systemConfig?.companyLegal?.phone && (
-                            <span>Điện thoại: {systemConfig.companyLegal.phone}</span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* ĐẦU TRANG 2 CỘT CHUẨN THỂ THỨC NGHỊ ĐỊNH 30/2020/NĐ-CP */}
+                  {/* ĐẦU TRANG 2 CỘT CHUẨN CÔNG VĂN NĐ 30/2020 (LOGO CĂN GIỮA CỘT TRÁI — KHÔNG LẶP TÊN CÔNG TY) */}
                   <div className="grid grid-cols-12 gap-3 items-start pb-2 break-inside-avoid">
                     <div className="col-span-5 text-center space-y-1">
+                      <div className="flex justify-center mb-1">
+                        <BrandLogo size="print" hideIfEmpty className="!h-9 max-w-[115px]" />
+                      </div>
                       <p className="font-bold text-[12.5px] uppercase text-black leading-snug">
                         {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
                       </p>
@@ -2146,7 +2129,7 @@ Trân trọng thông báo.`;
                       </p>
                     </div>
 
-                    <div className="col-span-7 text-center space-y-0.5">
+                    <div className="col-span-7 text-center space-y-0.5 pt-2">
                       <p className="font-bold text-[12.5px] uppercase text-black">
                         CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
                       </p>
@@ -2154,7 +2137,7 @@ Trân trọng thông báo.`;
                         Độc lập - Tự do - Hạnh phúc
                       </p>
                       <div className="w-40 border-b border-black mx-auto" />
-                      <p className="text-[13px] italic text-black pt-1.5">
+                      <p className="text-[13px] italic text-black pt-2">
                         TP. Hồ Chí Minh, ngày{' '}
                         {activeAdjustment.effective_date ? activeAdjustment.effective_date.split('-')[2] : '19'} tháng{' '}
                         {activeAdjustment.effective_date ? activeAdjustment.effective_date.split('-')[1] : '11'} năm{' '}
@@ -2164,21 +2147,21 @@ Trân trọng thông báo.`;
                   </div>
 
                   {/* TIÊU ĐỀ QUYẾT ĐỊNH */}
-                  <div className="text-center my-5 space-y-1">
+                  <div className="text-center my-4 space-y-1">
                     <h1 className="legal-doc-title text-[18px] font-bold uppercase text-black">
                       QUYẾT ĐỊNH
                     </h1>
-                    <p className="text-[14px] font-bold text-black">
+                    <p className="text-[13.5px] font-bold text-black">
                       Về việc điều chỉnh giá bán lẻ xăng dầu tại hệ thống Cửa hàng Xăng dầu trực thuộc
                     </p>
                     <div className="w-36 border-b border-black mx-auto pt-1" />
-                    <p className="text-[14px] font-bold uppercase text-black pt-3">
+                    <p className="text-[13.5px] font-bold uppercase text-black pt-2">
                       GIÁM ĐỐC {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
                     </p>
                   </div>
 
                   {/* PHẦN CĂN CỨ PHÁP LÝ */}
-                  <div className="space-y-1.5 text-[14px] text-justify leading-[1.55] italic text-black">
+                  <div className="space-y-1 text-[13.5px] text-justify leading-[1.48] italic text-black">
                     <p className="indent-7">
                       - Căn cứ Nghị định số 83/2014/NĐ-CP ngày 03/9/2014, Nghị định số 95/2021/NĐ-CP ngày 01/11/2021 và Nghị định số 80/2023/NĐ-CP ngày 17/11/2023 của Chính phủ về kinh doanh xăng dầu;
                     </p>
@@ -2203,12 +2186,12 @@ Trân trọng thông báo.`;
                     </p>
                   </div>
 
-                  <div className="text-center font-bold text-[14px] uppercase my-3.5 text-black">
+                  <div className="text-center font-bold text-[13.5px] uppercase my-3 text-black">
                     QUYẾT ĐỊNH:
                   </div>
 
                   {/* NỘI DUNG CÁC ĐIỀU */}
-                  <div className="space-y-3 text-[14px] leading-[1.55] text-black text-justify">
+                  <div className="space-y-2.5 text-[13.5px] leading-[1.48] text-black text-justify">
                     <p className="indent-7">
                       <b>Điều 1.</b> Ban hành giá bán lẻ các mặt hàng xăng dầu áp dụng thống nhất tại hệ thống Cửa hàng Xăng dầu trực thuộc{' '}
                       {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'} kể từ{' '}
@@ -2222,36 +2205,36 @@ Trân trọng thông báo.`;
                     </p>
 
                     {/* BẢNG GIÁ TRẮNG ĐEN CHUẨN VĂN BẢN HÀNH CHÍNH */}
-                    <div className="my-3">
-                      <table className="legal-table w-full table-fixed text-left border-collapse border border-black text-[13.5px] text-black">
+                    <div className="my-2">
+                      <table className="legal-table w-full table-fixed text-left border-collapse border border-black text-[13px] text-black">
                         <thead>
                           <tr className="bg-[#F3F4F6] font-bold text-center text-black">
                             <th
                               rowSpan={2}
-                              className={`border border-black px-3 py-2 text-center uppercase ${
+                              className={`border border-black px-3 py-1.5 text-center uppercase ${
                                 hasZone2Stations ? 'w-[30%]' : 'w-[40%]'
                               }`}
                             >
                               Tên mặt hàng
                             </th>
-                            <th colSpan={3} className="border border-black px-2 py-1.5 uppercase">
+                            <th colSpan={3} className="border border-black px-2 py-1 uppercase">
                               Vùng 1 (Đồng/lít)
                             </th>
                             {hasZone2Stations && (
-                              <th colSpan={3} className="border border-black px-2 py-1.5 uppercase">
+                              <th colSpan={3} className="border border-black px-2 py-1 uppercase">
                                 Vùng 2 (Đồng/lít)
                               </th>
                             )}
                           </tr>
-                          <tr className="bg-[#F9FAFB] font-bold text-center text-[13px] text-black">
-                            <th className="border border-black px-2 py-1.5">Giá cũ</th>
-                            <th className="border border-black px-2 py-1.5">Giá mới</th>
-                            <th className="border border-black px-2 py-1.5">Tăng / Giảm</th>
+                          <tr className="bg-[#F9FAFB] font-bold text-center text-[12.5px] text-black">
+                            <th className="border border-black px-2 py-1">Giá cũ</th>
+                            <th className="border border-black px-2 py-1">Giá mới</th>
+                            <th className="border border-black px-2 py-1">Tăng / Giảm</th>
                             {hasZone2Stations && (
                               <>
-                                <th className="border border-black px-2 py-1.5">Giá cũ</th>
-                                <th className="border border-black px-2 py-1.5">Giá mới</th>
-                                <th className="border border-black px-2 py-1.5">Tăng / Giảm</th>
+                                <th className="border border-black px-2 py-1">Giá cũ</th>
+                                <th className="border border-black px-2 py-1">Giá mới</th>
+                                <th className="border border-black px-2 py-1">Tăng / Giảm</th>
                               </>
                             )}
                           </tr>
@@ -2259,27 +2242,27 @@ Trân trọng thông báo.`;
                         <tbody>
                           {(activeAdjustment?.items || DEFAULT_FUEL_ITEMS).map((it) => (
                             <tr key={it.item_code} className="break-inside-avoid bg-white">
-                              <td className="border border-black px-3 py-2 font-bold text-black">
+                              <td className="border border-black px-3 py-1.5 font-bold text-black">
                                 {it.item_name}
                               </td>
-                              <td className="border border-black px-2.5 py-2 text-right tabular-nums text-black">
+                              <td className="border border-black px-2.5 py-1.5 text-right tabular-nums text-black">
                                 {formatVND(it.zone1_old)}
                               </td>
-                              <td className="border border-black px-2.5 py-2 text-right tabular-nums font-bold text-black">
+                              <td className="border border-black px-2.5 py-1.5 text-right tabular-nums font-bold text-black">
                                 {formatVND(it.zone1_new)}
                               </td>
-                              <td className="border border-black px-2.5 py-2 text-right tabular-nums font-bold text-black">
+                              <td className="border border-black px-2.5 py-1.5 text-right tabular-nums font-bold text-black">
                                 {formatDiff(it.zone1_diff)}
                               </td>
                               {hasZone2Stations && (
                                 <>
-                                  <td className="border border-black px-2.5 py-2 text-right tabular-nums text-black">
+                                  <td className="border border-black px-2.5 py-1.5 text-right tabular-nums text-black">
                                     {formatVND(it.zone2_old)}
                                   </td>
-                                  <td className="border border-black px-2.5 py-2 text-right tabular-nums font-bold text-black">
+                                  <td className="border border-black px-2.5 py-1.5 text-right tabular-nums font-bold text-black">
                                     {formatVND(it.zone2_new)}
                                   </td>
-                                  <td className="border border-black px-2.5 py-2 text-right tabular-nums font-bold text-black">
+                                  <td className="border border-black px-2.5 py-1.5 text-right tabular-nums font-bold text-black">
                                     {formatDiff(it.zone2_diff)}
                                   </td>
                                 </>
@@ -2300,8 +2283,8 @@ Trân trọng thông báo.`;
                     </p>
                   </div>
 
-                  {/* KHỐI NƠI NHẬN & CHỮ KÝ + MỘC ĐỎ GIÁM ĐỐC CHUẨN TỶ LỆ THẬT 36MM */}
-                  <div className="grid grid-cols-12 gap-4 pt-7 text-[13px] break-inside-avoid text-black">
+                  {/* KHỐI NƠI NHẬN & CHỮ KÝ + MỘC ĐỎ GIÁM ĐỐC GỌN ĐÚNG 1 TRANG A4 (KHÔNG BỊ CẮT ĐÁY) */}
+                  <div className="grid grid-cols-12 gap-4 pt-5 text-[13px] break-inside-avoid text-black">
                     <div className="col-span-6 space-y-0.5">
                       <p className="font-bold italic">Nơi nhận:</p>
                       <p className="text-[12px]">- Như Điều 3 (để thực hiện);</p>
@@ -2310,19 +2293,19 @@ Trân trọng thông báo.`;
                     </div>
 
                     <div className="col-span-6 text-center">
-                      <p className="font-bold uppercase text-[14px] text-black">GIÁM ĐỐC</p>
-                      <p className="italic text-[12px] text-black">
+                      <p className="font-bold uppercase text-[13.5px] text-black">GIÁM ĐỐC</p>
+                      <p className="italic text-[11.5px] text-black">
                         (Ký, ghi rõ họ tên và đóng dấu)
                       </p>
-                      <div className="relative min-h-[155px] flex items-center justify-center pt-1 pb-2 overflow-visible">
+                      <div className="relative min-h-[144px] flex items-center justify-center pt-1 pb-1 overflow-visible">
                         {showSealOnDecision && directorSealUrl ? (
                           <img
                             src={directorSealUrl}
                             alt="Con dấu và chữ ký Giám đốc"
                             crossOrigin="anonymous"
                             style={{
-                              height: `${Math.round(162 * (sealScalePct / 100))}px`,
-                              maxWidth: `${Math.round(255 * (sealScalePct / 100))}px`,
+                              height: `${Math.round(142 * (sealScalePct / 100))}px`,
+                              maxWidth: `${Math.round(230 * (sealScalePct / 100))}px`,
                               transform: 'translateX(-8px)',
                             }}
                             className="w-auto object-contain mix-blend-multiply select-none"
@@ -2331,12 +2314,25 @@ Trân trọng thông báo.`;
                       </div>
                       {(showTypedDirectorName || !showSealOnDecision || !directorSealUrl) &&
                         systemConfig?.companyLegal?.signatories?.director && (
-                          <p className="font-bold text-[14px] text-black uppercase">
+                          <p className="font-bold text-[13.5px] text-black uppercase">
                             {systemConfig.companyLegal.signatories.director}
                           </p>
                         )}
                     </div>
                   </div>
+
+                  {/* CHÂN TRANG ĐỊA CHỈ & MST MẢNH CHUẨN CÔNG VĂN */}
+                  {(systemConfig?.companyLegal?.address || systemConfig?.companyLegal?.taxCode) && (
+                    <div className="mt-5 pt-2 border-t border-black/40 text-center text-[10.5px] text-black/80 leading-snug break-inside-avoid">
+                      {[
+                        systemConfig?.companyLegal?.address ? `Trụ sở: ${systemConfig.companyLegal.address}` : '',
+                        systemConfig?.companyLegal?.taxCode ? `MST: ${systemConfig.companyLegal.taxCode}` : '',
+                        systemConfig?.companyLegal?.phone ? `ĐT: ${systemConfig.companyLegal.phone}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join('  •  ')}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
