@@ -68,11 +68,43 @@
   }
 
   code,
-  pre,
-  .font-mono,
-  .erp-mono {
+  pre {
     font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
+
+  /* Thống nhất 1 hệ font Be Vietnam Pro toàn ứng dụng (số thẳng hàng bằng tabular-nums, không nhảy font mảnh) */
+  .font-mono,
+  .erp-mono {
+    font-family: "Be Vietnam Pro", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Triệt tiêu faux-bold (Be Vietnam Pro tải 400-700; cấm trình duyệt tự phồng nét giả 800/900) */
+  .font-extrabold,
+  .font-black {
+    font-weight: 700 !important;
+  }
+}
+
+/* Đồng bộ chuẩn tiêu đề trang & bảng dữ liệu giữa mọi phân hệ (trừ mẫu in pháp lý A4 & ảnh Zalo PNG) */
+main h1:not(.legal-doc-title):not(#price-decision-a4-sheet *):not(#zalo-price-card *):not(.legal-a4-doc *) {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 30px;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+main table:not(.legal-table):not(#price-decision-a4-sheet table):not(#zalo-price-card table):not(.legal-a4-doc table) {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink);
+}
+
+main table:not(.legal-table):not(#price-decision-a4-sheet table):not(#zalo-price-card table):not(.legal-a4-doc table) thead th {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0;
 }
 
 /* ==========================================================================
@@ -370,6 +402,8 @@
 #vat01-print-root *,
 #tt99-decision-printable,
 #tt99-decision-printable *,
+#price-decision-a4-sheet,
+#price-decision-a4-sheet *,
 #book-print-container,
 #book-print-container * {
   font-family: 'Times New Roman', Times, 'Liberation Serif', 'Tinos', 'Noto Serif', serif !important;
@@ -388,7 +422,8 @@
 #gdt-batch-print-root,
 #payroll-payslip-print-root,
 #vat01-print-root,
-#tt99-decision-printable {
+#tt99-decision-printable,
+#price-decision-a4-sheet {
   color: #000000;
   background-color: #ffffff;
   font-size: 12pt;

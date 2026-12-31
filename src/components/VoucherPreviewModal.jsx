@@ -366,35 +366,29 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
               boxSizing: 'border-box',
             }}
           >
-            {/* Dải nhận diện thương hiệu Công văn (Logo + Pháp nhân) */}
-            <div className="flex items-center justify-between gap-4 pb-2.5 border-b-[3px] border-[#0F294A] break-inside-avoid">
-              <div className="flex items-center gap-3 min-w-0">
-                <BrandLogo size="print" hideIfEmpty className="!h-11 max-w-[105px] shrink-0" />
-                <div className="min-w-0">
-                  <p className="font-bold text-[11pt] uppercase text-[#0F294A] leading-tight">{companyLegalName}</p>
-                  {legalInfo?.address && (
-                    <p className="text-[9pt] text-slate-700 leading-snug">Đ/c: {legalInfo.address}</p>
-                  )}
-                  <p className="text-[9pt] text-slate-700 leading-snug">
-                    {legalInfo?.taxCode ? `MST: ${legalInfo.taxCode}` : ''}
-                    {legalInfo?.taxCode && legalInfo?.phone ? '  •  ' : ''}
-                    {legalInfo?.phone ? `ĐT: ${legalInfo.phone}` : ''}
-                  </p>
-                </div>
+            {/* Đầu trang Công ty trắng đen + Logo chuẩn NĐ 30/2020 */}
+            <div className="flex items-center gap-3 pb-2.5 mb-3.5 border-b border-black break-inside-avoid">
+              <BrandLogo size="print" hideIfEmpty className="!h-11 max-w-[105px] shrink-0" />
+              <div className="min-w-0 leading-snug">
+                <p className="font-bold text-[11pt] uppercase text-black">{companyLegalName}</p>
+                {legalInfo?.address && (
+                  <p className="text-[9.5pt] text-black">Địa chỉ: {legalInfo.address}</p>
+                )}
+                <p className="text-[9.5pt] text-black">
+                  {legalInfo?.taxCode ? `Mã số thuế: ${legalInfo.taxCode}` : ''}
+                  {legalInfo?.taxCode && legalInfo?.phone ? '  •  ' : ''}
+                  {legalInfo?.phone ? `Điện thoại: ${legalInfo.phone}` : ''}
+                </p>
               </div>
-              <span className="px-2 py-0.5 rounded bg-[#0F294A] text-white text-[8.5pt] font-bold uppercase tracking-wider shrink-0">
-                Văn bản điều hành giá
-              </span>
             </div>
-            <div className="h-[2px] bg-[#D97706] mb-3.5" />
 
             {/* Đầu trang 2 cột chuẩn hành chính Nghị định 30/2020/NĐ-CP */}
             <div className="flex justify-between items-start gap-4 pb-3 break-inside-avoid">
               <div className="flex-1 min-w-0 text-center pr-2">
-                <p className="font-bold text-[10.5pt] uppercase leading-[1.3] text-[#0F294A]">{companyLegalName}</p>
-                <div className="w-36 border-b border-[#0F294A] mx-auto mt-1 mb-1.5" />
-                <p className="text-[11pt]">
-                  Số: <b className="text-[#0F294A]">{activeVoucher?.voucher_no || 'QĐDG'}</b>
+                <p className="font-bold text-[10.5pt] uppercase leading-[1.3] text-black">{companyLegalName}</p>
+                <div className="w-36 border-b border-black mx-auto mt-1 mb-1.5" />
+                <p className="text-[11pt] text-black">
+                  Số: <b>{activeVoucher?.voucher_no || 'QĐDG'}</b>
                 </p>
               </div>
 
@@ -409,12 +403,12 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
 
             {/* Tiêu đề Quyết định */}
             <div className="text-center mt-4 mb-4 space-y-1">
-              <h1 className="text-[15.5pt] font-bold uppercase leading-tight text-[#0F294A] tracking-wider">QUYẾT ĐỊNH</h1>
-              <p className="text-[12pt] font-bold">
+              <h1 className="legal-doc-title text-[15pt] font-bold uppercase leading-tight text-black">QUYẾT ĐỊNH</h1>
+              <p className="text-[12pt] font-bold text-black">
                 Về việc điều chỉnh giá bán lẻ xăng dầu tại hệ thống Cửa hàng Xăng dầu trực thuộc
               </p>
-              <div className="w-40 border-b-[1.5px] border-[#D97706] mx-auto pt-1" />
-              <p className="text-[12pt] font-bold uppercase pt-3 text-[#0F294A]">GIÁM ĐỐC {companyLegalName}</p>
+              <div className="w-40 border-b border-black mx-auto pt-1" />
+              <p className="text-[12pt] font-bold uppercase pt-3 text-black">GIÁM ĐỐC {companyLegalName}</p>
             </div>
 
             {/* Phần căn cứ pháp lý */}
@@ -451,75 +445,59 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
                 chi tiết như sau (Đã bao gồm Thuế BVMT và Thuế GTGT):
               </p>
 
-              {/* Bảng giá trong Quyết định */}
-              <table className="legal-table border border-[#0F294A] text-[10.5pt] my-2">
+              {/* Bảng giá trong Quyết định (Trắng đen chuẩn NĐ 30/2020) */}
+              <table className="legal-table border border-black text-[10.5pt] my-2 text-black">
                 <thead>
-                  <tr className="bg-[#0F294A] text-white">
-                    <th rowSpan={2} className={`border border-[#0F294A] px-2 py-2 text-center ${hasZone2Stations ? 'w-[30%]' : 'w-[40%]'}`}>
+                  <tr className="bg-[#F3F4F6] text-black">
+                    <th rowSpan={2} className={`border border-black px-2 py-2 text-center ${hasZone2Stations ? 'w-[30%]' : 'w-[40%]'}`}>
                       Tên mặt hàng
                     </th>
-                    <th colSpan={3} className="border border-[#0F294A] px-1.5 py-1.5 text-center uppercase">
-                      Đơn giá Vùng 1 (đồng/lít)
+                    <th colSpan={3} className="border border-black px-1.5 py-1.5 text-center uppercase">
+                      Vùng 1 (đồng/lít)
                     </th>
                     {hasZone2Stations && (
-                      <th colSpan={3} className="border border-[#0F294A] px-1.5 py-1.5 text-center uppercase">
-                        Đơn giá Vùng 2 (đồng/lít)
+                      <th colSpan={3} className="border border-black px-1.5 py-1.5 text-center uppercase">
+                        Vùng 2 (đồng/lít)
                       </th>
                     )}
                   </tr>
-                  <tr className="bg-[#EBF3FA] text-[#0F294A]">
-                    <th className={`border border-[#0F294A] px-1.5 py-1 text-center ${hasZone2Stations ? 'w-[11.5%]' : 'w-[20%]'}`}>Giá cũ</th>
-                    <th className={`border border-[#0F294A] px-1.5 py-1 text-center ${hasZone2Stations ? 'w-[11.5%]' : 'w-[20%]'}`}>Giá mới</th>
-                    <th className={`border border-[#0F294A] px-1.5 py-1 text-center ${hasZone2Stations ? 'w-[12%]' : 'w-[20%]'}`}>Tăng/Giảm</th>
+                  <tr className="bg-[#F9FAFB] text-black">
+                    <th className={`border border-black px-1.5 py-1 text-center ${hasZone2Stations ? 'w-[11.5%]' : 'w-[20%]'}`}>Giá cũ</th>
+                    <th className={`border border-black px-1.5 py-1 text-center ${hasZone2Stations ? 'w-[11.5%]' : 'w-[20%]'}`}>Giá mới</th>
+                    <th className={`border border-black px-1.5 py-1 text-center ${hasZone2Stations ? 'w-[12%]' : 'w-[20%]'}`}>Tăng/Giảm</th>
                     {hasZone2Stations && (
                       <>
-                        <th className="border border-[#0F294A] px-1.5 py-1 text-center w-[11.5%]">Giá cũ</th>
-                        <th className="border border-[#0F294A] px-1.5 py-1 text-center w-[11.5%]">Giá mới</th>
-                        <th className="border border-[#0F294A] px-1.5 py-1 text-center w-[12%]">Tăng/Giảm</th>
+                        <th className="border border-black px-1.5 py-1 text-center w-[11.5%]">Giá cũ</th>
+                        <th className="border border-black px-1.5 py-1 text-center w-[11.5%]">Giá mới</th>
+                        <th className="border border-black px-1.5 py-1 text-center w-[12%]">Tăng/Giảm</th>
                       </>
                     )}
                   </tr>
                 </thead>
                 <tbody>
                   {(Array.isArray(activeVoucher?.items) ? activeVoucher.items : []).map((it, idx) => (
-                    <tr key={idx} className={idx % 2 === 1 ? 'bg-[#F8FAFC]' : 'bg-white'}>
-                      <td className="border border-[#0F294A]/70 px-2 py-1.5 font-bold text-left">{it.fuel_name}</td>
-                      <td className="border border-[#0F294A]/70 px-1.5 py-1.5 legal-num">
+                    <tr key={idx} className="bg-white">
+                      <td className="border border-black px-2 py-1.5 font-bold text-left">{it.fuel_name}</td>
+                      <td className="border border-black px-1.5 py-1.5 legal-num">
                         {Number(it.zone1_old || 0).toLocaleString('vi-VN')}
                       </td>
-                      <td className="border border-[#0F294A]/70 px-1.5 py-1.5 legal-num font-bold text-[#0F294A]">
+                      <td className="border border-black px-1.5 py-1.5 legal-num font-bold">
                         {Number(it.zone1_new || 0).toLocaleString('vi-VN')}
                       </td>
-                      <td
-                        className={`border border-[#0F294A]/70 px-1.5 py-1.5 legal-num font-bold ${
-                          Number(it.zone1_diff) > 0
-                            ? 'text-[#C00000]'
-                            : Number(it.zone1_diff) < 0
-                            ? 'text-[#15803D]'
-                            : ''
-                        }`}
-                      >
+                      <td className="border border-black px-1.5 py-1.5 legal-num font-bold">
                         {Number(it.zone1_diff) > 0
                           ? `+${Number(it.zone1_diff).toLocaleString('vi-VN')}`
                           : Number(it.zone1_diff).toLocaleString('vi-VN')}
                       </td>
                       {hasZone2Stations && (
                         <>
-                          <td className="border border-[#0F294A]/70 px-1.5 py-1.5 legal-num">
+                          <td className="border border-black px-1.5 py-1.5 legal-num">
                             {Number(it.zone2_old || 0).toLocaleString('vi-VN')}
                           </td>
-                          <td className="border border-[#0F294A]/70 px-1.5 py-1.5 legal-num font-bold text-[#0F294A]">
+                          <td className="border border-black px-1.5 py-1.5 legal-num font-bold">
                             {Number(it.zone2_new || 0).toLocaleString('vi-VN')}
                           </td>
-                          <td
-                            className={`border border-[#0F294A]/70 px-1.5 py-1.5 legal-num font-bold ${
-                              Number(it.zone2_diff) > 0
-                                ? 'text-[#C00000]'
-                                : Number(it.zone2_diff) < 0
-                                ? 'text-[#15803D]'
-                                : ''
-                            }`}
-                          >
+                          <td className="border border-black px-1.5 py-1.5 legal-num font-bold">
                             {Number(it.zone2_diff) > 0
                               ? `+${Number(it.zone2_diff).toLocaleString('vi-VN')}`
                               : Number(it.zone2_diff).toLocaleString('vi-VN')}
@@ -554,19 +532,22 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
               </div>
 
               <div className="text-center w-64">
-                <p className="font-bold text-[11.5pt] uppercase text-[#0F294A]">GIÁM ĐỐC</p>
-                <p className="italic text-[10pt] text-slate-600">(Ký, ghi rõ họ tên và đóng dấu)</p>
-                <div className="h-24 flex items-center justify-center my-1">
+                <p className="font-bold text-[11.5pt] uppercase text-black">GIÁM ĐỐC</p>
+                <p className="italic text-[10pt] text-black">(Ký, ghi rõ họ tên và đóng dấu)</p>
+                <div className="min-h-[150px] flex items-center justify-center pt-1 pb-2 overflow-visible">
                   {directorSealUrl ? (
                     <img
                       src={directorSealUrl}
                       alt="Con dấu và chữ ký Giám đốc"
                       crossOrigin="anonymous"
-                      className="max-h-24 max-w-[180px] object-contain mix-blend-multiply select-none"
+                      style={{ height: '158px', maxWidth: '245px', transform: 'translateX(-8px)' }}
+                      className="w-auto object-contain mix-blend-multiply select-none"
                     />
                   ) : null}
                 </div>
-                {directorName ? <p className="font-bold text-[12pt] uppercase">{directorName}</p> : null}
+                {!directorSealUrl && directorName ? (
+                  <p className="font-bold text-[12pt] uppercase text-black">{directorName}</p>
+                ) : null}
               </div>
             </div>
           </div>
