@@ -429,9 +429,12 @@ export const fetchAccountingPeriodBundle = async ({
   const validMonth = validateRequiredMonthKey(periodMonth) || getTodayVN().slice(0, 7);
   const periodFrom = `${validMonth}-01`;
   const periodTo = getLastDayOfMonth(validMonth);
-  const fiscalYear = validMonth.slice(0, 4);
-  const ytdFrom = `${fiscalYear}-01-01`;
-  const ytdTo = `${fiscalYear}-12-31`;
+  const fiscalYearNum = Number(validMonth.slice(0, 4)) || Number(getTodayVN().slice(0, 4)) || 2026;
+  const currentYearNum = Number(getTodayVN().slice(0, 4)) || fiscalYearNum;
+  // Nạp liên thông từ đầu năm liền trước (VD: 2026-01-01) tới hết năm hiện tại (2027-12-31)
+  // để khi sang giao thừa 01/01 năm mới KHÔNG bị mất số dư lũy kế 131/331/1111/1121/1561 & sổ sách quyết toán năm cũ
+  const ytdFrom = `${Math.min(fiscalYearNum, currentYearNum) - 1}-01-01`;
+  const ytdTo = `${Math.max(fiscalYearNum, currentYearNum)}-12-31`;
 
   const [
     piRes,
