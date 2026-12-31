@@ -1944,12 +1944,8 @@ Trân trọng thông báo.`;
                     </tbody>
                   </table>
 
-                  {/* GHI CHÚ & THÔNG TIN LIÊN HỆ CÔNG TY (ĐỒNG BỘ ĐỘNG TỪ CÀI ĐẶT PHÁP NHÂN) */}
-                  <div className="mt-3.5 space-y-2.5 text-[12.5px] text-slate-800">
-                    <p className="italic leading-relaxed">
-                      <span className="font-bold not-italic text-black">Ghi chú:</span> Giá bán lẻ trên đã bao gồm Thuế bảo vệ môi trường và Thuế GTGT (áp dụng xuất hóa đơn điện tử từng lần bán theo Nghị định 70/2025/NĐ-CP).
-                    </p>
-
+                  {/* THÔNG TIN LIÊN HỆ CÔNG TY (ĐỒNG BỘ ĐỘNG TỪ CÀI ĐẶT PHÁP NHÂN) */}
+                  <div className="mt-3.5 text-[12.5px] text-slate-800">
                     <div className="pt-2.5 border-t-[1.5px] border-[#4472C4] flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[12.5px] text-slate-800">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
                         {systemConfig?.companyLegal?.taxCode && (
@@ -2201,7 +2197,7 @@ Trân trọng thông báo.`;
                           ? activeAdjustment.effective_date.split('-').reverse().join('/')
                           : '19/11/2026'}
                       </b>{' '}
-                      chi tiết như sau (Đã bao gồm Thuế BVMT và Thuế GTGT):
+                      chi tiết như sau:
                     </p>
 
                     {/* BẢNG GIÁ TRẮNG ĐEN CHUẨN VĂN BẢN HÀNH CHÍNH */}

@@ -429,7 +429,7 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
                 <b>
                   {dayStr}/{monthStr}/{yearStr}
                 </b>{' '}
-                chi tiết như sau (Đã bao gồm Thuế BVMT và Thuế GTGT):
+                chi tiết như sau:
               </p>
 
               {/* Bảng giá trong Quyết định (Trắng đen chuẩn NĐ 30/2020) */}
