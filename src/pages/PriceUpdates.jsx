@@ -232,6 +232,10 @@ export default function PriceUpdates() {
 
   const [activeTab, setActiveTab] = useState('PREVIEW'); // 'PREVIEW' | 'CREATE' | 'HISTORY'
   const [previewSubTab, setPreviewSubTab] = useState('ZALO_PNG'); // 'ZALO_PNG' | 'A4_DECISION'
+  const hasZone2Stations = useMemo(
+    () => (stations || []).some((st) => Number(st?.region_zone) === 2 || st?.price_zone === 'ZONE_2'),
+    [stations]
+  );
   const [pngZoneMode, setPngZoneMode] = useState('ZONE1'); // 'ZONE1' | 'ZONE2' | 'BOTH'
   const [selectedAdjustmentId, setSelectedAdjustmentId] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
@@ -1173,9 +1177,10 @@ export default function PriceUpdates() {
       : '19/11/2026';
 
     const itemsText = (adj.items || [])
-      .map(
-        (it, idx) =>
-          `${idx + 1}. ${it.item_name}:\n   • Vùng 1: ${formatVND(it.zone1_new)} đ/l (${formatDiff(it.zone1_diff)} đ)\n   • Vùng 2: ${formatVND(it.zone2_new)} đ/l (${formatDiff(it.zone2_diff)} đ)`
+      .map((it, idx) =>
+        hasZone2Stations
+          ? `${idx + 1}. ${it.item_name}:\n   • Vùng 1: ${formatVND(it.zone1_new)} đ/l (${formatDiff(it.zone1_diff)} đ)\n   • Vùng 2: ${formatVND(it.zone2_new)} đ/l (${formatDiff(it.zone2_diff)} đ)`
+          : `${idx + 1}. ${it.item_name}: ${formatVND(it.zone1_new)} đ/l (${formatDiff(it.zone1_diff)} đ)`
       )
       .join('\n');
 
@@ -1388,13 +1393,15 @@ Trân trọng thông báo.`;
                 </Badge>
               </div>
               <div className="flex items-baseline justify-between pt-0.5 text-[12px]">
-                <span className="text-[11px] text-[var(--mute)]">Vùng 1:</span>
+                <span className="text-[11px] text-[var(--mute)]">{hasZone2Stations ? 'Vùng 1:' : 'Giá bán lẻ:'}</span>
                 <b className="text-[var(--ink)] tabular-nums">{formatVND(it.zone1_new)} ₫</b>
               </div>
-              <div className="flex items-baseline justify-between text-[11px] text-[var(--mute)]">
-                <span>Vùng 2:</span>
-                <b className="tabular-nums text-[var(--ink-2)]">{formatVND(it.zone2_new)} ₫</b>
-              </div>
+              {hasZone2Stations && (
+                <div className="flex items-baseline justify-between text-[11px] text-[var(--mute)]">
+                  <span>Vùng 2:</span>
+                  <b className="tabular-nums text-[var(--ink-2)]">{formatVND(it.zone2_new)} ₫</b>
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -1428,19 +1435,30 @@ Trân trọng thông báo.`;
               </Badge>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--line)]">
+            <div className={`grid ${hasZone2Stations ? 'grid-cols-2' : 'grid-cols-1'} gap-2 pt-2 border-t border-[var(--line)]`}>
               <div>
-                <span className="text-[11px] text-[var(--mute)] font-semibold block">Vùng 1 (TP.HCM)</span>
-                <span className="text-[18px] font-bold text-[var(--ink)] tabular-nums">
-                  {formatVND(f.zone1_new)} ₫
+                <span className="text-[11px] text-[var(--mute)] font-semibold block">
+                  {hasZone2Stations ? 'Vùng 1 (TP.HCM)' : 'Giá bán lẻ Vùng 1'}
                 </span>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-[18px] font-bold text-[var(--ink)] tabular-nums">
+                    {formatVND(f.zone1_new)} ₫
+                  </span>
+                  {!hasZone2Stations && Number(f.zone1_old || 0) > 0 && (
+                    <span className="text-[11px] text-[var(--mute)] tabular-nums">
+                      Cũ: {formatVND(f.zone1_old)} ₫
+                    </span>
+                  )}
+                </div>
               </div>
-              <div>
-                <span className="text-[11px] text-[var(--mute)] font-semibold block">Vùng 2 (+2%)</span>
-                <span className="text-[18px] font-bold text-[var(--teal)] tabular-nums">
-                  {formatVND(f.zone2_new)} ₫
-                </span>
-              </div>
+              {hasZone2Stations && (
+                <div>
+                  <span className="text-[11px] text-[var(--mute)] font-semibold block">Vùng 2 (+2%)</span>
+                  <span className="text-[18px] font-bold text-[var(--teal)] tabular-nums">
+                    {formatVND(f.zone2_new)} ₫
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         ))}
@@ -1640,32 +1658,34 @@ Trân trọng thông báo.`;
              ------------------------------------------------------------- */}
           {previewSubTab === 'ZALO_PNG' && (
             <div className="space-y-3">
-              {/* Chọn vùng hiển thị trên bảng giá PNG (không xuất vào ảnh & không in) */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[var(--surface)] rounded-[var(--radius-md)] border border-[var(--line)] print:hidden">
-                <span className="text-[12px] font-semibold text-[var(--mute)]">
-                  Hiển thị vùng giá trên ảnh PNG:
-                </span>
-                <div className="inline-flex items-center rounded-lg border border-[var(--line)] bg-[var(--surface-muted)] p-0.5 text-[12px] font-semibold">
-                  {[
-                    { id: 'ZONE1', label: 'Vùng I' },
-                    { id: 'ZONE2', label: 'Vùng II (+2%)' },
-                    { id: 'BOTH', label: 'Cả 2 Vùng' },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setPngZoneMode(opt.id)}
-                      className={`px-3 py-1 rounded-md transition-colors cursor-pointer ${
-                        pngZoneMode === opt.id
-                          ? 'bg-[#4472C4] text-white shadow-2xs'
-                          : 'text-[var(--ink-2)] hover:text-[var(--ink)]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+              {/* Chọn vùng hiển thị trên bảng giá PNG (chỉ hiện khi công ty có trạm Vùng 2) */}
+              {hasZone2Stations && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[var(--surface)] rounded-[var(--radius-md)] border border-[var(--line)] print:hidden">
+                  <span className="text-[12px] font-semibold text-[var(--mute)]">
+                    Hiển thị vùng giá trên ảnh PNG:
+                  </span>
+                  <div className="inline-flex items-center rounded-lg border border-[var(--line)] bg-[var(--surface-muted)] p-0.5 text-[12px] font-semibold">
+                    {[
+                      { id: 'ZONE1', label: 'Vùng I' },
+                      { id: 'ZONE2', label: 'Vùng II (+2%)' },
+                      { id: 'BOTH', label: 'Cả 2 Vùng' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setPngZoneMode(opt.id)}
+                        className={`px-3 py-1 rounded-md transition-colors cursor-pointer ${
+                          pngZoneMode === opt.id
+                            ? 'bg-[#4472C4] text-white shadow-2xs'
+                            : 'text-[var(--ink-2)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="bg-[var(--surface-muted)] p-4 sm:p-6 rounded-[var(--radius-md)] border border-[var(--line)] overflow-x-auto flex justify-center print:bg-white print:p-0 print:border-none">
                 <div
@@ -1973,15 +1993,21 @@ Trân trọng thông báo.`;
                       <tr className="bg-slate-100 font-bold text-center">
                         <th rowSpan={2} className="border border-black p-2 text-left w-56">Tên Mặt Hàng</th>
                         <th colSpan={3} className="border border-black p-1.5 uppercase">Vùng 1 (đồng/lít)</th>
-                        <th colSpan={3} className="border border-black p-1.5 uppercase">Vùng 2 (đồng/lít)</th>
+                        {hasZone2Stations && (
+                          <th colSpan={3} className="border border-black p-1.5 uppercase">Vùng 2 (đồng/lít)</th>
+                        )}
                       </tr>
                       <tr className="bg-slate-50 font-bold text-center text-[11px]">
-                        <th className="border border-black p-1 w-20">Giá cũ</th>
-                        <th className="border border-black p-1 w-20">Giá mới</th>
-                        <th className="border border-black p-1 w-20">Tăng/Giảm</th>
-                        <th className="border border-black p-1 w-20">Giá cũ</th>
-                        <th className="border border-black p-1 w-20">Giá mới</th>
-                        <th className="border border-black p-1 w-20">Tăng/Giảm</th>
+                        <th className="border border-black p-1 w-24">Giá cũ</th>
+                        <th className="border border-black p-1 w-24">Giá mới</th>
+                        <th className="border border-black p-1 w-24">Tăng/Giảm</th>
+                        {hasZone2Stations && (
+                          <>
+                            <th className="border border-black p-1 w-20">Giá cũ</th>
+                            <th className="border border-black p-1 w-20">Giá mới</th>
+                            <th className="border border-black p-1 w-20">Tăng/Giảm</th>
+                          </>
+                        )}
                       </tr>
                     </thead>
                     <tbody>
@@ -1991,9 +2017,13 @@ Trân trọng thông báo.`;
                           <td className="border border-black p-1.5 text-right font-mono tabular-nums">{formatVND(it.zone1_old)}</td>
                           <td className="border border-black p-1.5 text-right font-mono tabular-nums font-bold">{formatVND(it.zone1_new)}</td>
                           <td className="border border-black p-1.5 text-right font-mono tabular-nums font-bold">{formatDiff(it.zone1_diff)}</td>
-                          <td className="border border-black p-1.5 text-right font-mono tabular-nums">{formatVND(it.zone2_old)}</td>
-                          <td className="border border-black p-1.5 text-right font-mono tabular-nums font-bold">{formatVND(it.zone2_new)}</td>
-                          <td className="border border-black p-1.5 text-right font-mono tabular-nums font-bold">{formatDiff(it.zone2_diff)}</td>
+                          {hasZone2Stations && (
+                            <>
+                              <td className="border border-black p-1.5 text-right font-mono tabular-nums">{formatVND(it.zone2_old)}</td>
+                              <td className="border border-black p-1.5 text-right font-mono tabular-nums font-bold">{formatVND(it.zone2_new)}</td>
+                              <td className="border border-black p-1.5 text-right font-mono tabular-nums font-bold">{formatDiff(it.zone2_diff)}</td>
+                            </>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -2225,7 +2255,9 @@ Trân trọng thông báo.`;
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[13px] font-semibold text-[var(--ink)]">
-                Bảng giá bán lẻ song song Vùng 1 & Vùng 2 (tự động tính tăng/giảm)
+                {hasZone2Stations
+                  ? 'Bảng giá bán lẻ song song Vùng 1 & Vùng 2 (tự động tính tăng/giảm)'
+                  : 'Bảng giá bán lẻ Vùng 1 (tự động tính tăng/giảm)'}
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 {isAutoFilled && (
@@ -2256,9 +2288,11 @@ Trân trọng thông báo.`;
                     <th colSpan={3} className="text-center border-r border-[var(--line)]">
                       Vùng 1 (TP. Hồ Chí Minh)
                     </th>
-                    <th colSpan={3} className="text-center border-r border-[var(--line)]">
-                      Vùng 2 (Địa bàn xa +2%)
-                    </th>
+                    {hasZone2Stations && (
+                      <th colSpan={3} className="text-center border-r border-[var(--line)]">
+                        Vùng 2 (Địa bàn xa +2%)
+                      </th>
+                    )}
                     <th rowSpan={2} className="w-[46px] text-center">
                       Xóa
                     </th>
@@ -2267,9 +2301,13 @@ Trân trọng thông báo.`;
                     <th className="num">Giá cũ</th>
                     <th className="num">Giá mới *</th>
                     <th className="num border-r border-[var(--line)]">Tăng/Giảm</th>
-                    <th className="num">Giá cũ</th>
-                    <th className="num">Giá mới *</th>
-                    <th className="num border-r border-[var(--line)]">Tăng/Giảm</th>
+                    {hasZone2Stations && (
+                      <>
+                        <th className="num">Giá cũ</th>
+                        <th className="num">Giá mới *</th>
+                        <th className="num border-r border-[var(--line)]">Tăng/Giảm</th>
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -2338,36 +2376,40 @@ Trân trọng thông báo.`;
                         >
                           {formatDiff(it.zone1_diff)}
                         </td>
-                        <td>
-                          <input
-                            type="text"
-                            value={formatVND(it.zone2_old)}
-                            onChange={(e) => handleItemPriceChange(idx, 'zone2_old', e.target.value)}
-                            className="erp-input erp-mono w-full text-right tabular-nums"
-                          />
-                        </td>
-                        <td>
-                          <input
-                            type="text"
-                            required
-                            value={formatVND(it.zone2_new)}
-                            onChange={(e) => handleItemPriceChange(idx, 'zone2_new', e.target.value)}
-                            className={`erp-input erp-mono w-full text-right font-semibold tabular-nums ${
-                              isAutoFilled ? 'border-[var(--ok)]' : ''
-                            }`}
-                          />
-                        </td>
-                        <td
-                          className={`num font-semibold border-r border-[var(--line)] ${
-                            it.zone2_diff < 0
-                              ? 'text-[var(--ok)]'
-                              : it.zone2_diff > 0
-                              ? 'text-[var(--flame)]'
-                              : 'text-[var(--mute)]'
-                          }`}
-                        >
-                          {formatDiff(it.zone2_diff)}
-                        </td>
+                        {hasZone2Stations && (
+                          <>
+                            <td>
+                              <input
+                                type="text"
+                                value={formatVND(it.zone2_old)}
+                                onChange={(e) => handleItemPriceChange(idx, 'zone2_old', e.target.value)}
+                                className="erp-input erp-mono w-full text-right tabular-nums"
+                              />
+                            </td>
+                            <td>
+                              <input
+                                type="text"
+                                required
+                                value={formatVND(it.zone2_new)}
+                                onChange={(e) => handleItemPriceChange(idx, 'zone2_new', e.target.value)}
+                                className={`erp-input erp-mono w-full text-right font-semibold tabular-nums ${
+                                  isAutoFilled ? 'border-[var(--ok)]' : ''
+                                }`}
+                              />
+                            </td>
+                            <td
+                              className={`num font-semibold border-r border-[var(--line)] ${
+                                it.zone2_diff < 0
+                                  ? 'text-[var(--ok)]'
+                                  : it.zone2_diff > 0
+                                  ? 'text-[var(--flame)]'
+                                  : 'text-[var(--mute)]'
+                              }`}
+                            >
+                              {formatDiff(it.zone2_diff)}
+                            </td>
+                          </>
+                        )}
                         <td className="text-center">
                           <button
                             type="button"

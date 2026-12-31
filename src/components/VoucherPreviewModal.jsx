@@ -52,6 +52,10 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
   const [printBlockedMsg, setPrintBlockedMsg] = useState('');
   const [exportingPng, setExportingPng] = useState(false);
   const sheetRef = useRef(null);
+  const hasZone2Stations = useMemo(
+    () => (stations || []).some((st) => Number(st?.region_zone) === 2 || st?.price_zone === 'ZONE_2'),
+    [stations]
+  );
 
   const activeVoucher = useMemo(() => {
     const attachInvoiceItems = (v) => {
@@ -406,23 +410,29 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
               <table className="legal-table border border-black text-[10.5pt] my-2">
                 <thead>
                   <tr>
-                    <th rowSpan={2} className="border border-black px-2 py-2 text-center w-[30%]">
+                    <th rowSpan={2} className={`border border-black px-2 py-2 text-center ${hasZone2Stations ? 'w-[30%]' : 'w-[40%]'}`}>
                       Tên mặt hàng
                     </th>
                     <th colSpan={3} className="border border-black px-1.5 py-1.5 text-center uppercase">
                       Vùng 1 (đồng/lít)
                     </th>
-                    <th colSpan={3} className="border border-black px-1.5 py-1.5 text-center uppercase">
-                      Vùng 2 (đồng/lít)
-                    </th>
+                    {hasZone2Stations && (
+                      <th colSpan={3} className="border border-black px-1.5 py-1.5 text-center uppercase">
+                        Vùng 2 (đồng/lít)
+                      </th>
+                    )}
                   </tr>
                   <tr>
-                    <th className="border border-black px-1.5 py-1 text-center w-[11.5%]">Giá cũ</th>
-                    <th className="border border-black px-1.5 py-1 text-center w-[11.5%]">Giá mới</th>
-                    <th className="border border-black px-1.5 py-1 text-center w-[12%]">Tăng/Giảm</th>
-                    <th className="border border-black px-1.5 py-1 text-center w-[11.5%]">Giá cũ</th>
-                    <th className="border border-black px-1.5 py-1 text-center w-[11.5%]">Giá mới</th>
-                    <th className="border border-black px-1.5 py-1 text-center w-[12%]">Tăng/Giảm</th>
+                    <th className={`border border-black px-1.5 py-1 text-center ${hasZone2Stations ? 'w-[11.5%]' : 'w-[20%]'}`}>Giá cũ</th>
+                    <th className={`border border-black px-1.5 py-1 text-center ${hasZone2Stations ? 'w-[11.5%]' : 'w-[20%]'}`}>Giá mới</th>
+                    <th className={`border border-black px-1.5 py-1 text-center ${hasZone2Stations ? 'w-[12%]' : 'w-[20%]'}`}>Tăng/Giảm</th>
+                    {hasZone2Stations && (
+                      <>
+                        <th className="border border-black px-1.5 py-1 text-center w-[11.5%]">Giá cũ</th>
+                        <th className="border border-black px-1.5 py-1 text-center w-[11.5%]">Giá mới</th>
+                        <th className="border border-black px-1.5 py-1 text-center w-[12%]">Tăng/Giảm</th>
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -440,17 +450,21 @@ export default function VoucherPreviewModal({ isOpen, onClose, voucherNo, vouche
                           ? `+${Number(it.zone1_diff).toLocaleString('vi-VN')}`
                           : Number(it.zone1_diff).toLocaleString('vi-VN')}
                       </td>
-                      <td className="border border-black px-1.5 py-1.5 legal-num">
-                        {Number(it.zone2_old || 0).toLocaleString('vi-VN')}
-                      </td>
-                      <td className="border border-black px-1.5 py-1.5 legal-num font-bold">
-                        {Number(it.zone2_new || 0).toLocaleString('vi-VN')}
-                      </td>
-                      <td className="border border-black px-1.5 py-1.5 legal-num">
-                        {Number(it.zone2_diff) > 0
-                          ? `+${Number(it.zone2_diff).toLocaleString('vi-VN')}`
-                          : Number(it.zone2_diff).toLocaleString('vi-VN')}
-                      </td>
+                      {hasZone2Stations && (
+                        <>
+                          <td className="border border-black px-1.5 py-1.5 legal-num">
+                            {Number(it.zone2_old || 0).toLocaleString('vi-VN')}
+                          </td>
+                          <td className="border border-black px-1.5 py-1.5 legal-num font-bold">
+                            {Number(it.zone2_new || 0).toLocaleString('vi-VN')}
+                          </td>
+                          <td className="border border-black px-1.5 py-1.5 legal-num">
+                            {Number(it.zone2_diff) > 0
+                              ? `+${Number(it.zone2_diff).toLocaleString('vi-VN')}`
+                              : Number(it.zone2_diff).toLocaleString('vi-VN')}
+                          </td>
+                        </>
+                      )}
                     </tr>
                   ))}
                 </tbody>
