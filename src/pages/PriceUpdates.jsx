@@ -14,6 +14,10 @@ import {
   parseEffectiveAtMs,
   resolveEffectiveAndPendingAdjustments,
 } from '../services/priceAdjustmentService';
+import {
+  getDirectorSealSignedUrl,
+  uploadDirectorSealAsset,
+} from '../services/fuelProcurementService';
 import { Badge, Button, DataTableShell } from '../components/ui/IndustrialUI';
 
 const MAX_PRICE_PDF_BYTES = 8 * 1024 * 1024;
@@ -182,6 +186,7 @@ export default function PriceUpdates() {
   const {
     stations = [],
     systemConfig,
+    updateSystemConfig,
     itemsCatalog = [],
     priceAdjustments = [],
     priceAdjustmentsLoading = false,
@@ -237,6 +242,10 @@ export default function PriceUpdates() {
     [stations]
   );
   const [pngZoneMode, setPngZoneMode] = useState('ZONE1'); // 'ZONE1' | 'ZONE2' | 'BOTH'
+  const [directorSealUrl, setDirectorSealUrl] = useState('');
+  const [showSealOnDecision, setShowSealOnDecision] = useState(true);
+  const [uploadingDecisionSeal, setUploadingDecisionSeal] = useState(false);
+  const decisionSheetRef = useRef(null);
   const [selectedAdjustmentId, setSelectedAdjustmentId] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
   const [errorBanner, setErrorBanner] = useState('');
@@ -1169,6 +1178,73 @@ export default function PriceUpdates() {
     }
   };
 
+  // Tải Signed URL con dấu đỏ / chữ ký Giám đốc từ Private Storage để gắn lên mẫu Quyết định A4
+  const directorSealPath =
+    systemConfig?.companyLegal?.directorSealPath ||
+    systemConfig?.companyLegal?.director_seal_path ||
+    '';
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!directorSealPath) {
+      setDirectorSealUrl('');
+      return () => {
+        cancelled = true;
+      };
+    }
+    getDirectorSealSignedUrl(directorSealPath, 300).then((res) => {
+      if (!cancelled) setDirectorSealUrl(res?.signedUrl || '');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [directorSealPath]);
+
+  const handleQuickUploadDecisionSeal = async (e) => {
+    const file = e.target.files?.[0];
+    if (e.target) e.target.value = '';
+    if (!file) return;
+    setUploadingDecisionSeal(true);
+    try {
+      const res = await uploadDirectorSealAsset({ file, companyId: userProfile?.company_id });
+      if (res?.error || !res?.path) {
+        showError(res?.error || 'Không thể tải ảnh mộc đỏ lên kho lưu trữ.');
+        return;
+      }
+      const nextLegal = {
+        ...(systemConfig?.companyLegal || {}),
+        directorSealPath: res.path,
+      };
+      updateSystemConfig?.('companyLegal', nextLegal, userProfile);
+      const signed = await getDirectorSealSignedUrl(res.path, 300);
+      setDirectorSealUrl(signed?.signedUrl || '');
+      setShowSealOnDecision(true);
+      showToast('Đã gắn ảnh mộc đỏ & chữ ký Giám đốc thành công (đồng bộ với Cài đặt pháp nhân).');
+    } catch (err) {
+      showError(err?.message || 'Lỗi tải ảnh con dấu.');
+    } finally {
+      setUploadingDecisionSeal(false);
+    }
+  };
+
+  const handleDownloadDecisionPNG = async () => {
+    if (!decisionSheetRef.current) return;
+    try {
+      const dataUrl = await toPng(decisionSheetRef.current, {
+        pixelRatio: 2.5,
+        cacheBust: true,
+        backgroundColor: '#ffffff',
+      });
+      const link = document.createElement('a');
+      link.download = `QuyetDinhGia_${(activeAdjustment.decision_no || 'QDDG').replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
+      link.href = dataUrl;
+      link.click();
+      showToast('Đã tải ảnh Quyết định điều chỉnh giá (PNG) độ nét cao.');
+    } catch (err) {
+      showError('Không thể xuất ảnh Quyết định: ' + (err?.message || 'Lỗi canvas'));
+    }
+  };
+
   // HÀNH ĐỘNG 2: COPY NỘI DUNG CHỮ GỬI ZALO
   const handleCopyZaloText = () => {
     const adj = activeAdjustment;
@@ -1906,154 +1982,358 @@ Trân trọng thông báo.`;
           )}
 
           {/* -------------------------------------------------------------
-              TAB B: QUYẾT ĐỊNH ĐIỀU CHỈNH GIÁ A4 (NGHỊ ĐỊNH 30/2020/NĐ-CP)
-              TUYỆT ĐỐI KHÔNG DÙNG NỀN CHỮ CHÌM WATERMARK
+              TAB B: QUYẾT ĐỊNH ĐIỀU CHỈNH GIÁ A4 (CHUẨN CÔNG VĂN NĐ 30/2020 + LOGO + MỘC ĐỎ)
              ------------------------------------------------------------- */}
           {previewSubTab === 'A4_DECISION' && (
-            <div className="bg-white border border-[var(--line)] rounded-[var(--radius-md)] p-6 sm:p-10 text-slate-900 max-w-[860px] mx-auto print:border-none print:p-0">
-              <style>{`
-                @page {
-                  size: A4 portrait;
-                  margin: 15mm 20mm;
-                }
-              `}</style>
+            <div className="space-y-3">
+              {/* Thanh công cụ gắn mộc đỏ & xuất Quyết định (ẩn khi in) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-[var(--surface)] rounded-[var(--radius-md)] border border-[var(--line)] print:hidden">
+                <div className="flex flex-wrap items-center gap-3 text-[12px]">
+                  <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(showSealOnDecision && directorSealUrl)}
+                      disabled={!directorSealUrl}
+                      onChange={(e) => setShowSealOnDecision(e.target.checked)}
+                      className="w-4 h-4 rounded accent-[#0F294A] cursor-pointer disabled:opacity-40"
+                    />
+                    <span>Đóng mộc đỏ khi in</span>
+                  </label>
 
-              {/* Đầu trang 2 cột chuẩn hành chính Nghị định 30/2020/NĐ-CP */}
-              <div className="flex justify-between items-start pb-4 border-b border-black">
-                <div className="text-center space-y-1">
-                  <p className="font-bold text-xs uppercase text-slate-900">
-                    {systemConfig?.companyLegal?.companyName || 'Chưa cấu hình pháp nhân'}
-                  </p>
-                  <p className="text-xs font-semibold text-slate-700">
-                    Số: <span className="font-mono">{activeAdjustment.decision_no || 'QĐDG-2611-01'}</span>
-                  </p>
+                  {canPublish && (
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-rose-200 bg-rose-50/70 text-rose-800 hover:bg-rose-100/80 font-semibold cursor-pointer transition-colors">
+                      <i className={`ph ${uploadingDecisionSeal ? 'ph-spinner animate-spin' : 'ph-stamp'} text-[14px]`} />
+                      <span>
+                        {uploadingDecisionSeal
+                          ? 'Đang tải mộc...'
+                          : directorSealUrl
+                          ? 'Đổi ảnh mộc đỏ'
+                          : 'Tải ảnh mộc đỏ (PNG)'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/png,image/webp,image/jpeg"
+                        onChange={handleQuickUploadDecisionSeal}
+                        disabled={uploadingDecisionSeal}
+                        className="hidden"
+                      />
+                    </label>
+                  )}
+
+                  {!directorSealUrl && (
+                    <span className="text-[11px] text-slate-500">
+                      (Mẹo: dùng ảnh con dấu PNG nền trong suốt — lưu bảo mật đồng bộ tại <b>Cài đặt → Pháp nhân</b>)
+                    </span>
+                  )}
                 </div>
 
-                <div className="text-center space-y-0.5">
-                  <p className="font-bold text-xs uppercase text-slate-900">
-                    CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
-                  </p>
-                  <p className="text-xs font-bold text-slate-900 underline underline-offset-4">
-                    Độc lập - Tự do - Hạnh phúc
-                  </p>
-                  <p className="text-[11px] italic text-slate-600 pt-1">
-                    TP. Hồ Chí Minh, ngày {activeAdjustment.effective_date ? activeAdjustment.effective_date.split('-')[2] : '19'} tháng{' '}
-                    {activeAdjustment.effective_date ? activeAdjustment.effective_date.split('-')[1] : '11'} năm{' '}
-                    {activeAdjustment.effective_date ? activeAdjustment.effective_date.split('-')[0] : '2026'}
-                  </p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon="ph-image"
+                    onClick={handleDownloadDecisionPNG}
+                  >
+                    Tải ảnh PNG
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon="ph-printer"
+                    onClick={() => window.print()}
+                  >
+                    In Quyết định (A4)
+                  </Button>
                 </div>
               </div>
 
-              {/* Tiêu đề Quyết định */}
-              <div className="text-center my-6 space-y-1">
-                <h1 className="text-base font-extrabold uppercase tracking-wide text-slate-900">
-                  QUYẾT ĐỊNH
-                </h1>
-                <p className="text-xs font-bold italic text-slate-800">
-                  Về việc điều chỉnh giá bán lẻ xăng dầu tại hệ thống Cửa hàng Xăng dầu trực thuộc
-                </p>
-                <p className="text-xs font-extrabold uppercase tracking-wider text-slate-900 pt-1">
-                  GIÁM ĐỐC {systemConfig?.companyLegal?.companyName || ''}
-                </p>
-              </div>
+              <div className="bg-[var(--surface-muted)] p-3 sm:p-6 rounded-[var(--radius-md)] border border-[var(--line)] overflow-x-auto print:bg-white print:p-0 print:border-none print:overflow-visible">
+                <style>{`
+                  @page {
+                    size: A4 portrait;
+                    margin: 12mm 14mm 12mm 18mm;
+                  }
+                  @media print {
+                    body * { visibility: hidden !important; }
+                    #price-decision-a4-sheet,
+                    #price-decision-a4-sheet * { visibility: visible !important; }
+                    #price-decision-a4-sheet {
+                      position: fixed !important;
+                      inset: 0 !important;
+                      width: 100% !important;
+                      max-width: none !important;
+                      margin: 0 !important;
+                      padding: 0 !important;
+                      border: none !important;
+                      box-shadow: none !important;
+                      background: #ffffff !important;
+                      -webkit-print-color-adjust: exact !important;
+                      print-color-adjust: exact !important;
+                    }
+                  }
+                `}</style>
 
-              {/* Phần căn cứ pháp lý */}
-              <div className="space-y-1 text-xs text-justify leading-relaxed italic text-slate-700">
-                <p>
-                  - Căn cứ Nghị định số 83/2014/NĐ-CP ngày 03/9/2014, Nghị định số 95/2021/NĐ-CP ngày 01/11/2021 và Nghị định số 80/2023/NĐ-CP ngày 17/11/2023 của Chính phủ về kinh doanh xăng dầu;
-                </p>
-                <p>
-                  - Căn cứ Công văn số <b className="font-mono text-slate-900 not-italic">{String(activeAdjustment.bct_dispatch_no || '9846/BCT-TTTN').replace(/^(công\s*văn|cv)\s*(số\s*:?\s*)?/i, '').trim()}</b> ngày{' '}
-                  <b className="text-slate-900 not-italic">
-                    {activeAdjustment.bct_dispatch_date
-                      ? activeAdjustment.bct_dispatch_date.split('-').reverse().join('/')
-                      : '19/11/2026'}
-                  </b>{' '}
-                  của Liên Bộ Công Thương – Tài chính về việc điều hành kinh doanh xăng dầu;
-                </p>
-                <p>
-                  - Căn cứ Điều lệ tổ chức và hoạt động của {systemConfig?.companyLegal?.companyName || 'Doanh nghiệp'} và tình hình kinh doanh xăng dầu thực tế,
-                </p>
-              </div>
-
-              <div className="text-center font-extrabold text-xs uppercase tracking-wide my-3 text-slate-900">
-                QUYẾT ĐỊNH:
-              </div>
-
-              {/* Nội dung các Điều */}
-              <div className="space-y-4 text-xs leading-relaxed text-slate-900 text-justify">
-                <p>
-                  <b>Điều 1.</b> Ban hành giá bán lẻ các mặt hàng xăng dầu áp dụng thống nhất tại hệ thống Cửa hàng Xăng dầu trực thuộc {systemConfig?.companyLegal?.companyName || 'Doanh nghiệp'} kể từ <b>{activeAdjustment.effective_time || '15h00'} ngày {activeAdjustment.effective_date ? activeAdjustment.effective_date.split('-').reverse().join('/') : '19/11/2026'}</b> chi tiết như sau (Đã bao gồm Thuế BVMT và Thuế GTGT):
-                </p>
-
-                {/* Bảng giá trong Quyết định */}
-                <div className="overflow-x-auto my-2">
-                  <table className="w-full text-left border-collapse border border-black text-xs">
-                    <thead>
-                      <tr className="bg-slate-100 font-bold text-center">
-                        <th rowSpan={2} className="border border-black p-2 text-left w-56">Tên Mặt Hàng</th>
-                        <th colSpan={3} className="border border-black p-1.5 uppercase">Vùng 1 (đồng/lít)</th>
-                        {hasZone2Stations && (
-                          <th colSpan={3} className="border border-black p-1.5 uppercase">Vùng 2 (đồng/lít)</th>
-                        )}
-                      </tr>
-                      <tr className="bg-slate-50 font-bold text-center text-[11px]">
-                        <th className="border border-black p-1 w-24">Giá cũ</th>
-                        <th className="border border-black p-1 w-24">Giá mới</th>
-                        <th className="border border-black p-1 w-24">Tăng/Giảm</th>
-                        {hasZone2Stations && (
-                          <>
-                            <th className="border border-black p-1 w-20">Giá cũ</th>
-                            <th className="border border-black p-1 w-20">Giá mới</th>
-                            <th className="border border-black p-1 w-20">Tăng/Giảm</th>
-                          </>
-                        )}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(activeAdjustment?.items || DEFAULT_FUEL_ITEMS).map((it) => (
-                        <tr key={it.item_code}>
-                          <td className="border border-black p-2 font-semibold">{it.item_name}</td>
-                          <td className="border border-black p-1.5 text-right font-mono tabular-nums">{formatVND(it.zone1_old)}</td>
-                          <td className="border border-black p-1.5 text-right font-mono tabular-nums font-bold">{formatVND(it.zone1_new)}</td>
-                          <td className="border border-black p-1.5 text-right font-mono tabular-nums font-bold">{formatDiff(it.zone1_diff)}</td>
-                          {hasZone2Stations && (
-                            <>
-                              <td className="border border-black p-1.5 text-right font-mono tabular-nums">{formatVND(it.zone2_old)}</td>
-                              <td className="border border-black p-1.5 text-right font-mono tabular-nums font-bold">{formatVND(it.zone2_new)}</td>
-                              <td className="border border-black p-1.5 text-right font-mono tabular-nums font-bold">{formatDiff(it.zone2_diff)}</td>
-                            </>
+                <div
+                  id="price-decision-a4-sheet"
+                  ref={decisionSheetRef}
+                  className="bg-white text-slate-900 mx-auto shadow-sm border border-slate-200 print:border-none print:shadow-none"
+                  style={{
+                    fontFamily: "'Times New Roman', Times, 'Liberation Serif', serif",
+                    width: '100%',
+                    maxWidth: '794px',
+                    padding: '28px 36px 32px 44px',
+                    boxSizing: 'border-box',
+                    WebkitPrintColorAdjust: 'exact',
+                    printColorAdjust: 'exact',
+                  }}
+                >
+                  {/* DẢI NHẬN DIỆN THƯƠNG HIỆU CÔNG VĂN (LOGO + PHÁP NHÂN + VIỀN MÀU HÀ SƠN PETRO) */}
+                  <div className="flex items-center justify-between gap-4 pb-3 border-b-[3px] border-[#0F294A]">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <BrandLogo size="print" hideIfEmpty className="!h-12 max-w-[110px] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[14px] font-bold uppercase tracking-wide text-[#0F294A] leading-tight">
+                          {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
+                        </div>
+                        <div className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                          {systemConfig?.companyLegal?.address && (
+                            <div>Đ/c: {systemConfig.companyLegal.address}</div>
                           )}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                            {systemConfig?.companyLegal?.taxCode && (
+                              <span>MST: <b className="text-slate-800">{systemConfig.companyLegal.taxCode}</b></span>
+                            )}
+                            {systemConfig?.companyLegal?.phone && (
+                              <span>ĐT: <b className="text-slate-800">{systemConfig.companyLegal.phone}</b></span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="hidden sm:block text-right shrink-0">
+                      <span className="inline-block px-2.5 py-0.5 rounded bg-[#0F294A] text-white text-[10px] font-bold uppercase tracking-wider">
+                        Văn bản điều hành giá
+                      </span>
+                    </div>
+                  </div>
+                  <div className="h-[2px] bg-[#D97706] mb-4" />
 
-                <p>
-                  <b>Điều 2.</b> Giao Cửa hàng trưởng các Trạm xăng dầu tổ chức chốt chỉ số đồng hồ cơ & điện tử tại cột bơm ngay trước thời điểm <b>{activeAdjustment.effective_time || '15h00'}</b> (lập ca cắt đổi giá trên hệ thống M16), thực hiện đổi đơn giá niêm yết tại cột bơm EGAS và bảng giá công khai đúng thời điểm quy định; Phòng Kế toán cập nhật đồng bộ đơn giá hạch toán và kiểm soát hóa đơn điện tử từng lần bán hàng theo Nghị định 70/2025/NĐ-CP.
-                </p>
+                  {/* ĐẦU TRANG 2 CỘT CHUẨN THỂ THỨC NGHỊ ĐỊNH 30/2020/NĐ-CP */}
+                  <div className="grid grid-cols-12 gap-3 items-start pb-2 break-inside-avoid">
+                    <div className="col-span-5 text-center space-y-1">
+                      <p className="font-bold text-[12px] uppercase text-[#0F294A] leading-snug">
+                        {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
+                      </p>
+                      <div className="w-28 border-b border-[#0F294A] mx-auto" />
+                      <p className="text-[12.5px] text-slate-800 pt-0.5">
+                        Số: <b className="text-[#0F294A]">{activeAdjustment.decision_no || 'QĐDG-2611-01'}</b>
+                      </p>
+                    </div>
 
-                <p>
-                  <b>Điều 3.</b> Quyết định này có hiệu lực thi hành kể từ thời điểm nêu tại Điều 1. Các Cửa hàng trưởng Trạm xăng dầu trực thuộc, Phòng Kế toán – Tài chính, Phòng Kinh doanh và các bộ phận liên quan chịu trách nhiệm thi hành Quyết định này./.
-                </p>
-              </div>
+                    <div className="col-span-7 text-center space-y-0.5">
+                      <p className="font-bold text-[12.5px] uppercase text-slate-900 tracking-tight">
+                        CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
+                      </p>
+                      <p className="text-[13px] font-bold text-slate-900">
+                        Độc lập - Tự do - Hạnh phúc
+                      </p>
+                      <div className="w-40 border-b border-slate-900 mx-auto" />
+                      <p className="text-[12.5px] italic text-slate-700 pt-1.5">
+                        TP. Hồ Chí Minh, ngày{' '}
+                        {activeAdjustment.effective_date ? activeAdjustment.effective_date.split('-')[2] : '19'} tháng{' '}
+                        {activeAdjustment.effective_date ? activeAdjustment.effective_date.split('-')[1] : '11'} năm{' '}
+                        {activeAdjustment.effective_date ? activeAdjustment.effective_date.split('-')[0] : '2026'}
+                      </p>
+                    </div>
+                  </div>
 
-              {/* Khối chữ ký Giám đốc & Nơi nhận chuẩn NĐ 30/2020 */}
-              <div className="grid grid-cols-2 gap-4 pt-8 text-xs break-inside-avoid">
-                <div className="space-y-1">
-                  <p className="font-bold italic">Nơi nhận:</p>
-                  <p className="text-[11px]">- Như Điều 3;</p>
-                  <p className="text-[11px]">- Sở Công Thương (báo cáo);</p>
-                  <p className="text-[11px]">- Lưu: VT, KT.</p>
-                </div>
+                  {/* TIÊU ĐỀ QUYẾT ĐỊNH */}
+                  <div className="text-center my-5 space-y-1">
+                    <h1 className="text-[19px] font-bold uppercase tracking-widest text-[#0F294A]">
+                      QUYẾT ĐỊNH
+                    </h1>
+                    <p className="text-[13.5px] font-bold text-slate-900">
+                      Về việc điều chỉnh giá bán lẻ xăng dầu tại hệ thống Cửa hàng Xăng dầu trực thuộc
+                    </p>
+                    <div className="w-36 border-b-[1.5px] border-[#D97706] mx-auto pt-1" />
+                    <p className="text-[13.5px] font-bold uppercase tracking-wide text-[#0F294A] pt-2.5">
+                      GIÁM ĐỐC {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'}
+                    </p>
+                  </div>
 
-                <div className="text-center space-y-1">
-                  <p className="font-bold uppercase text-slate-900">GIÁM ĐỐC</p>
-                  <p className="italic text-slate-500 text-[11px]">
-                    (Ký, ghi rõ họ tên và đóng dấu)
-                  </p>
-                  <div className="h-24" />
+                  {/* PHẦN CĂN CỨ PHÁP LÝ */}
+                  <div className="space-y-1.5 text-[13.5px] text-justify leading-[1.55] italic text-slate-800">
+                    <p className="indent-6">
+                      - Căn cứ Nghị định số 83/2014/NĐ-CP ngày 03/9/2014, Nghị định số 95/2021/NĐ-CP ngày 01/11/2021 và Nghị định số 80/2023/NĐ-CP ngày 17/11/2023 của Chính phủ về kinh doanh xăng dầu;
+                    </p>
+                    <p className="indent-6">
+                      - Căn cứ Công văn số{' '}
+                      <b className="text-slate-900 not-italic">
+                        {String(activeAdjustment.bct_dispatch_no || '9846/BCT-TTTN')
+                          .replace(/^(công\s*văn|cv)\s*(số\s*:?\s*)?/i, '')
+                          .trim()}
+                      </b>{' '}
+                      ngày{' '}
+                      <b className="text-slate-900 not-italic">
+                        {activeAdjustment.bct_dispatch_date
+                          ? activeAdjustment.bct_dispatch_date.split('-').reverse().join('/')
+                          : '19/11/2026'}
+                      </b>{' '}
+                      của Liên Bộ Công Thương – Tài chính về việc điều hành kinh doanh xăng dầu;
+                    </p>
+                    <p className="indent-6">
+                      - Căn cứ Điều lệ tổ chức và hoạt động của{' '}
+                      {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'} và tình hình kinh doanh xăng dầu thực tế,
+                    </p>
+                  </div>
+
+                  <div className="text-center font-bold text-[14px] uppercase tracking-widest my-3.5 text-[#0F294A]">
+                    QUYẾT ĐỊNH:
+                  </div>
+
+                  {/* NỘI DUNG CÁC ĐIỀU */}
+                  <div className="space-y-3 text-[13.5px] leading-[1.55] text-slate-900 text-justify">
+                    <p className="indent-6">
+                      <b className="text-[#0F294A]">Điều 1.</b> Ban hành giá bán lẻ các mặt hàng xăng dầu áp dụng thống nhất tại hệ thống Cửa hàng Xăng dầu trực thuộc{' '}
+                      {systemConfig?.companyLegal?.companyName || 'CÔNG TY TNHH HÀ SƠN PETRO'} kể từ{' '}
+                      <b className="text-[#C00000]">
+                        {activeAdjustment.effective_time || '15h00'} ngày{' '}
+                        {activeAdjustment.effective_date
+                          ? activeAdjustment.effective_date.split('-').reverse().join('/')
+                          : '19/11/2026'}
+                      </b>{' '}
+                      chi tiết như sau (Đã bao gồm Thuế BVMT và Thuế GTGT):
+                    </p>
+
+                    {/* BẢNG GIÁ CHUYÊN NGHIỆP CÓ MÀU NHẬN DIỆN */}
+                    <div className="my-2.5">
+                      <table className="w-full table-fixed text-left border-collapse border border-[#0F294A] text-[13px]">
+                        <thead>
+                          <tr className="bg-[#0F294A] text-white font-bold text-center">
+                            <th
+                              rowSpan={2}
+                              className={`border border-[#0F294A] px-3 py-2 text-left uppercase ${
+                                hasZone2Stations ? 'w-[30%]' : 'w-[40%]'
+                              }`}
+                            >
+                              Tên Mặt Hàng
+                            </th>
+                            <th colSpan={3} className="border border-[#0F294A] px-2 py-1.5 uppercase tracking-wide">
+                              Đơn giá Vùng 1 (Đồng/lít)
+                            </th>
+                            {hasZone2Stations && (
+                              <th colSpan={3} className="border border-[#0F294A] px-2 py-1.5 uppercase tracking-wide">
+                                Đơn giá Vùng 2 (Đồng/lít)
+                              </th>
+                            )}
+                          </tr>
+                          <tr className="bg-[#EBF3FA] text-[#0F294A] font-bold text-center text-[12px]">
+                            <th className="border border-[#0F294A] px-2 py-1.5">Giá cũ</th>
+                            <th className="border border-[#0F294A] px-2 py-1.5">Giá mới</th>
+                            <th className="border border-[#0F294A] px-2 py-1.5">Tăng / Giảm</th>
+                            {hasZone2Stations && (
+                              <>
+                                <th className="border border-[#0F294A] px-2 py-1.5">Giá cũ</th>
+                                <th className="border border-[#0F294A] px-2 py-1.5">Giá mới</th>
+                                <th className="border border-[#0F294A] px-2 py-1.5">Tăng / Giảm</th>
+                              </>
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(activeAdjustment?.items || DEFAULT_FUEL_ITEMS).map((it, rowIdx) => (
+                            <tr
+                              key={it.item_code}
+                              className={`break-inside-avoid ${rowIdx % 2 === 1 ? 'bg-[#F8FAFC]' : 'bg-white'}`}
+                            >
+                              <td className="border border-[#0F294A]/70 px-3 py-2 font-bold text-slate-900">
+                                {it.item_name}
+                              </td>
+                              <td className="border border-[#0F294A]/70 px-2.5 py-2 text-right tabular-nums text-slate-700">
+                                {formatVND(it.zone1_old)}
+                              </td>
+                              <td className="border border-[#0F294A]/70 px-2.5 py-2 text-right tabular-nums font-bold text-[14px] text-[#0F294A]">
+                                {formatVND(it.zone1_new)}
+                              </td>
+                              <td
+                                className={`border border-[#0F294A]/70 px-2.5 py-2 text-right tabular-nums font-bold ${
+                                  Number(it.zone1_diff) > 0
+                                    ? 'text-[#C00000]'
+                                    : Number(it.zone1_diff) < 0
+                                    ? 'text-[#15803D]'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                {formatDiff(it.zone1_diff)}
+                              </td>
+                              {hasZone2Stations && (
+                                <>
+                                  <td className="border border-[#0F294A]/70 px-2.5 py-2 text-right tabular-nums text-slate-700">
+                                    {formatVND(it.zone2_old)}
+                                  </td>
+                                  <td className="border border-[#0F294A]/70 px-2.5 py-2 text-right tabular-nums font-bold text-[14px] text-[#0F294A]">
+                                    {formatVND(it.zone2_new)}
+                                  </td>
+                                  <td
+                                    className={`border border-[#0F294A]/70 px-2.5 py-2 text-right tabular-nums font-bold ${
+                                      Number(it.zone2_diff) > 0
+                                        ? 'text-[#C00000]'
+                                        : Number(it.zone2_diff) < 0
+                                        ? 'text-[#15803D]'
+                                        : 'text-slate-600'
+                                    }`}
+                                  >
+                                    {formatDiff(it.zone2_diff)}
+                                  </td>
+                                </>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <p className="indent-6">
+                      <b className="text-[#0F294A]">Điều 2.</b> Giao Cửa hàng trưởng các Trạm xăng dầu tổ chức chốt chỉ số đồng hồ cơ &amp; điện tử tại cột bơm ngay trước thời điểm{' '}
+                      <b>{activeAdjustment.effective_time || '15h00'}</b> (lập ca cắt đổi giá trên hệ thống M16), thực hiện đổi đơn giá niêm yết tại cột bơm EGAS và bảng giá công khai đúng thời điểm quy định; Phòng Kế toán cập nhật đồng bộ đơn giá hạch toán và kiểm soát hóa đơn điện tử từng lần bán hàng theo Nghị định 70/2025/NĐ-CP.
+                    </p>
+
+                    <p className="indent-6">
+                      <b className="text-[#0F294A]">Điều 3.</b> Quyết định này có hiệu lực thi hành kể từ thời điểm nêu tại Điều 1. Các Cửa hàng trưởng Trạm xăng dầu trực thuộc, Phòng Kế toán – Tài chính, Phòng Kinh doanh và các bộ phận liên quan chịu trách nhiệm thi hành Quyết định này./.
+                    </p>
+                  </div>
+
+                  {/* KHỐI NƠI NHẬN & CHỮ KÝ + MỘC ĐỎ GIÁM ĐỐC */}
+                  <div className="grid grid-cols-12 gap-4 pt-7 text-[12.5px] break-inside-avoid">
+                    <div className="col-span-6 space-y-0.5 text-slate-800">
+                      <p className="font-bold italic text-[#0F294A]">Nơi nhận:</p>
+                      <p className="text-[11.5px]">- Như Điều 3 (để thực hiện);</p>
+                      <p className="text-[11.5px]">- Sở Công Thương (báo cáo);</p>
+                      <p className="text-[11.5px]">- Lưu: VT, KT.</p>
+                    </div>
+
+                    <div className="col-span-6 text-center">
+                      <p className="font-bold uppercase text-[#0F294A] text-[13.5px]">GIÁM ĐỐC</p>
+                      <p className="italic text-slate-500 text-[11.5px]">
+                        (Ký, ghi rõ họ tên và đóng dấu)
+                      </p>
+                      <div className="relative h-28 flex items-center justify-center my-1">
+                        {showSealOnDecision && directorSealUrl ? (
+                          <img
+                            src={directorSealUrl}
+                            alt="Con dấu và chữ ký Giám đốc"
+                            crossOrigin="anonymous"
+                            className="max-h-28 max-w-[200px] object-contain mix-blend-multiply select-none"
+                          />
+                        ) : null}
+                      </div>
+                      {systemConfig?.companyLegal?.signatories?.director && (
+                        <p className="font-bold text-[13.5px] text-slate-900 uppercase">
+                          {systemConfig.companyLegal.signatories.director}
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
