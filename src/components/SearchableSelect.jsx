@@ -27,6 +27,7 @@ export default function SearchableSelect({
   dropdownMinWidth = 260,
   maxVisible = 60,
   size = 'sm', // 'xs' | 'sm'
+  selectedDisplay = 'label', // 'label' | 'value'
 }) {
   const triggerRef = useRef(null);
   const inputRef = useRef(null);
@@ -151,14 +152,18 @@ export default function SearchableSelect({
           setOpen((v) => !v);
         }}
         title={selectedOption?.label || placeholder}
-        className={`w-full flex items-center justify-between gap-1.5 border rounded bg-white text-left outline-none transition-colors ${padCls} ${
+        className={`w-full min-w-0 flex items-center justify-between gap-1 border rounded bg-white text-left outline-none transition-colors ${padCls} ${
           disabled
             ? 'bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed'
             : 'border-slate-200 hover:border-teal-400 focus:border-teal-500 cursor-pointer'
         } ${className}`}
       >
-        <span className={`truncate flex-1 ${selectedOption ? 'text-slate-800 font-medium' : 'text-slate-400'}`}>
-          {selectedOption ? selectedOption.label : placeholder}
+        <span className={`truncate flex-1 min-w-0 ${selectedOption ? 'text-slate-800 font-medium' : 'text-slate-400'}`}>
+          {selectedOption
+            ? selectedDisplay === 'value'
+              ? selectedOption.value
+              : selectedOption.label
+            : placeholder}
         </span>
         <span className="inline-flex items-center gap-0.5 shrink-0 text-slate-400">
           {allowEmpty && selectedOption && !disabled && (

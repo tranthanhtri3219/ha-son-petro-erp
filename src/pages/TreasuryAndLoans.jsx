@@ -28,6 +28,7 @@ import {
   computeForecastOutflowFromLedger,
 } from '../utils/appSafetyGuards';
 import { Badge, Button } from '../components/ui/IndustrialUI';
+import { getCompanyPaymentAccounts } from '../utils/tt99CustomAccounts';
 
 const BANK_RECEIPT_PRESETS = [
   { id: 'BC_NORMAL', label: 'Thu tiền thường (Giấy Báo Có)', contra: '711', partnerReq: false, desc: 'Nhận tiền chuyển khoản vào tài khoản ngân hàng' },
@@ -910,9 +911,13 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
   };
 
   const stmtAccountOptions = useMemo(() => {
+    const companyPay = getCompanyPaymentAccounts(systemConfig, stations, openingBalances);
     const baseAccounts = [
       ...bankAccountsList.map((b) => ({ code: b.code, label: `${b.code} — ${b.bank_name || 'Ngân hàng'}` })),
+      ...companyPay.bankAccounts.map((b) => ({ code: b.code, label: b.label })),
       ...cashSafesList.map((c) => ({ code: c.code, label: c.label })),
+      ...companyPay.cashSafes.map((c) => ({ code: c.code, label: c.label })),
+      ...companyPay.customPayablesAndAdvances.map((a) => ({ code: a.code, label: a.label })),
       { code: '113', label: '113 — Tiền đang chuyển (Nội bộ)' },
       { code: '131', label: '131 — Phải thu khách hàng' },
       { code: '131-POS', label: '131-POS — Quẹt thẻ POS chờ về' },
@@ -948,7 +953,17 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       seen.add(item.code);
       return true;
     });
-  }, [bankAccountsList, cashSafesList]);
+  }, [bankAccountsList, cashSafesList, systemConfig, stations, openingBalances]);
+
+  const searchableStmtAccountOptions = useMemo(
+    () =>
+      stmtAccountOptions.map((opt) => ({
+        value: opt.code,
+        label: opt.label,
+        keywords: `${opt.code} ${opt.label}`,
+      })),
+    [stmtAccountOptions]
+  );
 
   const partnerSelectOptions = useMemo(() => {
     const list = (Array.isArray(partners) ? partners : [])
@@ -973,6 +988,17 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
       return a.name.localeCompare(b.name, 'vi');
     });
   }, [partners]);
+
+  const searchablePartnerOptions = useMemo(
+    () =>
+      partnerSelectOptions.map((opt) => ({
+        value: String(opt.id || ''),
+        label: opt.label,
+        sublabel: opt.tax || opt.code || '',
+        keywords: `${opt.name} ${opt.tax} ${opt.code}`,
+      })),
+    [partnerSelectOptions]
+  );
 
   const stmtStats = useMemo(() => {
     const rows = Array.isArray(importedStmtRows) ? importedStmtRows : [];
@@ -2285,11 +2311,11 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                   )}
                 </div>
 
-                <div className="overflow-x-auto max-h-[28rem] border border-slate-200/80 rounded-[var(--radius-md)]">
-                  <table className="w-full text-xs text-left border-collapse">
-                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200/80 sticky top-0 z-10">
+                <div className="overflow-auto max-h-[68vh] border border-slate-200/80 rounded-[var(--radius-md)]">
+                  <table className="w-full min-w-[940px] table-fixed text-xs text-left border-collapse">
+                    <thead className="bg-slate-50 text-slate-600 sticky top-0 z-20 shadow-[0_1px_0_0_#e2e8f0]">
                       <tr>
-                        <th className="p-2.5 w-9 text-center">
+                        <th className="p-2 w-[36px] text-center">
                           <input
                             type="checkbox"
                             className="w-3.5 h-3.5 rounded accent-teal-700 cursor-pointer"
@@ -2307,12 +2333,12 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                             }}
                           />
                         </th>
-                        <th className="p-2.5 w-24">Ngày GD</th>
-                        <th className="p-2.5 min-w-[260px]">Diễn giải & Trạng thái đối chiếu</th>
-                        <th className="p-2.5 w-52">Đối tượng (131 / 331)</th>
-                        <th className="p-2.5 w-36">TK Nợ</th>
-                        <th className="p-2.5 w-36">TK Có</th>
-                        <th className="p-2.5 w-32 text-right">Số tiền</th>
+                        <th className="p-2 w-[88px]">Ngày GD</th>
+                        <th className="p-2 w-[132px] text-right">Số tiền</th>
+                        <th className="p-2">Diễn giải &amp; Trạng thái đối chiếu</th>
+                        <th className="p-2 w-[215px]">Đối tượng (131 / 331)</th>
+                        <th className="p-2 w-[108px]">TK Nợ</th>
+                        <th className="p-2 w-[108px]">TK Có</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">
@@ -2348,10 +2374,10 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                                   ? 'bg-slate-50/70 text-slate-400'
                                   : isSelected
                                     ? 'hover:bg-slate-50/60'
-                                    : 'opacity-65 hover:opacity-100 hover:bg-slate-50/50'
+                                    : 'opacity-70 hover:opacity-100 hover:bg-slate-50/50'
                               }
                             >
-                              <td className="p-2.5 text-center align-top pt-3">
+                              <td className="p-2 text-center align-top pt-2.5">
                                 <input
                                   type="checkbox"
                                   className="w-3.5 h-3.5 rounded accent-teal-700 cursor-pointer"
@@ -2363,48 +2389,64 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                                   }
                                 />
                               </td>
-                              <td className="p-2.5 align-top pt-2.5 font-mono text-[11px] text-slate-700 whitespace-nowrap">
-                                <div>{row.date}</div>
+                              <td className="p-2 align-top pt-2.5 font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                                <div className="font-semibold">{row.date}</div>
                                 {row.refNo && !String(row.refNo).startsWith('SK-') && (
-                                  <div className="text-[10px] text-slate-400 truncate max-w-[92px]" title={row.refNo}>
+                                  <div className="text-[10px] text-slate-400 truncate" title={row.refNo}>
                                     {row.refNo}
                                   </div>
                                 )}
                               </td>
-                              <td className="p-2 align-top">
+                              <td
+                                className={`p-2 align-top pt-2.5 text-right font-mono text-[12px] font-bold tabular-nums whitespace-nowrap ${
+                                  row.inflow > 0 ? 'text-emerald-700' : 'text-rose-700'
+                                }`}
+                              >
+                                {row.inflow > 0 ? `+${formatVND(row.inflow)} ₫` : `-${formatVND(row.outflow)} ₫`}
+                                <div className="text-[10px] font-sans font-medium text-slate-400 mt-0.5">
+                                  {row.inflow > 0 ? 'Báo Có (Thu)' : 'Báo Nợ (Chi)'}
+                                </div>
+                              </td>
+                              <td className="p-2 align-top min-w-0">
                                 <textarea
                                   rows={2}
                                   value={row.description || ''}
+                                  title={row.description || ''}
                                   onChange={(e) =>
                                     handleUpdateImportedStmtField(row.id, { description: e.target.value })
                                   }
-                                  className="w-full px-2 py-1 border border-transparent hover:border-slate-200 focus:border-teal-500 focus:bg-white rounded text-xs font-medium text-slate-900 bg-transparent outline-none resize-none leading-snug"
+                                  className="w-full px-1.5 py-1 border border-transparent hover:border-slate-200 focus:border-teal-500 focus:bg-white rounded text-[11.5px] font-medium text-slate-900 bg-transparent outline-none resize-y leading-snug overflow-hidden focus:overflow-auto"
                                 />
                                 {row.counterparty &&
                                   !String(row.description || '')
                                     .toUpperCase()
                                     .includes(String(row.counterparty).toUpperCase().slice(0, 12)) && (
-                                    <div className="text-[11px] text-slate-600 px-2 mt-0.5">
-                                      <span className="text-slate-400">Đối tác sao kê:</span> {row.counterparty}
+                                    <div className="text-[10.5px] text-slate-600 px-1.5 truncate" title={row.counterparty}>
+                                      <span className="text-slate-400">Đối tác SK:</span> {row.counterparty}
                                     </div>
                                   )}
                                 {row.rawDescription && row.rawDescription !== row.description && (
-                                  <div className="text-[11px] text-slate-500 px-2 mt-0.5 break-words">
-                                    <span className="text-slate-400">Gốc sao kê:</span> {row.rawDescription}
+                                  <div className="text-[10.5px] text-slate-500 px-1.5 truncate" title={row.rawDescription}>
+                                    <span className="text-slate-400">Gốc:</span> {row.rawDescription}
                                   </div>
                                 )}
-                                <div className="flex flex-wrap items-center gap-1.5 mt-1 px-2">
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1 px-1.5">
                                   <span
-                                    className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${statusBadge.cls}`}
+                                    className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border shrink-0 ${statusBadge.cls}`}
                                   >
                                     {statusBadge.text}
                                   </span>
                                   {row.matchLabel && (
-                                    <span className="text-[11px] text-slate-500">{row.matchLabel}</span>
+                                    <span
+                                      className="text-[10.5px] text-slate-500 truncate max-w-full"
+                                      title={row.matchLabel}
+                                    >
+                                      {row.matchLabel}
+                                    </span>
                                   )}
                                 </div>
                                 {row.isCashWithdrawReview && (
-                                  <div className="flex flex-wrap items-center gap-1 mt-1.5 px-2">
+                                  <div className="flex flex-wrap items-center gap-1 mt-1.5 px-1.5">
                                     <span className="text-[10px] text-slate-500 mr-0.5">Chọn nhanh TK Nợ:</span>
                                     {[
                                       { acc: '1388', label: '1388 (Cổ đông rút)' },
@@ -2433,21 +2475,16 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                                   </div>
                                 )}
                               </td>
-                              <td className="p-2 align-top">
+                              <td className="p-2 align-top pt-2">
                                 <SearchableSelect
                                   size="xs"
                                   allowEmpty
                                   value={row.partnerId || ''}
-                                  placeholder={needsPartner ? '-- Chọn đối tượng (131/331) --' : '-- Không bắt buộc --'}
+                                  placeholder={needsPartner ? '-- Chọn đối tượng --' : '-- Không bắt buộc --'}
                                   emptyLabel={needsPartner ? '-- Chọn đối tượng (131/331) --' : '-- Không bắt buộc --'}
                                   searchPlaceholder="Gõ tên NCC, KH, MST..."
-                                  dropdownMinWidth={320}
-                                  options={partnerSelectOptions.map((opt) => ({
-                                    value: String(opt.id || ''),
-                                    label: opt.label,
-                                    sublabel: opt.tax || opt.code || '',
-                                    keywords: `${opt.name} ${opt.tax} ${opt.code}`,
-                                  }))}
+                                  dropdownMinWidth={340}
+                                  options={searchablePartnerOptions}
                                   onChange={(nextVal) => {
                                     const nextId = nextVal || null;
                                     const found = partnerSelectOptions.find((p) => String(p.id) === String(nextId));
@@ -2463,48 +2500,35 @@ export default function TreasuryAndLoans({ searchQuery = '', setActiveTab }) {
                                   }
                                 />
                               </td>
-                              <td className="p-2 align-top">
+                              <td className="p-2 align-top pt-2">
                                 <SearchableSelect
                                   size="xs"
+                                  selectedDisplay="value"
                                   value={row.suggestedDebit || ''}
-                                  placeholder="Chọn TK Nợ"
+                                  placeholder="TK Nợ"
                                   searchPlaceholder="Gõ mã TK (vd: 331, 6427)..."
-                                  dropdownMinWidth={260}
-                                  options={stmtAccountOptions.map((opt) => ({
-                                    value: opt.code,
-                                    label: opt.label,
-                                    keywords: `${opt.code} ${opt.label}`,
-                                  }))}
+                                  dropdownMinWidth={300}
+                                  options={searchableStmtAccountOptions}
                                   onChange={(val) =>
                                     handleUpdateImportedStmtField(row.id, { suggestedDebit: val })
                                   }
                                   className="font-mono font-semibold"
                                 />
                               </td>
-                              <td className="p-2 align-top">
+                              <td className="p-2 align-top pt-2">
                                 <SearchableSelect
                                   size="xs"
+                                  selectedDisplay="value"
                                   value={row.suggestedCredit || ''}
-                                  placeholder="Chọn TK Có"
+                                  placeholder="TK Có"
                                   searchPlaceholder="Gõ mã TK (vd: 1121, 131)..."
-                                  dropdownMinWidth={260}
-                                  options={stmtAccountOptions.map((opt) => ({
-                                    value: opt.code,
-                                    label: opt.label,
-                                    keywords: `${opt.code} ${opt.label}`,
-                                  }))}
+                                  dropdownMinWidth={300}
+                                  options={searchableStmtAccountOptions}
                                   onChange={(val) =>
                                     handleUpdateImportedStmtField(row.id, { suggestedCredit: val })
                                   }
                                   className="font-mono font-semibold"
                                 />
-                              </td>
-                              <td
-                                className={`p-2.5 align-top pt-3 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
-                                  row.inflow > 0 ? 'text-emerald-700' : 'text-rose-700'
-                                }`}
-                              >
-                                {row.inflow > 0 ? `+${formatVND(row.inflow)} ₫` : `-${formatVND(row.outflow)} ₫`}
                               </td>
                             </tr>
                           );
