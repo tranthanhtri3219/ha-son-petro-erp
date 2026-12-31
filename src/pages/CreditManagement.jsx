@@ -271,19 +271,25 @@ export default function CreditManagement({ searchQuery = '' }) {
       );
 
       let debtBalance = null;
+      let prepaidBalance = 0;
+      let netBalance = null;
       if (has131LedgerRecord) {
-        debtBalance = Math.max(
-          0,
-          Number(matched131.ar_close_debit ?? matched131.ar_closing_debit ?? 0) -
-            Number(matched131.ar_close_credit ?? matched131.ar_closing_credit ?? 0)
-        );
+        const closeDebit = Number(matched131.ar_close_debit ?? matched131.ar_closing_debit ?? 0);
+        const closeCredit = Number(matched131.ar_close_credit ?? matched131.ar_closing_credit ?? 0);
+        netBalance = Math.round(closeDebit - closeCredit);
+        debtBalance = Math.max(0, netBalance);
+        prepaidBalance = Math.max(0, -netBalance);
       } else if (
         cust.current_debt !== undefined &&
         cust.current_debt !== null &&
         Number.isFinite(Number(cust.current_debt))
       ) {
-        debtBalance = Math.max(0, Number(cust.current_debt));
+        const rawCur = Math.round(Number(cust.current_debt));
+        netBalance = rawCur;
+        debtBalance = Math.max(0, rawCur);
+        prepaidBalance = Math.max(0, -rawCur);
       } else if (isRetail) {
+        netBalance = 0;
         debtBalance = 0;
       }
 
@@ -318,7 +324,7 @@ export default function CreditManagement({ searchQuery = '' }) {
       let overdueDays = 0;
 
       if (debtBalance === 0) {
-        debtAgeText = 'Trong hạn';
+        debtAgeText = prepaidBalance > 0 ? 'Trả trước' : 'Trong hạn';
         isOverdue = false;
       } else if (debtBalance !== null && oldestUnpaidDate) {
         const refMs = Date.parse(`${String(oldestUnpaidDate).slice(0, 10)}T00:00:00+07:00`);
@@ -351,6 +357,9 @@ export default function CreditManagement({ searchQuery = '' }) {
       } else if (usagePct !== null && usagePct >= creditTiers.warnPct) {
         statusLabel = 'Sắp đến hạn';
         statusTone = 'fuel';
+      } else if (prepaidBalance > 0) {
+        statusLabel = 'Trả trước (Dư Có)';
+        statusTone = 'teal';
       }
 
       let barColor = 'bg-[var(--teal)]';
@@ -364,6 +373,8 @@ export default function CreditManagement({ searchQuery = '' }) {
         ...cust,
         isRetail,
         debtBalance,
+        prepaidBalance,
+        netBalance,
         hasLimit,
         usagePct,
         debtAgeText,
@@ -386,6 +397,7 @@ export default function CreditManagement({ searchQuery = '' }) {
         if (statusFilter === 'OVER_LIMIT' && !row.isOverLimit) return false;
         if (statusFilter === 'OVERDUE' && !row.isOverdue) return false;
         if (statusFilter === 'WARNING' && row.statusLabel !== 'Sắp đến hạn') return false;
+        if (statusFilter === 'PREPAID' && !(row.prepaidBalance > 0)) return false;
         if (statusFilter === 'IN_TERM' && row.statusLabel !== 'Trong hạn') return false;
       }
 
@@ -412,7 +424,9 @@ export default function CreditManagement({ searchQuery = '' }) {
     const dirMul = sortConfig.dir === 'desc' ? -1 : 1;
     return [...list].sort((a, b) => {
       if (sortConfig.key === 'debt') {
-        return ((a.debtBalance ?? -1) - (b.debtBalance ?? -1)) * dirMul;
+        const aVal = a.netBalance ?? a.debtBalance ?? -1e15;
+        const bVal = b.netBalance ?? b.debtBalance ?? -1e15;
+        return (aVal - bVal) * dirMul;
       }
       if (sortConfig.key === 'credit_limit') {
         return (Number(a.credit_limit || 0) - Number(b.credit_limit || 0)) * dirMul;
@@ -476,6 +490,8 @@ export default function CreditManagement({ searchQuery = '' }) {
     const totalDebt = hasDebtData
       ? activeB2b.reduce((s, r) => s + Number(r.debtBalance || 0), 0)
       : null;
+    const prepaidRows = activeB2b.filter((r) => Number(r.prepaidBalance || 0) > 0);
+    const totalPrepaid = prepaidRows.reduce((s, r) => s + Number(r.prepaidBalance || 0), 0);
     const overdueRows = activeB2b.filter((r) => r.isOverdue);
     const overdueDebt = hasDebtData
       ? overdueRows.reduce((s, r) => s + Number(r.debtBalance || 0), 0)
@@ -484,6 +500,8 @@ export default function CreditManagement({ searchQuery = '' }) {
     return {
       totalLimit,
       totalDebt,
+      totalPrepaid,
+      prepaidCount: prepaidRows.length,
       overdueDebt,
       overdueCount: overdueRows.length,
       activeB2bCount: activeB2b.length,
@@ -499,21 +517,140 @@ export default function CreditManagement({ searchQuery = '' }) {
     );
   }, [scopedCustomers, selectedLedgerCustId]);
 
+  const activeLedgerOpening = useMemo(() => {
+    if (!activeLedgerCustomer) return 0;
+    const ledgerRows = Array.isArray(partnerBalances131?.rows)
+      ? partnerBalances131.rows
+      : Object.values(partnerBalances131 || {});
+    const custTax = normalizeTaxKey(activeLedgerCustomer.tax_code);
+    const custCode = String(activeLedgerCustomer.customer_code || '').trim().toUpperCase();
+    const custName = normalizeTextKey(activeLedgerCustomer.company_name);
+    const matched = ledgerRows.find((r) => {
+      const rTax = normalizeTaxKey(r.tax_code);
+      if (custTax.length >= 9 && rTax.length >= 9 && rTax === custTax) return true;
+      if (custCode && String(r.partner_code || '').trim().toUpperCase() === custCode) return true;
+      if (String(r.partner_id || r.id || '') === String(activeLedgerCustomer.partner_id || activeLedgerCustomer.id || '')) return true;
+      if (custName && normalizeTextKey(r.name) === custName) return true;
+      return false;
+    });
+    if (matched) {
+      return Math.round(Number(matched.ar_open_debit || 0) - Number(matched.ar_open_credit || 0));
+    }
+    return Number(activeLedgerCustomer.opening_debt ?? activeLedgerCustomer.opening_balance ?? 0);
+  }, [activeLedgerCustomer, partnerBalances131]);
+
   const customerLedgerRows = useMemo(() => {
     if (!activeLedgerCustomer) return [];
-    const txs = (creditTransactions || [])
-      .filter((t) => String(t.customer_id ?? t.b2b_customer_id ?? '') === String(activeLedgerCustomer.id))
-      .slice()
-      .sort((a, b) => String(a.tx_date || '').localeCompare(String(b.tx_date || '')) || String(a.id).localeCompare(String(b.id)));
-
-    let runningBalance = Number(activeLedgerCustomer.opening_debt ?? activeLedgerCustomer.opening_balance ?? 0);
-    return txs.map((tx) => {
-      const increase = tx.tx_type === 'FUEL_PICKUP' || tx.tx_type === 'CREDIT_SALE' ? Number(tx.amount || 0) : 0;
-      const decrease = tx.tx_type === 'PAYMENT' ? Number(tx.amount || 0) : 0;
-      runningBalance = runningBalance + increase - decrease;
-      return { ...tx, increase, decrease, runningBalance };
+    const custTax = normalizeTaxKey(activeLedgerCustomer.tax_code);
+    const custCode = String(activeLedgerCustomer.customer_code || '').trim().toUpperCase();
+    const custName = normalizeTextKey(activeLedgerCustomer.company_name);
+    const matchedPartnerIds = new Set(
+      [activeLedgerCustomer.id, activeLedgerCustomer.partner_id]
+        .filter(Boolean)
+        .map(String)
+    );
+    (Array.isArray(partners) ? partners : []).forEach((p) => {
+      if (!p) return;
+      const pTax = normalizeTaxKey(p.tax_code);
+      const pCode = String(p.partner_code || '').trim().toUpperCase();
+      const pName = normalizeTextKey(p.partner_name || p.company_name || p.full_name);
+      if (
+        (custTax.length >= 9 && pTax === custTax) ||
+        (custCode && pCode === custCode) ||
+        (custName && pName === custName)
+      ) {
+        if (p.id) matchedPartnerIds.add(String(p.id));
+      }
     });
-  }, [activeLedgerCustomer, creditTransactions]);
+
+    // 1. Lấy toàn bộ bút toán Sổ cái TK 131 đã ghi sổ (gồm HDB hóa đơn + BC/PT thu tiền sao kê NH)
+    const groupedByVoucher = new Map();
+    const coveredVoucherIds = new Set();
+    (Array.isArray(allJournalEntries) ? allJournalEntries : []).forEach((e, idx) => {
+      if (!e || e.is_cancelled) return;
+      if (String(e.doc_status || 'POSTED').toUpperCase() !== 'POSTED') return;
+      const isDr131 = String(e.debit_account || '').startsWith('131');
+      const isCr131 = String(e.credit_account || '').startsWith('131');
+      if (!isDr131 && !isCr131) return;
+
+      const ePid = e.partner_id ? String(e.partner_id) : '';
+      const eCode = String(e.partner_code || '').trim().toUpperCase();
+      const eTax = normalizeTaxKey(e.partner_tax_code || e.tax_code);
+      const eName = normalizeTextKey(e.partner_name);
+      const isMatch =
+        (ePid && matchedPartnerIds.has(ePid)) ||
+        (custTax.length >= 9 && eTax === custTax) ||
+        (custCode && eCode === custCode) ||
+        (custName && eName === custName);
+      if (!isMatch) return;
+
+      const amt = Number(e.amount || 0);
+      if (amt === 0) return;
+      if (e.voucher_id) coveredVoucherIds.add(String(e.voucher_id));
+
+      const groupKey = e.voucher_id
+        ? `V:${e.voucher_id}`
+        : e.voucher_no
+        ? `NO:${e.entry_date}:${e.voucher_no}`
+        : `JE:${e.id || idx}`;
+      const existing = groupedByVoucher.get(groupKey);
+      const drInc = isDr131 ? amt : 0;
+      const crDec = isCr131 ? amt : 0;
+      const contraAcc = isDr131 ? e.credit_account : e.debit_account;
+
+      if (!existing) {
+        groupedByVoucher.set(groupKey, {
+          id: groupKey,
+          tx_date: String(e.entry_date || '').slice(0, 10),
+          voucher_no: e.voucher_no || '',
+          receiver_name: e.description || (isDr131 ? 'Hóa đơn bán hàng' : 'Thanh toán công nợ'),
+          vehicle_plate: e.voucher_no || '-',
+          tx_type: isDr131 ? 'INVOICE_131' : 'PAYMENT',
+          contra_accounts: [contraAcc].filter(Boolean),
+          volume_liters: Number(e.volume_liters || 0),
+          unit_price: Number(e.unit_price || 0),
+          increase: drInc,
+          decrease: crDec,
+          sortKey: `${String(e.entry_date || '').slice(0, 10)}_${e.voucher_no || e.id || idx}`,
+        });
+      } else {
+        existing.increase += drInc;
+        existing.decrease += crDec;
+        if (contraAcc && !existing.contra_accounts.includes(contraAcc)) {
+          existing.contra_accounts.push(contraAcc);
+        }
+        // Ưu tiên diễn giải dòng 5111 chính thay vì dòng thuế GTGT 33311
+        if (String(e.credit_account || '').startsWith('511') && e.description) {
+          existing.receiver_name = e.description;
+        }
+      }
+    });
+
+    // 2. Bổ sung các phiếu lấy hàng / thu nợ trực tiếp chưa có bút toán voucher_id trên Sổ cái
+    const extraOps = (creditTransactions || [])
+      .filter((t) => {
+        const matchCust = String(t.customer_id ?? t.b2b_customer_id ?? '') === String(activeLedgerCustomer.id);
+        if (!matchCust) return false;
+        if (t.voucher_id && coveredVoucherIds.has(String(t.voucher_id))) return false;
+        return groupedByVoucher.size === 0 || !t.voucher_id;
+      })
+      .map((tx) => ({
+        ...tx,
+        increase: tx.tx_type === 'FUEL_PICKUP' || tx.tx_type === 'CREDIT_SALE' ? Number(tx.amount || 0) : 0,
+        decrease: tx.tx_type === 'PAYMENT' ? Number(tx.amount || 0) : 0,
+        sortKey: `${String(tx.tx_date || '').slice(0, 10)}_Z_${tx.id}`,
+      }));
+
+    const combined = [...Array.from(groupedByVoucher.values()), ...extraOps].sort((a, b) =>
+      String(a.sortKey || '').localeCompare(String(b.sortKey || ''))
+    );
+
+    let runningBalance = activeLedgerOpening;
+    return combined.map((row) => {
+      runningBalance = Math.round(runningBalance + Number(row.increase || 0) - Number(row.decrease || 0));
+      return { ...row, runningBalance };
+    });
+  }, [activeLedgerCustomer, activeLedgerOpening, allJournalEntries, creditTransactions, partners]);
 
   const openTxModal = (cust, mode) => {
     if (mode === 'PAYMENT' && roleCode === 'STATION_MGR') {
@@ -1008,8 +1145,15 @@ export default function CreditManagement({ searchQuery = '' }) {
           >
             {formatMoney(summary.totalDebt)}
           </div>
-          <span className="text-[11px] leading-4 text-[var(--mute)]">
-            Số dư công nợ 131 đã ghi sổ
+          <span className="text-[11px] leading-4 text-[var(--mute)] tabular-nums">
+            {summary.prepaidCount > 0 ? (
+              <>
+                Trả trước (Dư Có 131):{' '}
+                <b className="text-emerald-700">{formatMoney(summary.totalPrepaid)}</b> ({summary.prepaidCount} KH)
+              </>
+            ) : (
+              'Số dư công nợ 131 đã ghi sổ'
+            )}
           </span>
         </div>
 
@@ -1107,6 +1251,7 @@ export default function CreditManagement({ searchQuery = '' }) {
               >
                 <option value="ALL">Tất cả trạng thái</option>
                 <option value="IN_TERM">Trong hạn</option>
+                <option value="PREPAID">Trả trước (Dư Có 131)</option>
                 <option value="WARNING">Sắp đến hạn</option>
                 <option value="OVERDUE">Quá hạn</option>
                 <option value="OVER_LIMIT">Vượt hạn mức</option>
@@ -1223,7 +1368,16 @@ export default function CreditManagement({ searchQuery = '' }) {
                     </td>
 
                     <td className="num font-semibold whitespace-nowrap">
-                      {row.debtBalance !== null ? formatMoney(row.debtBalance) : 'Chưa có dữ liệu'}
+                      {row.prepaidBalance > 0 ? (
+                        <div>
+                          <div className="text-emerald-700">Trả trước: {formatMoney(row.prepaidBalance)}</div>
+                          <div className="text-[10px] font-medium text-emerald-600/80">Dư Có TK 131</div>
+                        </div>
+                      ) : row.debtBalance !== null ? (
+                        formatMoney(row.debtBalance)
+                      ) : (
+                        'Chưa có dữ liệu'
+                      )}
                     </td>
 
                     <td className="whitespace-nowrap">
@@ -1344,7 +1498,7 @@ export default function CreditManagement({ searchQuery = '' }) {
                 ))}
               </select>
               <span className="text-[13px] text-[var(--mute)] tabular-nums">
-                Đầu kỳ: <b className="text-[var(--ink)]">{formatMoney(activeLedgerCustomer.opening_debt || 0)}</b>
+                Đầu kỳ: <b className="text-[var(--ink)]">{formatMoney(activeLedgerOpening)}</b>
               </span>
             </div>
 
@@ -1397,7 +1551,11 @@ export default function CreditManagement({ searchQuery = '' }) {
                   Số dư đầu kỳ chuyển sang
                 </td>
                 <td className="num font-semibold">
-                  {formatMoney(activeLedgerCustomer.opening_debt || 0)}
+                  {activeLedgerOpening < 0 ? (
+                    <span className="text-emerald-700">Trả trước: {formatMoney(Math.abs(activeLedgerOpening))}</span>
+                  ) : (
+                    formatMoney(activeLedgerOpening)
+                  )}
                 </td>
               </tr>
               {customerLedgerRows.length === 0 ? (
@@ -1412,8 +1570,8 @@ export default function CreditManagement({ searchQuery = '' }) {
                     <td className="erp-mono text-[13px] whitespace-nowrap">
                       {formatDateVN(row.tx_date) || row.tx_date}
                     </td>
-                    <td className="text-[13px]">
-                      <div>{row.receiver_name || '—'}</div>
+                    <td className="text-[13px] max-w-[340px]">
+                      <div className="line-clamp-2">{row.receiver_name || '—'}</div>
                       {row.vehicle_plate && row.vehicle_plate !== '-' && (
                         <div className="erp-mono text-[11px] text-[var(--mute)]">
                           {row.vehicle_plate}
@@ -1423,7 +1581,9 @@ export default function CreditManagement({ searchQuery = '' }) {
                     <td className="text-[13px] whitespace-nowrap">
                       {row.tx_type === 'FUEL_PICKUP'
                         ? FUEL_SHORT[row.fuel_type] || row.fuel_type
-                        : 'Thanh toán nợ'}
+                        : row.tx_type === 'INVOICE_131'
+                        ? `Hóa đơn (${(row.contra_accounts || []).join(', ') || '5111'})`
+                        : `Thanh toán (${(row.contra_accounts || []).join(', ') || '1121/1111'})`}
                     </td>
                     <td className="num whitespace-nowrap">
                       {row.volume_liters > 0 ? `${formatLiters(row.volume_liters)} L` : '—'}
@@ -1438,7 +1598,13 @@ export default function CreditManagement({ searchQuery = '' }) {
                       {row.decrease > 0 ? formatMoney(row.decrease) : '—'}
                     </td>
                     <td className="num font-semibold whitespace-nowrap">
-                      {formatMoney(row.runningBalance)}
+                      {row.runningBalance < 0 ? (
+                        <span className="text-emerald-700">
+                          Trả trước: {formatMoney(Math.abs(row.runningBalance))}
+                        </span>
+                      ) : (
+                        formatMoney(row.runningBalance)
+                      )}
                     </td>
                   </tr>
                 ))
